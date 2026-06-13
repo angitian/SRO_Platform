@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KRU ANALYTICS - ระบบวิเคราะห์ข้อมูล</title>
+    
+    <!-- External Libraries -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <!-- Custom Styles -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap');
+        body {
+            font-family: 'Sarabun', sans-serif;
+            background-color: #f0f2f5;
+        }
+        .sidebar { transition: width 0.3s ease; }
+        .sidebar-item { transition: background-color 0.2s ease, padding-left 0.2s ease; }
+        .sidebar-item:hover { background-color: #3b82f6; }
+        .sidebar-item.active { background-color: #2563eb; border-right: 4px solid #93c5fd; }
+        .sidebar-submenu { max-height: 0; overflow: hidden; transition: max-height 0.3s ease-out; }
+        .sidebar-item.open > .sidebar-submenu { max-height: 500px; }
+        .accordion-content { max-height: 0; overflow: hidden; transition: max-height 0.5s cubic-bezier(0, 1, 0, 1); }
+        .accordion-content.open { max-height: 2000px; transition: max-height 1s ease-in-out; }
+        
+        .modal-overlay { display: none; opacity: 0; transition: opacity 0.3s ease; }
+        .modal-overlay.flex { display: flex; }
+        .modal-overlay.opacity-100 { opacity: 1; }
+        .modal-content { transform: scale(0.95); transition: transform 0.3s ease; }
+        .modal-overlay.opacity-100 .modal-content { transform: scale(1); }
+        
+        /* Spinner for Loader */
+        .spinner {
+            border: 8px solid #f3f3f3;
+            border-top: 8px solid #3b82f6;
+            border-radius: 50%;
+            width: 60px;
+            height: 60px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="h-screen overflow-hidden">
+
+    <!-- Login View -->
+    <div id="loginView" class="w-full h-full flex items-center justify-center bg-gray-100">
+        <div class="w-full max-w-md bg-white p-8 rounded-xl shadow-lg">
+            <h2 class="text-2xl font-bold text-center text-gray-800 mb-6">KRU ANALYTICS - เข้าสู่ระบบ</h2>
+            <form id="loginForm">
+                <div class="mb-4">
+                    <label for="username" class="block text-sm font-medium text-gray-700 mb-1">ชื่อผู้ใช้:</label>
+                    <input type="text" id="username" name="username" required class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <div class="mb-6">
+                    <label for="password" class="block text-sm font-medium text-gray-700 mb-1">รหัสผ่าน:</label>
+                    <input type="password" id="password" name="password" required class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <button type="submit" class="w-full bg-blue-600 text-white py-2.5 rounded-lg font-semibold hover:bg-blue-700 transition-colors">เข้าสู่ระบบ</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Main Application Layout (Hidden by default) -->
+    <div id="appLayout" class="hidden flex h-screen">
+        <!-- Sidebar -->
+        <aside class="sidebar w-64 bg-gray-800 text-white flex flex-col flex-shrink-0">
+            <div class="flex items-center justify-center h-20 border-b border-gray-700">
+                <i class="fas fa-chart-line text-2xl text-blue-400"></i>
+                <h1 class="text-xl font-bold ml-3">KRU ANALYTICS</h1>
+            </div>
+            <div class="p-4 border-b border-gray-700">
+                <div class="flex items-center">
+                    <img src="https://placehold.co/40x40/667eea/e2e8f0?text=ครู" alt="User Avatar" class="rounded-full">
+                    <div class="ml-3">
+                        <p id="userName" class="font-semibold">ชื่อผู้ใช้</p>
+                        <p id="userRole" class="text-sm text-gray-400">บทบาท</p>
+                    </div>
+                </div>
+            </div>
+
+            <nav id="mainNav" class="flex-1 px-2 py-4 space-y-2">
+                <!-- Teacher Menu -->
+                <div id="teacherMenu">
+                     <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md active" data-view="dashboard">
+                        <i class="fas fa-home w-6 text-center"></i><span class="ml-4">ภาพรวม (Dashboard)</span>
+                    </a>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="dataManagement">
+                        <i class="fas fa-database w-6 text-center"></i><span class="ml-4">การจัดการข้อมูล</span>
+                    </a>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="assessment">
+                        <i class="fas fa-file-signature w-6 text-center"></i><span class="ml-4">การประเมินผล</span>
+                    </a>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="underConstruction">
+                        <i class="fas fa-chart-pie w-6 text-center"></i><span class="ml-4">วิเคราะห์และรายงานผล</span>
+                    </a>
+                </div>
+                
+                <!-- Director Menus -->
+                <div id="directorMenu" class="hidden">
+                    <p class="px-4 pt-4 pb-2 text-xs text-gray-400 uppercase">สำหรับผู้บริหาร</p>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="underConstruction">
+                        <i class="fas fa-user-tie w-6 text-center"></i><span class="ml-4">ภาพรวมกลุ่มสาระ</span>
+                    </a>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="underConstruction">
+                        <i class="fas fa-users w-6 text-center"></i><span class="ml-4">ภาพรวมระดับชั้น</span>
+                    </a>
+                    <a href="#" class="sidebar-item flex items-center px-4 py-2.5 rounded-md" data-view="underConstruction">
+                        <i class="fas fa-school w-6 text-center"></i><span class="ml-4">ภาพรวมโรงเรียน</span>
+                    </a>
+                </div>
+            </nav>
+
+            <div class="mt-auto p-4 border-t border-gray-700">
+                <a href="#" id="logoutButton" class="sidebar-item flex items-center px-4 py-2.5 rounded-md">
+                    <i class="fas fa-sign-out-alt w-6 text-center"></i><span class="ml-4">ออกจากระบบ</span>
+                </a>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="flex-1 flex flex-col overflow-hidden">
+            <header class="bg-white shadow-sm p-4 flex justify-between items-center flex-shrink-0">
+                <h2 id="main-header-title" class="text-2xl font-semibold text-gray-800">ภาพรวม (Dashboard)</h2>
+                <div class="flex items-center space-x-2">
+                    <strong class="text-sm">Dev Tools:</strong>
+                     <select id="devUserSelector" class="bg-gray-700 text-white text-sm rounded p-1"></select>
+                </div>
+            </header>
+            <div id="main-content-area" class="flex-1 overflow-y-auto p-6">
+                <!-- Dynamic content will be rendered here -->
+            </div>
+        </main>
+    </div>
+    
+    <!-- Loader -->
+    <div id="loader" class="hidden fixed inset-0 bg-gray-900 bg-opacity-60 flex-col items-center justify-center z-50">
+        <div class="spinner"></div>
+        <p id="loaderText" class="text-white mt-4 font-semibold">กำลังโหลด...</p>
+    </div>
+
+    <!-- Detail Modal -->
+    <div id="detailModal" class="modal-overlay fixed inset-0 bg-black bg-opacity-50 items-center justify-center p-4">
+        <div class="modal-content bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center p-4 border-b">
+                <h3 class="text-xl font-semibold text-gray-800" id="modal-title">รายละเอียด</h3>
+                <button id="modal-close-btn" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-2xl"></i></button>
+            </div>
+            <div class="p-6 overflow-y-auto" id="modal-body"></div>
+            <div class="p-4 bg-gray-50 border-t text-right">
+                <button id="modal-close-btn-footer" class="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300">ปิด</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TEMPLATES -->
+    <template id="dashboardViewTemplate">
+        <!-- Summary Cards -->
+        <div id="summary-cards" class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+             <div class="bg-white p-5 rounded-lg shadow border-l-4 border-blue-500"><h4 class="text-gray-500 font-semibold">รายวิชาที่สอน</h4><div id="summaryCourses" class="text-4xl font-bold mt-2 text-gray-800">0</div></div>
+             <div class="bg-white p-5 rounded-lg shadow border-l-4 border-yellow-500"><h4 class="text-gray-500 font-semibold">แบบทดสอบรอยืนยัน</h4><div id="summaryPending" class="text-4xl font-bold mt-2 text-gray-800">0</div></div>
+             <div class="bg-white p-5 rounded-lg shadow border-l-4 border-green-500"><h4 class="text-gray-500 font-semibold">แผนการสอนทั้งหมด</h4><div id="summaryPlans" class="text-4xl font-bold mt-2 text-gray-800">0</div></div>
+        </div>
+        <!-- Quick Actions -->
+        <div class="bg-white p-4 rounded-lg shadow flex items-center justify-start flex-wrap gap-2 mb-6">
+             <span class="text-gray-600 font-medium mr-3">Quick Actions:</span>
+             <button data-view="dataManagement" class="bg-gray-100 text-gray-700 hover:bg-gray-200 font-medium py-2 px-4 rounded-lg flex items-center transition-colors"><i class="fas fa-plus mr-2"></i>สร้างคอร์สใหม่</button>
+             <button data-view="dataManagement" class="bg-green-100 text-green-700 hover:bg-green-200 font-medium py-2 px-4 rounded-lg flex items-center transition-colors"><i class="fas fa-file-upload mr-2"></i>อัปโหลดแผนการสอน</button>
+             <button data-view="assessment" class="bg-blue-100 text-blue-700 hover:bg-blue-200 font-medium py-2 px-4 rounded-lg flex items-center transition-colors"><i class="fas fa-file-alt mr-2"></i>อัปโหลดข้อสอบ</button>
+             <button data-view="assessment" class="bg-purple-100 text-purple-700 hover:bg-purple-200 font-medium py-2 px-4 rounded-lg flex items-center transition-colors"><i class="fas fa-file-import mr-2"></i>นำเข้าคะแนน</button>
+        </div>
+        
+        <!-- Dashboard Content Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Lesson Plans -->
+            <div class="bg-white p-6 rounded-lg shadow">
+                <h3 class="text-lg font-semibold text-gray-700 mb-4">แผนการสอนทั้งหมด</h3>
+                <div id="dashboard-plans-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <!-- Lesson plan cards will be injected here -->
+                </div>
+            </div>
+            <!-- Assessments & Scores -->
+            <div class="space-y-6">
+                <div class="bg-white p-6 rounded-lg shadow">
+                    <h3 class="text-lg font-semibold text-gray-700 mb-4">แบบทดสอบล่าสุด</h3>
+                    <div id="dashboard-assessments-list" class="space-y-3">
+                        <!-- Assessment list items will be injected here -->
+                    </div>
+                </div>
+                <div class="bg-white p-6 rounded-lg shadow">
+                    <h3 class="text-lg font-semibold text-gray-700 mb-4">วิเคราะห์คะแนนสอบ</h3>
+                    <div class="text-center text-gray-500 py-8">
+                        <i class="fas fa-chart-bar text-4xl text-gray-300 mb-3"></i>
+                        <p>ส่วนการวิเคราะห์คะแนนนักเรียนจะพร้อมใช้งานเร็วๆ นี้</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </template>
+    
+    <template id="dataManagementViewTemplate">
+        <div class="bg-white p-6 rounded-lg shadow">
+            <div class="border-b border-gray-200">
+                <nav class="-mb-px flex space-x-8" id="dm-tab-buttons">
+                    <button class="py-4 px-1 text-gray-500 hover:text-blue-500 font-medium border-b-2 border-transparent" data-tab="dm-course">สร้างรายวิชา</button>
+                    <button class="py-4 px-1 text-gray-500 hover:text-blue-500 font-medium border-b-2 border-transparent" data-tab="dm-plan">อัปโหลดแผนฯ</button>
+                    <button class="py-4 px-1 text-gray-500 hover:text-blue-500 font-medium border-b-2 border-transparent" data-tab="dm-repo">คลังข้อมูล</button>
+                </nav>
+            </div>
+            <div id="dm-tab-content" class="pt-6">
+                <div id="dm-course-content" class="dm-tab-panel">
+                    <form id="courseCreateForm" class="max-w-lg mx-auto"><h4 class="text-lg font-semibold mb-4">สร้างรายวิชาที่เปิดสอน</h4><input type="hidden" name="dataType" value="course"><div class="mb-4"><label for="courseClass" class="block text-sm font-medium text-gray-700 mb-1">ห้องเรียน:</label><select id="courseClass" name="class_id" class="w-full p-2 border border-gray-300 rounded-md" required></select></div><div class="mb-4"><label for="courseSubject" class="block text-sm font-medium text-gray-700 mb-1">วิชา:</label><select id="courseSubject" name="subject_id" class="w-full p-2 border border-gray-300 rounded-md" required></select></div><div class="mb-4"><label for="courseSemester" class="block text-sm font-medium text-gray-700 mb-1">ภาคเรียน:</label><select id="courseSemester" name="Semester" class="w-full p-2 border border-gray-300 rounded-md" required><option value="">-- เลือกภาคเรียน --</option><option value="1">เทอม 1</option><option value="2">เทอม 2</option></select></div><button type="submit" class="w-full bg-blue-600 text-white p-2 rounded-md font-semibold">สร้างรายวิชา</button></form>
+                </div>
+                <div id="dm-plan-content" class="dm-tab-panel hidden">
+                     <form id="lessonPlanUploadForm" enctype="multipart/form-data" class="max-w-lg mx-auto"><h4 class="text-lg font-semibold mb-4">อัปโหลดแผนการสอน (.pdf)</h4><input type="hidden" name="dataType" value="lesson_plan"><div class="mb-4"><label for="linkedCourse" class="block text-sm font-medium text-gray-700 mb-1">สำหรับรายวิชา:</label><select id="linkedCourse" name="course_id" class="w-full p-2 border border-gray-300 rounded-md" required></select></div><div class="mb-4"><label for="lessonPlanFile" class="block text-sm font-medium text-gray-700 mb-1">เลือกไฟล์แผนการสอน:</label><input type="file" id="lessonPlanFile" name="file" accept=".pdf" class="w-full p-2 border border-gray-300 rounded-md" required></div><button type="submit" class="w-full bg-blue-600 text-white p-2 rounded-md font-semibold">อัปโหลดแผนการสอน</button></form>
+                </div>
+                <div id="dm-repo-content" class="dm-tab-panel hidden">
+                    <h4 class="text-lg font-semibold mb-4">คลังข้อมูล</h4>
+                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4" id="repoFilterContainer"><div class="form-group"><label for="repoFilterType">ประเภท:</label><select id="repoFilterType" class="w-full p-2 border border-gray-300 rounded-md"><option value="">ทั้งหมด</option><option value="assessment">แบบทดสอบ</option><option value="plan">แผนการสอน</option></select></div><div class="form-group"><label for="repoFilterSubject">วิชา:</label><select id="repoFilterSubject" class="w-full p-2 border border-gray-300 rounded-md"></select></div></div>
+                    <div class="overflow-x-auto"><table class="min-w-full bg-white"><thead class="bg-gray-50"><tr><th class="py-2 px-4">ชื่อ</th><th>ประเภท</th><th>รายวิชา</th><th>วันที่สร้าง</th><th>ดำเนินการ</th></tr></thead><tbody id="repoTableBody"></tbody></table></div>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <!-- [MODIFIED] Assessment View Template -->
+    <template id="assessmentViewTemplate">
+        <!-- Card Menu -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            <div id="showExamUploadModalBtn" class="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-all duration-300 cursor-pointer flex items-start space-x-4 border-l-4 border-blue-500">
+                <div class="bg-blue-100 text-blue-600 rounded-full p-3 flex-shrink-0">
+                    <i class="fas fa-file-alt fa-lg"></i>
+                </div>
+                <div>
+                    <h3 class="text-lg font-bold text-gray-800">อัปโหลดข้อสอบ</h3>
+                    <p class="text-gray-600 mt-1">อัปโหลดไฟล์ข้อสอบ (PDF) และข้อมูลเบื้องต้นเพื่อเริ่มการวิเคราะห์ด้วย AI</p>
+                </div>
+            </div>
+            <div id="showScoreUploadModalBtn" class="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-all duration-300 cursor-pointer flex items-start space-x-4 border-l-4 border-purple-500">
+                <div class="bg-purple-100 text-purple-600 rounded-full p-3 flex-shrink-0">
+                    <i class="fas fa-file-invoice fa-lg"></i>
+                </div>
+                <div>
+                    <h3 class="text-lg font-bold text-gray-800">อัปโหลดคะแนนสอบ</h3>
+                    <p class="text-gray-600 mt-1">นำเข้าไฟล์คะแนนนักเรียน (.xlsx) สำหรับแบบทดสอบที่ยืนยันผลวิเคราะห์แล้ว</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Analysis Workbench -->
+        <div class="bg-white p-6 rounded-lg shadow-lg">
+             <h4 class="text-lg font-semibold mb-4 text-gray-800 border-b pb-3">โต๊ะทำงานวิเคราะห์ข้อสอบ (Item Analysis)</h4>
+             <div id="analysis-filter-container" class="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-gray-50 rounded-lg mb-4">
+                 <div><label class="text-sm font-medium text-gray-700">วิชา:</label><select id="analysisFilterSubject" class="mt-1 w-full p-2 border border-gray-300 rounded-md"></select></div>
+                 <div><label class="text-sm font-medium text-gray-700">ภาคเรียน:</label><select id="analysisFilterSemester" class="mt-1 w-full p-2 border border-gray-300 rounded-md"></select></div>
+                 <div><label class="text-sm font-medium text-gray-700">ปีการศึกษา:</label><select id="analysisFilterYear" class="mt-1 w-full p-2 border border-gray-300 rounded-md"></select></div>
+            </div>
+             <div id="assessment-accordions" class="space-y-4"></div>
+        </div>
+    </template>
+
+
+    <template id="underConstructionViewTemplate">
+        <div class="flex flex-col items-center justify-center h-full text-center bg-white p-6 rounded-lg shadow">
+            <i class="fas fa-person-digging text-6xl text-yellow-500 mb-4"></i>
+            <h3 class="text-2xl font-bold text-gray-800">Under Construction</h3>
+            <p class="text-gray-600 mt-2">หน้านี้กำลังอยู่ระหว่างการพัฒนาและจะพร้อมใช้งานเร็วๆ นี้</p>
+        </div>
+    </template>
+
+    <script>
+    // --- CONFIG & STATE ---
+    const config = {
+        loginUrl: 'http://localhost:5678/webhook/login',
+        getDataUrl: 'http://localhost:5678/webhook/getData',
+        submitDataUrl: 'http://localhost:5678/webhook-test/submitData',
+        taskStatusUrl: 'http://localhost:5678/webhook/taskStatus'
+    };
+    const AppState = { currentUser: null, initialData: {}, currentView: 'dashboard' };
+    const Cache = { classMap: new Map(), subjectMap: new Map(), teacherMap: new Map(), courseMap: new Map(), assessmentMap: new Map(), questionMap: new Map(), analysisMap: new Map(), planMap: new Map(), indicatorLinkMap: new Map(), draftAnalysisMap: new Map(), scoringEventMap: new Map() };
+
+    // --- UI HELPERS ---
+    const UI = {
+        showLoader: (text = 'กำลังโหลด...') => {
+            document.getElementById('loaderText').textContent = text;
+            document.getElementById('loader').classList.remove('hidden');
+            document.getElementById('loader').classList.add('flex');
+        },
+        hideLoader: () => {
+            document.getElementById('loader').classList.add('hidden');
+            document.getElementById('loader').classList.remove('flex');
+        },
+        setupTabs: (buttonContainerId, panelClass) => {
+            const tabButtons = document.querySelectorAll(`#${buttonContainerId} button`);
+            tabButtons.forEach(button => {
+                button.addEventListener('click', () => {
+                    tabButtons.forEach(btn => {
+                        btn.classList.remove('border-blue-500', 'text-blue-600');
+                        btn.classList.add('border-transparent');
+                    });
+                    button.classList.add('border-blue-500', 'text-blue-600');
+                    button.classList.remove('border-transparent');
+                    
+                    document.querySelectorAll(`.${panelClass}`).forEach(panel => panel.classList.add('hidden'));
+                    const tabName = button.getAttribute('data-tab');
+                    document.getElementById(`${tabName}-content`).classList.remove('hidden');
+                });
+            });
+            if (tabButtons.length > 0) tabButtons[0].click();
+        },
+        openModal: (title, content) => {
+            document.getElementById('modal-title').textContent = title;
+            document.getElementById('modal-body').innerHTML = content;
+            const modal = document.getElementById('detailModal');
+            modal.classList.add('flex');
+            setTimeout(() => modal.classList.add('opacity-100'), 10);
+        },
+        closeModal: () => {
+            const modal = document.getElementById('detailModal');
+            modal.classList.remove('opacity-100');
+            setTimeout(() => modal.classList.remove('flex'), 300);
+        },
+        showToast: (message, type = 'info') => {
+            const typeEmoji = { success: '✅', error: '❌', info: 'ℹ️' };
+            alert(`${typeEmoji[type] || ''} ${message}`);
+        }
+    };
+
+    // --- CORE LOGIC ---
+    async function handleLogin(form) {
+        UI.showLoader();
+        const formData = new FormData(form);
+        const payload = Object.fromEntries(formData.entries());
+        try {
+            const response = await fetch(config.loginUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || 'Login failed');
+            sessionStorage.setItem('kru_user', JSON.stringify(result.data));
+            await initializeUserSession(result.data);
+        } catch (error) {
+            alert(`Login ล้มเหลว: ${error.message}`);
+        } finally {
+            UI.hideLoader();
+        }
+    }
+
+    function handleLogout() {
+        sessionStorage.removeItem('kru_user');
+        AppState.currentUser = null;
+        document.getElementById('appLayout').classList.add('hidden');
+        document.getElementById('loginView').classList.remove('hidden');
+        document.getElementById('devUserSelector').value = '';
+    }
+
+    async function fetchAndProcessInitialData() {
+        UI.showLoader();
+        try {
+            const response = await fetch(`${config.getDataUrl}?view=dashboard`);
+            if(!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            AppState.initialData = await response.json();
+            console.log("Initial data loaded:", AppState.initialData);
+
+            Object.values(Cache).forEach(map => map.clear());
+            
+            AppState.initialData.assessments?.forEach(item => {
+                if (!item.analysis_status) item.analysis_status = 'ยังไม่ได้วิเคราะห์';
+                Cache.assessmentMap.set(String(item.assessment_id).trim(), item)
+            });
+            AppState.initialData.classes?.forEach(item => Cache.classMap.set(String(item.class_id).trim(), item));
+            AppState.initialData.subjects?.forEach(item => Cache.subjectMap.set(String(item.subject_id).trim(), item));
+            AppState.initialData.teachers?.forEach(item => Cache.teacherMap.set(String(item.teacher_id).trim(), item));
+            AppState.initialData.courses?.forEach(item => Cache.courseMap.set(String(item.course_id).trim(), item));
+            AppState.initialData.questions?.forEach(item => Cache.questionMap.set(String(item.question_id).trim(), item));
+            AppState.initialData.lessonPlans?.forEach(item => Cache.planMap.set(String(item.plan_id).trim(), item));
+
+            const activeAnalysisData = (AppState.initialData.questionAnalysis || []).filter(item => 
+                String(item.is_active).trim().toLowerCase() === 'true'
+            );
+            activeAnalysisData.forEach(item => {
+                Cache.analysisMap.set(String(item.question_id).trim(), item);
+            });
+            
+            AppState.initialData.planIndicatorLinks?.forEach(item => {
+                const planId = String(item.plan_id).trim();
+                if(!Cache.indicatorLinkMap.has(planId)) Cache.indicatorLinkMap.set(planId, []);
+                Cache.indicatorLinkMap.get(planId).push(item);
+            });
+            
+            AppState.initialData.draftAnalysis?.forEach(item => {
+                const assessmentId = String(item.assessment_id).trim();
+                if (!Cache.draftAnalysisMap.has(assessmentId)) Cache.draftAnalysisMap.set(assessmentId, []);
+                Cache.draftAnalysisMap.get(assessmentId).push(item);
+            });
+            
+            Cache.scoringEventMap.clear();
+            AppState.initialData.scoringEvents?.forEach(item => {
+                const assessmentId = String(item.assessment_id).trim();
+                if (!Cache.scoringEventMap.has(assessmentId)) {
+                    Cache.scoringEventMap.set(assessmentId, []);
+                }
+                Cache.scoringEventMap.get(assessmentId).push(item);
+            });
+
+            populateDevUserSelector();
+        } catch (error)
+        {
+            console.error('FETCH FAILED:', error);
+            alert('ไม่สามารถดึงข้อมูลเริ่มต้นได้');
+        } finally {
+            UI.hideLoader();
+        }
+    }
+    
+    async function submitFormData(formElement, submitButton) {
+        const originalButtonText = submitButton.innerHTML;
+        submitButton.disabled = true;
+        submitButton.innerHTML = 'กำลังส่ง...';
+        UI.showLoader("กำลังส่งข้อมูล...");
+        const formData = new FormData(formElement);
+        formData.append('teacher_id', AppState.currentUser.teacher_id);
+        try {
+            const isFileForm = formElement.enctype === 'multipart/form-data';
+            const payload = isFileForm ? formData : JSON.stringify(Object.fromEntries(formData));
+            const headers = isFileForm ? {} : { 'Content-Type': 'application/json' };
+            const response = await fetch(config.submitDataUrl, { method: 'POST', body: payload, headers: headers });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || 'Submission failed');
+            alert(result.message || 'ดำเนินการสำเร็จ!');
+            
+            await fetchAndProcessInitialData();
+            formElement.reset();
+            
+            if (formElement.id.includes('assessmentConfirmationForm')) {
+                 renderAssessmentAccordions();
+            } else if (formElement.id === 'assessmentUploadForm') {
+                renderAssessmentAccordions();
+            } else {
+                 populateAllDropdowns();
+                 if (AppState.currentView === 'dashboard') renderDashboardView();
+            }
+
+        } catch (error) {
+            console.error('SUBMIT FAILED:', error);
+            alert(`เกิดข้อผิดพลาด: ${error.message}`);
+        } finally {
+            submitButton.disabled = false;
+            submitButton.innerHTML = originalButtonText;
+            UI.hideLoader();
+        }
+    }
+
+    function pollForTaskCompletion(taskId, onCompleteCallback) {
+        const POLLING_INTERVAL = 3000;
+        let attempts = 0;
+        UI.showLoader("กำลังประมวลผลข้อมูล AI โปรดรอ...");
+        const intervalId = setInterval(async () => {
+            attempts++;
+            try {
+                const response = await fetch(`${config.taskStatusUrl}?taskId=${taskId}`);
+                const result = await response.json();
+                if (result.status === 'complete' || result.status === 'error' || attempts > 40) {
+                    clearInterval(intervalId);
+                    UI.hideLoader();
+                    if (result.status === 'complete') onCompleteCallback(result.data);
+                    else alert(`เกิดข้อผิดพลาดหรือหมดเวลา: ${result.message || 'Time out'}`);
+                }
+            } catch (error) {
+                console.error("Polling error:", error);
+            }
+        }, POLLING_INTERVAL);
+    }
+
+    // --- NAVIGATION & VIEW RENDERING ---
+    function navigateTo(viewName) {
+        const mainContent = document.getElementById('main-content-area');
+        mainContent.innerHTML = '';
+        
+        const template = document.getElementById(`${viewName}ViewTemplate`);
+        if (!template) {
+            console.error(`Template not found for view: ${viewName}`);
+            return;
+        }
+        mainContent.appendChild(template.content.cloneNode(true));
+        AppState.currentView = viewName;
+        
+        document.querySelectorAll('#mainNav .sidebar-item').forEach(item => item.classList.remove('active'));
+        document.querySelector(`#mainNav .sidebar-item[data-view="${viewName}"]`)?.classList.add('active');
+
+        switch(viewName) {
+            case 'dashboard': renderDashboardView(); break;
+            case 'dataManagement': renderDataManagementView(); break;
+            case 'assessment': renderAssessmentView(); break;
+            case 'underConstruction':
+                document.getElementById('main-header-title').textContent = 'Under Construction';
+                break;
+        }
+    }
+
+    function renderDashboardView() {
+        document.getElementById('main-header-title').textContent = 'ภาพรวม (Dashboard)';
+        const currentTeacherId = String(AppState.currentUser.teacher_id).trim();
+        const myCourses = Array.from(Cache.courseMap.values()).filter(c => String(c.teacher_id).trim() === currentTeacherId);
+        const myCourseIds = new Set(myCourses.map(c => String(c.course_id).trim()));
+        const myAssessments = Array.from(Cache.assessmentMap.values()).filter(a => myCourseIds.has(String(a.course_id).trim()));
+        const myPlans = Array.from(Cache.planMap.values()).filter(p => myCourseIds.has(String(p.course_id).trim()));
+        
+        const pendingCount = myAssessments.filter(a => a.analysis_status === 'รอการยืนยัน').length;
+        document.getElementById('summaryCourses').textContent = myCourses.length;
+        document.getElementById('summaryPending').textContent = pendingCount;
+        document.getElementById('summaryPlans').textContent = myPlans.length;
+        
+        const plansContainer = document.getElementById('dashboard-plans-grid');
+        if (myPlans.length > 0) {
+            plansContainer.innerHTML = myPlans.map(plan => `
+                <div class="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow flex flex-col">
+                    <div class="flex-grow">
+                        <p class="text-sm text-gray-500">${getCourseDisplayText(plan.course_id).full}</p>
+                        <h4 class="font-semibold text-gray-800 mb-2">${plan.Topic || 'ไม่มีหัวข้อ'}</h4>
+                    </div>
+                    <div class="mt-4 text-right">
+                        <button class="text-sm text-blue-600 hover:underline font-semibold" data-action="view-details" data-type="plan" data-id="${plan.plan_id}">ดูรายละเอียด</button>
+                    </div>
+                </div>
+            `).join('');
+        } else {
+            plansContainer.innerHTML = `<p class="text-gray-500 text-center col-span-2">ไม่พบแผนการสอน</p>`;
+        }
+        
+        const assessmentsContainer = document.getElementById('dashboard-assessments-list');
+        if (myAssessments.length > 0) {
+            assessmentsContainer.innerHTML = myAssessments.map(assessment => `
+                <div class="flex justify-between items-center border-b border-gray-100 pb-2">
+                    <div>
+                        <p class="font-medium text-gray-800">${assessment.AssessmentName}</p>
+                        <p class="text-xs text-gray-500">${getCourseDisplayText(assessment.course_id).full}</p>
+                    </div>
+                    <button class="text-sm text-blue-600 hover:underline font-semibold" data-action="view-details" data-type="assessment" data-id="${assessment.assessment_id}">ดูข้อสอบ</button>
+                </div>
+            `).join('');
+        } else {
+            assessmentsContainer.innerHTML = `<p class="text-gray-500 text-center">ไม่พบแบบทดสอบ</p>`;
+        }
+    }
+
+    function renderDataManagementView() {
+        document.getElementById('main-header-title').textContent = 'การจัดการข้อมูล';
+        UI.setupTabs('dm-tab-buttons', 'dm-tab-panel');
+        populateAllDropdowns();
+        renderDataRepository();
+        
+        document.getElementById('repoFilterContainer')?.addEventListener('change', renderDataRepository);
+        document.getElementById('courseCreateForm')?.addEventListener('submit', e => { e.preventDefault(); submitFormData(e.target, e.target.querySelector('button[type="submit"]')); });
+        document.getElementById('lessonPlanUploadForm')?.addEventListener('submit', e => { e.preventDefault(); submitFormData(e.target, e.target.querySelector('button[type="submit"]')); });
+    }
+
+    // [MODIFIED] renderAssessmentView to use cards
+    function renderAssessmentView() {
+        document.getElementById('main-header-title').textContent = 'การประเมินผล';
+        populateAllDropdowns();
+        renderAssessmentAccordions();
+
+        document.getElementById('analysis-filter-container')?.addEventListener('change', renderAssessmentAccordions);
+        
+        document.getElementById('showExamUploadModalBtn').addEventListener('click', renderExamUploadModal);
+        document.getElementById('showScoreUploadModalBtn').addEventListener('click', renderScoreUploadStartModal);
+    }
+    
+    // --- COMPONENT-SPECIFIC RENDERERS ---
+    function renderAssessmentAccordions() {
+        const container = document.getElementById('assessment-accordions');
+        if (!container) return;
+        
+        const filters = {
+            subject: document.getElementById('analysisFilterSubject')?.value,
+            semester: document.getElementById('analysisFilterSemester')?.value,
+            year: document.getElementById('analysisFilterYear')?.value
+        };
+
+        let myAssessments = Array.from(Cache.assessmentMap.values()).filter(a => {
+            const course = Cache.courseMap.get(String(a.course_id).trim());
+            return course && String(course.teacher_id).trim() === String(AppState.currentUser.teacher_id).trim();
+        });
+
+        if (filters.subject) myAssessments = myAssessments.filter(a => Cache.courseMap.get(String(a.course_id).trim())?.subject_id === filters.subject);
+        if (filters.semester) myAssessments = myAssessments.filter(a => String(Cache.courseMap.get(String(a.course_id).trim())?.Semester) === filters.semester);
+        if (filters.year) myAssessments = myAssessments.filter(a => Cache.classMap.get(String(Cache.courseMap.get(String(a.course_id).trim())?.class_id))?.AcademicYear === filters.year);
+
+        const statusOrder = { 'รอการยืนยัน': 1, 'ยังไม่ได้วิเคราะห์': 2, 'ยืนยันแล้ว': 3 };
+        myAssessments.sort((a, b) => (statusOrder[a.analysis_status] || 99) - (statusOrder[b.analysis_status] || 99));
+
+        if (myAssessments.length === 0) {
+            container.innerHTML = `<div class="text-center text-gray-500 py-8">ไม่พบแบบทดสอบที่ตรงกับเงื่อนไข</div>`;
+            return;
+        }
+
+        container.innerHTML = myAssessments.map(assessment => {
+            let statusBadge, actionButton;
+            const status = assessment.analysis_status;
+            switch(status) {
+                case 'ยังไม่ได้วิเคราะห์': 
+                    statusBadge = `<span class="text-xs font-medium px-2.5 py-0.5 rounded-full bg-gray-200 text-gray-800">ยังไม่ได้วิเคราะห์</span>`;
+                    actionButton = `<button data-action="start-analysis" data-id="${assessment.assessment_id}" class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700">🚀 วิเคราะห์ด้วย AI</button>`;
+                    break;
+                case 'รอการยืนยัน':
+                    statusBadge = `<span class="text-xs font-medium px-2.5 py-0.5 rounded-full bg-yellow-200 text-yellow-800">รอการยืนยัน</span>`;
+                    actionButton = `<button data-action="review" data-id="${assessment.assessment_id}" class="px-4 py-2 text-sm bg-yellow-500 text-white rounded-lg hover:bg-yellow-600">✏️ ตรวจสอบผล</button>`;
+                    break;
+                case 'ยืนยันแล้ว':
+                    statusBadge = `<span class="text-xs font-medium px-2.5 py-0.5 rounded-full bg-green-200 text-green-800">ยืนยันแล้ว</span>`;
+                    actionButton = `<button data-action="edit" data-id="${assessment.assessment_id}" class="px-4 py-2 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700">🔍 แสดงผล/แก้ไข</button>`;
+                    break;
+            }
+
+            if (status === 'ยืนยันแล้ว') {
+                actionButton += `<button data-action="upload-scores" data-id="${assessment.assessment_id}" class="ml-2 px-4 py-2 text-sm bg-purple-600 text-white rounded-lg hover:bg-purple-700"><i class="fas fa-upload mr-2"></i>จัดการคะแนน</button>`;
+            }
+
+            const courseInfo = getCourseDisplayText(assessment.course_id);
+            return `
+            <div class="border border-gray-200 rounded-lg">
+                <button class="w-full flex justify-between items-center p-4 bg-gray-50 hover:bg-gray-100" onclick="toggleAccordion(this)">
+                    <div class="text-left"><h4 class="font-semibold text-gray-800">${assessment.AssessmentName}</h4><p class="text-sm text-gray-500">${courseInfo.full}</p></div>
+                    <div class="flex items-center gap-4">${statusBadge}<i class="fas fa-chevron-down text-gray-500 transition-transform"></i></div>
+                </button>
+                <div class="accordion-content bg-white">
+                    <div class="p-4 border-t border-gray-200 text-center">${actionButton}</div>
+                    <div class="analysis-details p-4 border-t border-gray-200 hidden"></div>
+                </div>
+            </div>`;
+        }).join('');
+    }
+    
+    function renderDataRepository() {
+        const typeFilter = document.getElementById('repoFilterType')?.value;
+        const subjectFilter = document.getElementById('repoFilterSubject')?.value;
+        const tableBody = document.getElementById('repoTableBody');
+        if (!tableBody) return;
+
+        const currentTeacherId = String(AppState.currentUser.teacher_id).trim();
+        const myCourseIds = new Set(Array.from(Cache.courseMap.values()).filter(c => String(c.teacher_id).trim() === currentTeacherId).map(c => String(c.course_id).trim()));
+
+        let items = [];
+        if (!typeFilter || typeFilter === 'assessment') items.push(...Array.from(Cache.assessmentMap.values()).filter(a => myCourseIds.has(String(a.course_id).trim())).map(a => ({ ...a, type: 'assessment' })));
+        if (!typeFilter || typeFilter === 'plan') items.push(...Array.from(Cache.planMap.values()).filter(p => myCourseIds.has(String(p.course_id).trim())).map(p => ({ ...p, type: 'plan' })));
+        
+        const filteredItems = items.filter(item => !subjectFilter || Cache.courseMap.get(String(item.course_id).trim())?.subject_id === subjectFilter);
+
+        if (filteredItems.length === 0) {
+            tableBody.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-gray-500">ไม่พบข้อมูล</td></tr>`;
+        } else {
+            tableBody.innerHTML = filteredItems.map(item => {
+                const courseInfo = getCourseDisplayText(item.course_id);
+                const name = item.type === 'assessment' ? item.AssessmentName : (item.Topic || 'N/A');
+                const typeText = item.type === 'assessment' ? 'แบบทดสอบ' : 'แผนการสอน';
+                const date = item.created_at ? new Date(item.created_at).toLocaleDateString('th-TH') : 'N/A';
+                return `<tr class="hover:bg-gray-50"><td class="py-2 px-4">${name}</td><td>${typeText}</td><td>${courseInfo.full}</td><td>${date}</td><td class="text-center"><button class="text-red-500 hover:text-red-700">🗑️ ลบ</button></td></tr>`;
+            }).join('');
+        }
+    }
+
+    async function handleAccordionAction(action, id, detailsContainer) {
+        UI.showLoader('กำลังโหลดข้อมูล...');
+        try {
+            switch(action) {
+                case 'start-analysis':
+                    if (!confirm(`คุณต้องการเริ่มการวิเคราะห์ข้อสอบนี้ด้วย AI หรือไม่?`)) { UI.hideLoader(); return; }
+                    const payload = { dataType: 'start_analysis', assessment_id: id, teacher_id: AppState.currentUser.teacher_id };
+                    const response = await fetch(config.submitDataUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.message);
+                    if (result.taskId) {
+                        pollForTaskCompletion(result.taskId, async () => {
+                            alert('AI วิเคราะห์เสร็จสมบูรณ์! กรุณาตรวจสอบและยืนยันผล');
+                            await fetchAndProcessInitialData();
+                            renderAssessmentAccordions();
+                        });
+                    }
+                    break;
+                case 'review':
+                case 'edit':
+                    const draftItems = Cache.draftAnalysisMap.get(id) || [];
+                    const confirmedItems = Array.from(Cache.questionMap.values()).filter(q => String(q.assessment_id).trim() === id);
+                    let analysisResult = [];
+
+                    if (action === 'review' && draftItems.length > 0) {
+                        analysisResult = draftItems.map(d => ({ qNum: Cache.questionMap.get(String(d.question_id).trim())?.QuestionNumber, indicator: d.suggested_indicator }));
+                    } else {
+                        analysisResult = confirmedItems.map(q => ({ qNum: q.QuestionNumber, indicator: Cache.analysisMap.get(String(q.question_id).trim())?.StandardIndicator || '' }));
+                    }
+                     analysisResult.sort((a,b) => parseInt(a.qNum) - parseInt(b.qNum));
+                    
+                    renderConfirmationForm(id, analysisResult, detailsContainer, action); 
+                    detailsContainer.classList.remove('hidden');
+                    break;
+                case 'upload-scores':
+                    renderUploadScoreModal(id);
+                    break;
+            }
+        } finally {
+            if(action !== 'start-analysis') UI.hideLoader();
+        }
+    }
+
+    function renderConfirmationForm(assessmentId, analysisResult, container, action = 'review') {
+        const assessment = Cache.assessmentMap.get(String(assessmentId));
+        if (!assessment) {
+            console.error("Assessment not found:", assessmentId);
+            container.innerHTML = `<p class="text-red-500">Error: Could not find assessment data.</p>`;
+            return;
+        }
+
+        const courseId = String(assessment.course_id).trim();
+        const relatedPlans = Array.from(Cache.planMap.values()).filter(p => String(p.course_id).trim() === courseId);
+        const indicatorsFromPlans = relatedPlans.flatMap(p => 
+            (Cache.indicatorLinkMap.get(String(p.plan_id).trim()) || []).map(i => i.indicator_text)
+        );
+        
+        const indicatorsFromAnalysis = analysisResult.map(r => r.indicator).filter(Boolean);
+        const uniqueIndicators = [...new Set([...indicatorsFromPlans, ...indicatorsFromAnalysis])].sort();
+
+        const formRows = analysisResult.map(({ qNum, indicator }) => {
+            const question = Array.from(Cache.questionMap.values()).find(q => String(q.assessment_id).trim() === assessmentId && String(q.QuestionNumber).trim() === String(qNum).trim());
+            const questionId = question ? question.question_id : '';
+            const questionText = question ? question.questionText : 'ไม่พบข้อมูลคำถาม';
+
+            const options = uniqueIndicators.map(ind => 
+                `<option value="${ind}" ${indicator === ind ? 'selected' : ''}>${ind}</option>`
+            ).join('');
+
+            return `
+                <div class="grid grid-cols-1 md:grid-cols-5 gap-4 p-4 items-center">
+                    <div class="col-span-1 md:col-span-2 font-medium text-gray-700 text-sm">ข้อที่ ${qNum}: ${questionText}</div>
+                    <div class="col-span-1 md:col-span-3">
+                        <input type="hidden" name="question_id_${qNum}" value="${questionId}">
+                        <select name="indicator_${qNum}" class="w-full p-2 border rounded-md bg-white shadow-sm text-sm focus:border-blue-500 focus:ring focus:ring-blue-200 focus:ring-opacity-50">
+                            <option value="">-- ไม่สอดคล้อง --</option>
+                            ${options}
+                        </select>
+                    </div>
+                </div>`;
+        }).join('');
+
+        const formDataType = (action === 'edit') ? 'edit_analysis' : 'confirm_analysis';
+        const buttonText = (action === 'edit') ? 'บันทึกการแก้ไข' : 'ยืนยันผลการวิเคราะห์';
+
+        container.innerHTML = `<form id="assessmentConfirmationForm_${assessmentId}" class="divide-y divide-gray-100"><input type="hidden" name="dataType" value="${formDataType}"><input type="hidden" name="assessment_id" value="${assessmentId}">${formRows}<div class="p-4 text-right bg-gray-50 border-t"><button type="submit" class="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-semibold"><i class="fas fa-save mr-2"></i>${buttonText}</button></div></form>`;
+        document.getElementById(`assessmentConfirmationForm_${assessmentId}`)?.addEventListener('submit', e => { e.preventDefault(); submitFormData(e.target, e.target.querySelector('button[type="submit"]')); });
+    }
+    
+    // [NEW] Modal for starting exam upload process
+    function renderExamUploadModal() {
+        const myCourses = Array.from(Cache.courseMap.values()).filter(c => String(c.teacher_id).trim() === String(AppState.currentUser.teacher_id).trim());
+        const courseOptions = myCourses.map(item => `<option value="${item.course_id}">${getCourseDisplayText(item.course_id).full}</option>`).join('');
+
+        const modalContent = `
+            <form id="assessmentUploadForm" enctype="multipart/form-data">
+                <input type="hidden" name="dataType" value="exam_upload">
+                <div class="space-y-4">
+                    <div>
+                        <label for="uploadLinkedCourse" class="block text-sm font-medium text-gray-700">สำหรับรายวิชา:</label>
+                        <select id="uploadLinkedCourse" name="course_id" class="mt-1 block w-full p-2 border border-gray-300 rounded-md" required>
+                            <option value="">-- เลือกคอร์ส --</option>
+                            ${courseOptions}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="assessmentName" class="block text-sm font-medium text-gray-700">ชื่อแบบทดสอบ:</label>
+                        <input type="text" id="assessmentName" name="AssessmentName" class="mt-1 block w-full p-2 border border-gray-300 rounded-md" required>
+                    </div>
+                    <div>
+                        <label for="assessmentType" class="block text-sm font-medium text-gray-700">ประเภท:</label>
+                        <select id="assessmentType" name="AssessmentType" class="mt-1 block w-full p-2 border border-gray-300 rounded-md" required>
+                            <option value="">-- เลือก --</option>
+                            <option>Pre-test</option>
+                            <option>Post-test</option>
+                            <option>Midterm</option>
+                            <option>Final</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="assessmentFile" class="block text-sm font-medium text-gray-700">ไฟล์ข้อสอบ (.pdf):</label>
+                        <input type="file" id="assessmentFile" name="file" accept=".pdf" class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" required>
+                    </div>
+                </div>
+                <div class="mt-6 text-right border-t pt-4">
+                    <button type="submit" class="w-full md:w-auto bg-blue-600 text-white py-2 px-6 rounded-lg font-semibold hover:bg-blue-700 transition-colors">
+                        <i class="fas fa-upload mr-2"></i>อัปโหลดแบบทดสอบ
+                    </button>
+                </div>
+            </form>
+        `;
+        UI.openModal('อัปโหลดแบบทดสอบใหม่', modalContent);
+        
+        document.getElementById('assessmentUploadForm').addEventListener('submit', async e => {
+            e.preventDefault();
+            const form = e.target;
+            const button = form.querySelector('button[type="submit"]');
+            await submitFormData(form, button);
+            UI.closeModal();
+            renderAssessmentAccordions(); 
+        });
+    }
+
+    // [NEW] Modal for selecting assessment before uploading score
+    function renderScoreUploadStartModal() {
+        const currentTeacherId = String(AppState.currentUser.teacher_id).trim();
+        const myCourseIds = new Set(Array.from(Cache.courseMap.values()).filter(c => String(c.teacher_id).trim() === currentTeacherId).map(c => String(c.course_id).trim()));
+        
+        const confirmedAssessmentsForMe = Array.from(Cache.assessmentMap.values())
+            .filter(a => a.analysis_status === 'ยืนยันแล้ว' && myCourseIds.has(String(a.course_id).trim()));
+
+        if (confirmedAssessmentsForMe.length === 0) {
+            UI.showToast('ไม่พบแบบทดสอบที่ยืนยันผลแล้ว กรุณายืนยันผลการวิเคราะห์ข้อสอบก่อนอัปโหลดคะแนน', 'info');
+            return;
+        }
+        
+        const assessmentOptions = confirmedAssessmentsForMe.map(item =>
+            `<option value="${item.assessment_id}">${item.AssessmentName} - ${getCourseDisplayText(item.course_id).full}</option>`
+        ).join('');
+        
+        const modalContent = `
+            <div class="space-y-4">
+                <p class="text-gray-600">กรุณาเลือกแบบทดสอบที่ต้องการอัปโหลดคะแนน</p>
+                <div>
+                    <label for="selectAssessmentForScore" class="block text-sm font-medium text-gray-700">แบบทดสอบ:</label>
+                    <select id="selectAssessmentForScore" class="mt-1 block w-full p-2 border border-gray-300 rounded-md">
+                        <option value="">-- เลือก --</option>
+                        ${assessmentOptions}
+                    </select>
+                </div>
+            </div>
+            <div class="mt-6 text-right border-t pt-4">
+                <button id="proceedToScoreUploadBtn" disabled class="bg-gray-400 text-white py-2 px-6 rounded-lg font-semibold transition-colors cursor-not-allowed">
+                    ต่อไป <i class="fas fa-arrow-right ml-2"></i>
+                </button>
+            </div>
+        `;
+        
+        UI.openModal('เลือกแบบทดสอบสำหรับอัปโหลดคะแนน', modalContent);
+
+        const selectEl = document.getElementById('selectAssessmentForScore');
+        const proceedBtn = document.getElementById('proceedToScoreUploadBtn');
+
+        selectEl.addEventListener('change', () => {
+            if (selectEl.value) {
+                proceedBtn.disabled = false;
+                proceedBtn.classList.remove('bg-gray-400', 'cursor-not-allowed');
+                proceedBtn.classList.add('bg-purple-600', 'hover:bg-purple-700');
+            } else {
+                proceedBtn.disabled = true;
+                proceedBtn.classList.add('bg-gray-400', 'cursor-not-allowed');
+                proceedBtn.classList.remove('bg-purple-600', 'hover:bg-purple-700');
+            }
+        });
+
+        proceedBtn.addEventListener('click', () => {
+            const assessmentId = selectEl.value;
+            if (assessmentId) {
+                renderUploadScoreModal(assessmentId);
+            }
+        });
+    }
+
+    // [MODIFIED] Function to build and show the score upload modal
+    function renderUploadScoreModal(assessmentId) {
+        UI.hideLoader();
+        const assessment = Cache.assessmentMap.get(assessmentId);
+        const scoringHistory = (Cache.scoringEventMap.get(assessmentId) || [])
+            .filter(e => String(e.is_active).toLowerCase() === 'true')
+            .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+        const historyRows = scoringHistory.map(event => `
+            <tr class="border-b"><td class="p-2 text-sm">${new Date(event.event_date).toLocaleDateString('th-TH')}</td><td class="p-2 text-sm">${event.score_category}</td><td class="p-2 text-sm">${event.event_type || '-'}</td><td class="p-2 text-sm">${event.event_name || '-'}</td><td class="p-2 text-sm">${event.total_raw_score}/${event.final_score_scale || event.total_raw_score}</td></tr>`).join('');
+
+        const modalContent = `
+            <div class="mb-6"><h4 class="font-semibold text-gray-800 mb-2">ประวัติการอัปโหลดล่าสุด</h4><div class="max-h-40 overflow-y-auto border rounded-lg"><table class="w-full"><thead class="bg-gray-100 sticky top-0"><tr><th class="p-2 text-left text-xs font-medium text-gray-500 uppercase">วันที่สอบ</th><th class="p-2 text-left text-xs font-medium text-gray-500 uppercase">หมวดหมู่</th><th class="p-2 text-left text-xs font-medium text-gray-500 uppercase">ประเภท</th><th class="p-2 text-left text-xs font-medium text-gray-500 uppercase">ชื่อการสอบ</th><th class="p-2 text-left text-xs font-medium text-gray-500 uppercase">คะแนน</th></tr></thead><tbody>${historyRows || '<tr><td colspan="5" class="p-4 text-center text-gray-500">ยังไม่มีประวัติ</td></tr>'}</tbody></table></div></div>
+            <h4 class="font-semibold text-gray-800 mb-4 border-t pt-4">อัปโหลดคะแนนใหม่</h4>
+            <form id="uploadScoreForm"><div class="space-y-4">
+                <div><label for="event_date" class="block text-sm font-medium text-gray-700">วันที่จัดสอบ:</label><input type="date" id="event_date" name="event_date" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></div>
+                <div><label for="score_category" class="block text-sm font-medium text-gray-700">ประเภทคะแนน:</label><select id="score_category" name="score_category" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"><option value="">-- เลือกประเภทคะแนน --</option><option value="คะแนนเก็บ">คะแนนเก็บ (Formative)</option><option value="คะแนนสอบ">คะแนนสอบ (Test Score)</option><option value="คะแนนส่งงาน">คะแนนส่งงาน (Assignment)</option><option value="คะแนนความประพฤติ">คะแนนความประพฤติ (Behavior)</option></select></div>
+                <div id="eventTypeContainer" class="hidden"><label for="event_type" class="block text-sm font-medium text-gray-700">ประเภทการสอบ:</label><select id="event_type" name="event_type" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"><option value="">-- เลือกประเภทการสอบ --</option><option value="Pre-test">Pre-test</option><option value="Post-test">Post-test</option><option value="Quiz">สอบย่อย</option><option value="Midterm">สอบกลางภาค</option><option value="Final">สอบปลายภาค</option></select></div>
+                <div><label for="event_name" class="block text-sm font-medium text-gray-700">ชื่อการสอบ/ชื่องาน (ถ้ามี):</label><input type="text" id="event_name" name="event_name" placeholder="เช่น เก็บคะแนนบทที่ 1" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></div>
+                <div class="grid grid-cols-2 gap-4 pt-4 border-t"><div><label for="total_raw_score" class="block text-sm font-medium text-gray-700">คะแนนเต็มรวม (ดิบ):</label><input type="number" id="total_raw_score" name="total_raw_score" required placeholder="เช่น 40" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></div><div><label for="final_score_scale" class="block text-sm font-medium text-gray-700">แปลงเป็นคะแนนเต็ม:</label><input type="number" id="final_score_scale" name="final_score_scale" placeholder="เช่น 10 (ว่าง=ใช้คะแนนดิบ)" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></div></div>
+                <div><label for="scoreFile" class="block text-sm font-medium text-gray-700">ไฟล์คะแนน (.xlsx):</label><p class="text-xs text-gray-500">ไฟล์ต้องมีคอลัมน์ student_id และ คะแนนดิบของแต่ละข้อ</p><input type="file" id="scoreFile" name="scoreFile" accept=".xlsx" required class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"></div>
+            </div><div class="mt-6 text-right"><button type="submit" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"><i class="fas fa-upload mr-2"></i>อัปโหลดและประมวลผล</button></div></form>`;
+        UI.openModal(`อัปโหลดคะแนนสำหรับ: ${assessment.AssessmentName}`, modalContent);
+        document.getElementById('event_date').value = new Date().toISOString().split('T')[0];
+
+        // Logic for conditional dropdown
+        const scoreCategorySelect = document.getElementById('score_category');
+        const eventTypeContainer = document.getElementById('eventTypeContainer');
+        const eventTypeSelect = document.getElementById('event_type');
+
+        scoreCategorySelect.addEventListener('change', (e) => {
+            if (e.target.value === 'คะแนนสอบ') {
+                eventTypeContainer.classList.remove('hidden');
+                eventTypeSelect.required = true;
+            } else {
+                eventTypeContainer.classList.add('hidden');
+                eventTypeSelect.required = false;
+                eventTypeSelect.value = '';
+            }
+        });
+        scoreCategorySelect.dispatchEvent(new Event('change'));
+
+        handleScoreFormSubmit(assessmentId);
+    }
+
+    function handleScoreFormSubmit(assessmentId) {
+        const form = document.getElementById('uploadScoreForm');
+        if (!form) return;
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            UI.showLoader('กำลังอัปโหลดและประมวลผลคะแนน...');
+            try {
+                const formData = new FormData(form);
+                formData.append('dataType', 'upload_scores');
+                formData.append('assessment_id', assessmentId);
+                formData.append('teacher_id', AppState.currentUser.teacher_id);
+                
+                const response = await fetch(config.submitDataUrl, { method: 'POST', body: formData });
+
+                if (!response.ok) {
+                    const errorResult = await response.json().catch(() => ({ message: 'Server responded with an error' }));
+                    throw new Error(errorResult.message);
+                }
+
+                const result = await response.json();
+                if (result.status === 'success' || result.message.includes('สำเร็จ')) {
+                    UI.showToast('อัปโหลดและประมวลผลคะแนนสำเร็จ!', 'success');
+                    UI.closeModal();
+                    await fetchAndProcessInitialData();
+                    renderAssessmentAccordions();
+                } else {
+                    throw new Error(result.message || 'An unknown error occurred.');
+                }
+            } catch (error) {
+                console.error('Score upload failed:', error);
+                UI.showToast(`เกิดข้อผิดพลาด: ${error.message}`, 'error');
+            } finally {
+                UI.hideLoader();
+            }
+        });
+    }
+
+    // --- HELPERS & INIT ---
+    function getCourseDisplayText(courseId) {
+        const course = Cache.courseMap.get(String(courseId).trim());
+        if (!course) return { full: 'Unknown Course' };
+        const subject = Cache.subjectMap.get(String(course.subject_id).trim())?.SubjectName || 'N/A';
+        const classInfo = Cache.classMap.get(String(course.class_id).trim());
+        const className = classInfo ? `${classInfo.RoomName} (${classInfo.AcademicYear})` : 'N/A';
+        return { full: `${subject} - ${className}` };
+    }
+
+    function populateAllDropdowns() {
+        const populateSelect = (element, data, valueKey, textFunc, placeholder) => {
+            if (!element) return;
+            const sorted = [...data].sort((a,b) => (textFunc(a) || '').localeCompare(textFunc(b) || ''));
+            element.innerHTML = `<option value="">${placeholder}</option>${[...new Map(sorted.map(item => [item[valueKey], item])).values()].map(item => `<option value="${item[valueKey]}">${textFunc(item)}</option>`).join('')}`;
+        };
+        const myCourses = Array.from(Cache.courseMap.values()).filter(c => String(c.teacher_id).trim() === String(AppState.currentUser.teacher_id).trim());
+        
+        populateSelect(document.getElementById('courseClass'), Array.from(Cache.classMap.values()), 'class_id', item => `${item.RoomName} (${item.AcademicYear})`, '-- เลือกห้องเรียน --');
+        populateSelect(document.getElementById('courseSubject'), Array.from(Cache.subjectMap.values()), 'subject_id', item => item.SubjectName, '-- เลือกวิชา --');
+        populateSelect(document.getElementById('linkedCourse'), myCourses, 'course_id', item => getCourseDisplayText(item.course_id).full, '-- เลือกคอร์ส --');
+        populateSelect(document.getElementById('repoFilterSubject'), Array.from(Cache.subjectMap.values()), 'subject_id', item => item.SubjectName, 'วิชาทั้งหมด');
+        populateSelect(document.getElementById('analysisFilterSubject'), Array.from(Cache.subjectMap.values()), 'subject_id', item => item.SubjectName, 'วิชาทั้งหมด');
+        
+        const yearSelect = document.getElementById('analysisFilterYear');
+        if (yearSelect) {
+            const years = [...new Set(Array.from(Cache.classMap.values()).map(c => c.AcademicYear))].sort((a,b) => b-a);
+            yearSelect.innerHTML = '<option value="">ปีทั้งหมด</option>' + years.map(y => `<option value="${y}">${y}</option>`).join('');
+        }
+        document.getElementById('analysisFilterSemester')?.insertAdjacentHTML('beforeend', '<option value="">เทอมทั้งหมด</option><option value="1">เทอม 1</option><option value="2">เทอม 2</option>');
+    }
+    
+    async function initializeUserSession(user) {
+        AppState.currentUser = user;
+        document.getElementById('userName').textContent = user.displayName;
+        const mainRole = user.roles.includes('director') ? 'ผู้บริหาร' : user.roles.includes('homeroom_teacher') ? 'ครูประจำชั้น' : 'ครูประจำวิชา';
+        document.getElementById('userRole').textContent = mainRole;
+
+        document.getElementById('directorMenu').classList.toggle('hidden', !user.roles.includes('director'));
+
+        await fetchAndProcessInitialData();
+        
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('appLayout').classList.remove('hidden');
+        
+        navigateTo('dashboard');
+    }
+    
+    function populateDevUserSelector() {
+        const selector = document.getElementById('devUserSelector');
+        if (!selector) return;
+        selector.innerHTML = '<option value="">-- Logout --</option>' + (AppState.initialData.teacher_accounts || []).map(t => `<option value="${t.teacher_id}">${t.display_name}</option>`).join('');
+    }
+
+    function toggleAccordion(button) {
+        const content = button.nextElementSibling;
+        const icon = button.querySelector('i.fa-chevron-down');
+        content.classList.toggle('open');
+        icon.classList.toggle('rotate-180');
+    }
+
+    // --- EVENT LISTENERS ---
+    document.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('loginForm').addEventListener('submit', (e) => { e.preventDefault(); handleLogin(e.target); });
+        document.getElementById('logoutButton').addEventListener('click', handleLogout);
+        
+        const modal = document.getElementById('detailModal');
+        modal.addEventListener('click', (e) => {
+            if (e.target.id === 'detailModal' || e.target.closest('#modal-close-btn') || e.target.closest('#modal-close-btn-footer')) {
+                UI.closeModal();
+            }
+        });
+
+        document.getElementById('devUserSelector').addEventListener('change', async (e) => {
+            if (!e.target.value) { handleLogout(); return; }
+            const selectedUserId = e.target.value;
+            const { teacher_accounts, user_roles, class_homeroom_teachers, roles } = AppState.initialData;
+            const userAccount = teacher_accounts.find(t => t.teacher_id === selectedUserId);
+            const userRolesSet = new Set();
+            if (class_homeroom_teachers?.some(ht => ht.teacher_id === selectedUserId)) userRolesSet.add('homeroom_teacher');
+            user_roles?.filter(ur => ur.teacher_id === selectedUserId).forEach(ur => {
+                const roleInfo = roles.find(r => r.role_id === ur.role_id);
+                if (roleInfo) userRolesSet.add(roleInfo.role_name);
+            });
+            const user = { teacher_id: selectedUserId, displayName: userAccount.display_name, roles: Array.from(userRolesSet) };
+            await initializeUserSession(user);
+        });
+
+        document.getElementById('mainNav').addEventListener('click', e => {
+            const link = e.target.closest('a.sidebar-item');
+            if (link && link.dataset.view) {
+                e.preventDefault();
+                navigateTo(link.dataset.view);
+            }
+        });
+
+        document.getElementById('main-content-area').addEventListener('click', e => {
+            const button = e.target.closest('button[data-action], button[data-view]');
+            if (!button) return;
+
+            if (button.dataset.view) {
+                navigateTo(button.dataset.view);
+                return;
+            }
+            
+            if (button.dataset.action === 'view-details') {
+                const { type, id } = button.dataset;
+                if (type === 'plan') {
+                    const plan = Cache.planMap.get(id);
+                    const indicators = Cache.indicatorLinkMap.get(id) || [];
+                    const content = `
+                        <div class="mb-4"><h4 class="font-semibold text-gray-700">สาระสำคัญ</h4><p class="text-gray-600">${plan.CoreConcept || 'N/A'}</p></div>
+                        <div><h4 class="font-semibold text-gray-700">ตัวชี้วัด</h4><ul class="list-disc list-inside text-gray-600">${indicators.map(i => `<li>${i.indicator_text}</li>`).join('') || '<li>ไม่พบข้อมูล</li>'}</ul></div>`;
+                    UI.openModal(plan.Topic || 'รายละเอียดแผนฯ', content);
+                } else if (type === 'assessment') {
+                    const assessment = Cache.assessmentMap.get(id);
+                    const questions = Array.from(Cache.questionMap.values()).filter(q => String(q.assessment_id).trim() === id);
+                    const content = `<ul class="list-decimal list-inside text-gray-600">${questions.map(q => `<li>${q.questionText}</li>`).join('') || '<li>ไม่พบข้อสอบ</li>'}</ul>`;
+                    UI.openModal(assessment.AssessmentName, content);
+                }
+                return;
+            }
+
+            const accordionButton = e.target.closest('.accordion-content button[data-action]');
+            if (accordionButton) {
+                const action = accordionButton.dataset.action;
+                const id = accordionButton.dataset.id;
+                const detailsContainer = accordionButton.closest('.accordion-content').querySelector('.analysis-details');
+                handleAccordionAction(action, id, detailsContainer);
+            }
+        });
+    });
+    </script>
+</body>
+</html>

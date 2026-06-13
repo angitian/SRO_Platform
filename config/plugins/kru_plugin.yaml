@@ -1,0 +1,278 @@
+# KRU (Knowledge Reasoning Unit) Plugin Configuration
+# Configuration for the KRU plugin that handles knowledge reasoning and inference
+
+# Plugin metadata
+metadata:
+  name: "kru_plugin"
+  version: "1.0.0"
+  description: "Knowledge Reasoning Unit plugin for advanced inference and reasoning"
+  author: "SRO App Team"
+  email: "team@sroapp.com"
+  license: "MIT"
+  plugin_type: "knowledge_reasoner"
+  homepage: "https://github.com/sroapp/kru-plugin"
+  repository: "https://github.com/sroapp/kru-plugin.git"
+  documentation: "https://docs.sroapp.com/plugins/kru"
+  tags: ["reasoning", "inference", "knowledge", "logic", "ai"]
+  python_requires: ">=3.8"
+  sro_app_version: ">=2.0.0"
+
+# Plugin configuration
+config:
+  # Core reasoning settings
+  reasoning:
+    max_entities: 1000
+    reasoning_depth: 5
+    confidence_threshold: 0.8
+    enable_inference: true
+    enable_abductive_reasoning: true
+    enable_deductive_reasoning: true
+    enable_inductive_reasoning: true
+    enable_analogical_reasoning: true
+    reasoning_timeout: 30.0
+    max_reasoning_paths: 100
+    path_pruning_threshold: 0.3
+    
+  # Knowledge graph integration
+  knowledge_graph:
+    integration_enabled: true
+    graph_update_interval: 60.0
+    enable_dynamic_updates: true
+    max_graph_nodes: 10000
+    max_graph_edges: 50000
+    enable_graph_caching: true
+    cache_ttl: 3600
+    enable_graph_compression: true
+    
+  # Entity and relationship processing
+  entity_processing:
+    entity_resolution_threshold: 0.7
+    relationship_confidence_threshold: 0.6
+    enable_entity_linking: true
+    enable_coreference_resolution: true
+    max_entities_per_document: 500
+    entity_type_validation: true
+    relationship_validation: true
+    
+  # Inference engine settings
+  inference:
+    inference_engine: "prolog"  # prolog, owl, custom
+    enable_rule_based_reasoning: true
+    enable_statistical_reasoning: true
+    enable_neural_reasoning: false
+    rule_priority_weight: 0.7
+    statistical_priority_weight: 0.3
+    max_inference_steps: 100
+    inference_timeout: 60.0
+    
+  # Logic processing
+  logic:
+    enable_first_order_logic: true
+    enable_description_logic: true
+    enable_temporal_logic: true
+    enable_modal_logic: false
+    enable_fuzzy_logic: true
+    logic_validation: true
+    consistency_checking: true
+    contradiction_detection: true
+    
+  # Learning and adaptation
+  learning:
+    enable_learning: true
+    learning_algorithm: "reinforcement"  # reinforcement, supervised, unsupervised
+    learning_rate: 0.01
+    discount_factor: 0.95
+    exploration_rate: 0.1
+    experience_replay: true
+    replay_buffer_size: 10000
+    model_update_interval: 100
+    
+  # Performance optimization
+  performance:
+    enable_parallel_processing: true
+    max_workers: 4
+    chunk_size: 100
+    enable_caching: true
+    cache_size: 1000
+    enable_compression: true
+    memory_limit_mb: 2048
+    
+  # Quality control
+  quality_control:
+    enable_quality_assessment: true
+    quality_threshold: 0.7
+    enable_contradiction_detection: true
+    enable_consistency_checking: true
+    max_contradictions: 10
+    quality_metrics: ["precision", "recall", "f1", "accuracy"]
+    
+  # Output configuration
+  output:
+    output_format: "json"  # json, xml, turtle, n-triples
+    include_confidence_scores: true
+    include_reasoning_trace: true
+    include_intermediate_results: false
+    enable_explanation_generation: true
+    explanation_level: "detailed"  # basic, detailed, expert
+    
+  # Integration settings
+  integration:
+    enable_api_integration: true
+    api_timeout: 30.0
+    enable_webhook_support: true
+    webhook_timeout: 10.0
+    enable_event_publishing: true
+    event_topics: ["reasoning_completed", "inference_failed", "knowledge_updated"]
+    
+  # Security and validation
+  security:
+    enable_input_validation: true
+    enable_output_sanitization: true
+    max_input_size: 10485760  # 10MB
+    allowed_input_formats: ["json", "xml", "turtle"]
+    enable_rate_limiting: true
+    max_requests_per_minute: 100
+    
+  # Monitoring and logging
+  monitoring:
+    enable_performance_monitoring: true
+    enable_resource_monitoring: true
+    metrics_collection_interval: 30
+    enable_detailed_logging: false
+    log_reasoning_steps: false
+    log_inference_details: false
+    
+  # Error handling
+  error_handling:
+    max_retry_attempts: 3
+    retry_delay: 1.0
+    enable_fallback_reasoning: true
+    fallback_strategy: "simplified"  # simplified, cached, none
+    enable_error_recovery: true
+    
+  # Domain-specific settings
+  domain:
+    domain_type: "general"  # medical, legal, scientific, general
+    enable_domain_specific_rules: true
+    domain_rules_file: "config/kru/domain_rules.json"
+    enable_ontology_integration: true
+    ontology_file: "config/kru/ontology.ttl"
+    
+  # Experimental features
+  experimental:
+    enable_neural_symbolic_reasoning: false
+    enable_quantum_reasoning: false
+    enable_causal_reasoning: false
+    enable_counterfactual_reasoning: false
+    enable_meta_reasoning: false
+
+# Dependencies
+dependencies:
+  sro_app: ">=2.0.0"
+  python: ">=3.8"
+  libraries:
+    - "networkx>=2.6"
+    - "rdflib>=6.0"
+    - "owlready2>=0.40"
+    - "prolog>=0.1"
+    - "numpy>=1.21"
+    - "scipy>=1.7"
+    - "scikit-learn>=1.0"
+
+# Resource requirements
+resources:
+  min_memory_mb: 512
+  max_memory_mb: 4096
+  min_cpu_cores: 1
+  max_cpu_cores: 4
+  min_disk_space_mb: 100
+  gpu_required: false
+  gpu_memory_mb: 0
+
+# Environment-specific overrides
+environments:
+  development:
+    reasoning:
+      confidence_threshold: 0.6
+      enable_detailed_logging: true
+    performance:
+      max_workers: 2
+    monitoring:
+      enable_detailed_logging: true
+      log_reasoning_steps: true
+      
+  testing:
+    reasoning:
+      max_entities: 100
+      reasoning_depth: 3
+      timeout: 10.0
+    learning:
+      enable_learning: false
+    performance:
+      max_workers: 1
+      enable_caching: false
+    
+  production:
+    reasoning:
+      confidence_threshold: 0.85
+      enable_quality_assessment: true
+    performance:
+      max_workers: 8
+      memory_limit_mb: 8192
+    security:
+      enable_rate_limiting: true
+      max_requests_per_minute: 1000
+    monitoring:
+      enable_performance_monitoring: true
+      metrics_collection_interval: 10
+
+# Health check configuration
+health_check:
+  enabled: true
+  interval: 30
+  timeout: 10
+  checks:
+    - name: "memory_usage"
+      threshold: 80  # percentage
+    - name: "cpu_usage"
+      threshold: 90  # percentage
+    - name: "reasoning_performance"
+      threshold: 5.0  # seconds
+    - name: "knowledge_graph_connectivity"
+      threshold: 1  # boolean
+
+# Metrics configuration
+metrics:
+  enabled: true
+  collection_interval: 30
+  metrics:
+    - "reasoning_requests_total"
+    - "reasoning_duration_seconds"
+    - "reasoning_success_rate"
+    - "inference_accuracy"
+    - "knowledge_graph_size"
+    - "entity_count"
+    - "relationship_count"
+    - "memory_usage_bytes"
+    - "cpu_usage_percent"
+
+# API configuration
+api:
+  enabled: true
+  endpoints:
+    - path: "/reason"
+      methods: ["POST"]
+      timeout: 60
+    - path: "/inference"
+      methods: ["POST"]
+      timeout: 120
+    - path: "/knowledge-graph"
+      methods: ["GET", "POST"]
+      timeout: 30
+    - path: "/health"
+      methods: ["GET"]
+      timeout: 10
+  rate_limiting:
+    enabled: true
+    requests_per_minute: 100
+    burst_size: 20

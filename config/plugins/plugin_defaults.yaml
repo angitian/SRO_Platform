@@ -1,0 +1,149 @@
+# Plugin Default Configuration
+# Default settings for all plugins in SRO App V2
+
+# Global plugin settings
+global:
+  max_plugins: 50
+  plugin_timeout: 30.0
+  health_check_interval: 30.0
+  log_level: "INFO"
+  enable_metrics: true
+  auto_discovery: true
+  config_auto_reload: true
+  parallel_execution: true
+  max_concurrent_executions: 10
+
+# Plugin type-specific defaults
+plugin_types:
+  sro_extractor:
+    max_chunk_size: 4000
+    overlap_ratio: 0.1
+    confidence_threshold: 0.7
+    enable_semantic_chunking: true
+    min_entity_confidence: 0.5
+    max_relationships_per_chunk: 50
+    enable_quality_control: true
+    processing_batch_size: 10
+    
+  document_processor:
+    supported_formats: ["pdf", "txt", "docx", "html", "xml"]
+    max_file_size: 52428800  # 50MB
+    processing_timeout: 60.0
+    enable_ocr: true
+    ocr_languages: ["eng", "tha"]
+    extract_metadata: true
+    preserve_formatting: false
+    chunk_documents: true
+    
+  knowledge_reasoner:
+    max_entities: 1000
+    reasoning_depth: 5
+    confidence_threshold: 0.8
+    enable_inference: true
+    knowledge_graph_integration: true
+    reasoning_timeout: 30.0
+    max_reasoning_paths: 100
+    
+  data_source:
+    connection_timeout: 10.0
+    retry_attempts: 3
+    retry_delay: 1.0
+    batch_size: 100
+    enable_caching: true
+    cache_ttl: 3600
+    rate_limiting: true
+    max_requests_per_minute: 60
+    
+  visualization:
+    max_nodes: 500
+    max_edges: 1000
+    default_layout: "force_directed"
+    enable_interactivity: true
+    export_formats: ["png", "svg", "pdf"]
+    color_scheme: "default"
+    node_size_range: [5, 20]
+    
+  utility:
+    log_level: "INFO"
+    enable_debug: false
+    performance_monitoring: true
+    error_reporting: true
+    
+  analytics:
+    metrics_retention_days: 30
+    enable_real_time_analytics: true
+    aggregation_interval: 60
+    export_metrics: false
+    dashboard_refresh_interval: 5
+    
+  integration:
+    api_timeout: 30.0
+    enable_webhooks: true
+    webhook_timeout: 10.0
+    max_webhook_retries: 3
+    authentication_required: true
+    rate_limit_per_api_key: 1000
+
+# Default plugin configurations
+plugins:
+  default:
+    enabled: true
+    auto_start: false
+    priority: 0
+    max_memory_mb: 512
+    max_cpu_percent: 50
+    restart_on_failure: true
+    max_restarts: 3
+    restart_delay: 5.0
+    
+# Security defaults
+security:
+  enable_sandboxing: false
+  restrict_file_access: true
+  allowed_file_paths:
+    - "/tmp"
+    - "./data"
+    - "./uploads"
+  max_execution_time: 300
+  enable_resource_limits: true
+  max_memory_per_plugin: 1024  # MB
+  max_cpu_per_plugin: 100      # percentage
+
+# Performance defaults
+performance:
+  enable_caching: true
+  cache_size_mb: 256
+  cache_ttl_seconds: 3600
+  enable_compression: true
+  compression_level: 6
+  enable_async_processing: true
+  max_async_tasks: 20
+  
+# Logging defaults
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  enable_file_logging: true
+  log_file_path: "./logs/plugins.log"
+  log_rotation: true
+  max_log_size_mb: 100
+  backup_count: 5
+  enable_structured_logging: false
+
+# Monitoring defaults
+monitoring:
+  enable_health_checks: true
+  health_check_interval: 30
+  enable_metrics_collection: true
+  metrics_export_interval: 60
+  enable_performance_profiling: false
+  profile_sampling_rate: 0.1
+  
+# Communication defaults
+communication:
+  message_queue_size: 1000
+  message_timeout: 30
+  enable_message_persistence: false
+  max_message_size_mb: 10
+  enable_encryption: false
+  compression_threshold: 1024  # bytes

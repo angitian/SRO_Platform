@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>รายงานพฤติกรรมรายบุคคล — {{ composite_token }}</title>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4; margin: 15mm; }
+  body {
+    font-family: "Sarabun", "Prompt", sans-serif;
+    font-size: 11pt; line-height: 1.6; color: #1f2937; margin: 0; padding: 0;
+  }
+  .container { max-width: 210mm; margin: 0 auto; padding: 10mm; }
+  .header { text-align: center; margin-bottom: 8mm; }
+  .header h1 { font-size: 18pt; font-weight: 700; color: #1e3a8a; margin: 0; }
+  .header .token { font-size: 9pt; color: #6b7280; margin-top: 2mm; }
+  .score-card {
+    background: #f0f9ff; border-left: 4px solid #2563eb;
+    padding: 4mm 5mm; margin-bottom: 6mm; border-radius: 3px;
+  }
+  .score-card .big { font-size: 20pt; font-weight: 700; color: #1e40af; }
+  .section-title { font-size: 13pt; font-weight: 700; color: #1e3a8a;
+    border-bottom: 1px solid #d1d5db; padding-bottom: 2mm; margin-top: 6mm; }
+  .bar-wrap { display: flex; align-items: center; margin: 2mm 0; }
+  .bar-label { width: 110px; font-size: 10pt; color: #374151; }
+  .bar-track { flex: 1; background: #e5e7eb; border-radius: 3px; height: 10px; overflow: hidden; }
+  .bar-fill { height: 100%; background: #2563eb; border-radius: 3px; }
+  .bar-pct { width: 40px; text-align: right; font-size: 10pt; color: #6b7280; }
+  .narrative { background: #f9fafb; border: 1px solid #e5e7eb; padding: 4mm; border-radius: 3px; margin: 3mm 0; }
+  .two-col { display: flex; gap: 6mm; }
+  .two-col > div { flex: 1; }
+  ul { margin: 2mm 0 2mm 5mm; padding: 0; }
+  li { margin-bottom: 1.5mm; }
+  .teacher-note { background: #fff7ed; border: 1px dashed #fb923c; padding: 4mm; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>รายงานพฤติกรรมการเรียนรู้รายบุคคล</h1>
+    <div class="token">Composite Token: {{ composite_token }}</div>
+  </div>
+
+  <div class="score-card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <div style="font-size:10pt;color:#6b7280">คะแนนรวม</div>
+        <div class="big">{{ student_data.score }} / {{ student_data.max_score }}</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:10pt;color:#6b7280">ร้อยละ</div>
+        <div class="big">{{ student_data.percentage }}%</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-title">ระดับทักษะตาม Bloom's Taxonomy</div>
+  {% for bloom in student_data.bloom_levels %}
+  <div class="bar-wrap">
+    <div class="bar-label">{{ bloom.label }}</div>
+    <div class="bar-track">
+      <div class="bar-fill" style="width:{{ bloom.pct }}%"></div>
+    </div>
+    <div class="bar-pct">{{ bloom.pct }}%</div>
+  </div>
+  {% else %}
+  <p style="color:#666">ไม่มีข้อมูล Bloom Taxonomy</p>
+  {% endfor %}
+
+  <div class="section-title">รายงาน AI วิเคราะห์พฤติกรรม</div>
+  <div class="narrative">{{ student_data.narrative or "ไม่มีรายงาน AI" }}</div>
+
+  <div class="two-col">
+    <div>
+      <div class="section-title">จุดแข็ง</div>
+      <ul>
+        {% for s in student_data.strengths %}
+        <li>{{ s }}</li>
+        {% else %}
+        <li>–</li>
+        {% endfor %}
+      </ul>
+    </div>
+    <div>
+      <div class="section-title">จุดที่ต้องพัฒนา</div>
+      <ul>
+        {% for w in student_data.weaknesses %}
+        <li>{{ w }}</li>
+        {% else %}
+        <li>–</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="section-title">คำแนะนำเพิ่มเติม</div>
+  <ul>
+    {% for sug in student_data.suggestions %}
+    <li>{{ sug }}</li>
+    {% else %}
+    <li>–</li>
+    {% endfor %}
+  </ul>
+
+  <div class="section-title">หมายเหตุจากครูผู้สอน</div>
+  <div class="teacher-note">{{ student_data.teacher_note or "–" }}</div>
+</div>
+</body>
+</html>

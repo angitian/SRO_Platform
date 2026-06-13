@@ -1,0 +1,426 @@
+# Paper Plugin Configuration
+# Configuration for the Paper plugin that handles academic paper processing and SRO extraction
+
+# Plugin metadata
+metadata:
+  name: "paper_plugin"
+  version: "1.0.0"
+  description: "Academic paper processing plugin for SRO extraction from research papers"
+  author: "SRO App Team"
+  email: "team@sroapp.com"
+  license: "MIT"
+  plugin_type: "document_processor"
+  homepage: "https://github.com/sroapp/paper-plugin"
+  repository: "https://github.com/sroapp/paper-plugin.git"
+  documentation: "https://docs.sroapp.com/plugins/paper"
+  tags: ["papers", "academic", "research", "pdf", "nlp", "extraction"]
+  python_requires: ">=3.8"
+  sro_app_version: ">=2.0.0"
+
+# Plugin configuration
+config:
+  # Document processing settings
+  document_processing:
+    supported_formats: ["pdf", "txt", "docx", "html", "xml"]
+    max_file_size: 52428800  # 50MB
+    processing_timeout: 120.0
+    enable_ocr: true
+    ocr_languages: ["eng", "tha"]
+    ocr_dpi: 300
+    extract_metadata: true
+    preserve_formatting: false
+    chunk_documents: true
+    
+  # PDF processing
+  pdf_processing:
+    enable_text_extraction: true
+    enable_image_extraction: false
+    enable_table_extraction: true
+    enable_figure_extraction: true
+    extract_references: true
+    extract_citations: true
+    extract_abstract: true
+    extract_keywords: true
+    pdf_engine: "pymupdf"  # pymupdf, pdfplumber, pypdf2
+    
+  # Text preprocessing
+  text_preprocessing:
+    enable_cleaning: true
+    remove_headers_footers: true
+    remove_page_numbers: true
+    normalize_whitespace: true
+    remove_special_chars: false
+    lowercase_text: false
+    sentence_splitting: true
+    paragraph_detection: true
+    
+  # Section detection
+  section_detection:
+    enable_section_detection: true
+    section_patterns:
+      - "abstract"
+      - "introduction"
+      - "related work"
+      - "methodology"
+      - "methods"
+      - "results"
+      - "discussion"
+      - "conclusion"
+      - "references"
+      - "bibliography"
+    min_section_length: 50
+    confidence_threshold: 0.7
+    
+  # Academic structure detection
+  academic_structure:
+    detect_title: true
+    detect_authors: true
+    detect_affiliations: true
+    detect_abstract: true
+    detect_keywords: true
+    detect_introduction: true
+    detect_methodology: true
+    detect_results: true
+    detect_conclusion: true
+    detect_references: true
+    
+  # Entity extraction
+  entity_extraction:
+    enable_entity_extraction: true
+    entity_types:
+      - "person"
+      - "organization"
+      - "location"
+      - "date"
+      - "method"
+      - "tool"
+      - "concept"
+      - "metric"
+      - "dataset"
+    min_entity_confidence: 0.6
+    max_entities_per_section: 100
+    enable_entity_linking: true
+    
+  # SRO extraction
+  sro_extraction:
+    enable_sro_extraction: true
+    relationship_types:
+      - "causes"
+      - "treats"
+      - "prevents"
+      - "diagnoses"
+      - "requires"
+      - "enables"
+      - "inhibits"
+      - "associated_with"
+    min_relationship_confidence: 0.7
+    max_relationships_per_section: 50
+    enable_relationship_validation: true
+    
+  # Chunking configuration
+  chunking:
+    enable_chunking: true
+    chunk_size: 2000
+    overlap_size: 200
+    chunk_strategy: "semantic"  # semantic, fixed, sliding
+    respect_sentence_boundaries: true
+    respect_section_boundaries: true
+    min_chunk_size: 100
+    max_chunk_size: 4000
+    
+  # Quality control
+  quality_control:
+    enable_quality_assessment: true
+    quality_threshold: 0.7
+    enable_contradiction_detection: true
+    enable_consistency_checking: true
+    validate_entities: true
+    validate_relationships: true
+    max_quality_errors: 10
+    
+  # Citation processing
+  citation_processing:
+    enable_citation_extraction: true
+    citation_formats: ["apa", "mla", "chicago", "ieee", "vancouver"]
+    extract_doi: true
+    extract_pmid: true
+    extract_arxiv_id: true
+    normalize_citations: true
+    resolve_citations: false
+    
+  # Reference processing
+  reference_processing:
+    enable_reference_extraction: true
+    parse_references: true
+    extract_reference_metadata: true
+    deduplicate_references: true
+    validate_references: false
+    reference_style: "auto"  # auto, apa, mla, chicago, ieee
+    
+  # Table extraction
+  table_extraction:
+    enable_table_extraction: true
+    extract_table_headers: true
+    extract_table_data: true
+    preserve_table_structure: true
+    table_format: "csv"  # csv, json, html
+    min_table_rows: 2
+    min_table_cols: 2
+    
+  # Figure extraction
+  figure_extraction:
+    enable_figure_extraction: true
+    extract_figure_captions: true
+    extract_figure_metadata: true
+    figure_formats: ["png", "jpg", "jpeg", "gif", "bmp"]
+    min_figure_size: 10000  # bytes
+    
+  # OCR configuration
+  ocr:
+    enable_ocr: true
+    ocr_engine: "tesseract"  # tesseract, easyocr, paddleocr
+    languages: ["eng", "tha"]
+    dpi: 300
+    preprocessing: true
+    deskew: true
+    denoise: true
+    confidence_threshold: 0.6
+    
+  # Language detection
+  language_detection:
+    enable_language_detection: true
+    supported_languages: ["en", "th", "zh", "ja", "ko", "es", "fr", "de"]
+    confidence_threshold: 0.8
+    fallback_language: "en"
+    
+  # Performance optimization
+  performance:
+    enable_parallel_processing: true
+    max_workers: 4
+    chunk_processing_batch_size: 10
+    enable_caching: true
+    cache_size: 1000
+    cache_ttl: 3600
+    memory_limit_mb: 2048
+    
+  # Output configuration
+  output:
+    output_format: "json"  # json, xml, yaml, csv
+    include_confidence_scores: true
+    include_extraction_trace: true
+    include_metadata: true
+    include_statistics: true
+    enable_pretty_printing: true
+    
+  # Integration settings
+  integration:
+    enable_api_integration: true
+    api_timeout: 60.0
+    enable_webhook_support: true
+    webhook_timeout: 10.0
+    enable_event_publishing: true
+    event_topics: ["paper_processed", "extraction_completed", "quality_checked"]
+    
+  # Security and validation
+  security:
+    enable_input_validation: true
+    enable_output_sanitization: true
+    max_input_size: 52428800  # 50MB
+    allowed_file_formats: ["pdf", "txt", "docx", "html", "xml"]
+    enable_virus_scanning: false
+    enable_content_filtering: false
+    
+  # Monitoring and logging
+  monitoring:
+    enable_performance_monitoring: true
+    enable_resource_monitoring: true
+    metrics_collection_interval: 30
+    enable_detailed_logging: false
+    log_processing_steps: false
+    log_extraction_details: false
+    
+  # Error handling
+  error_handling:
+    max_retry_attempts: 3
+    retry_delay: 2.0
+    enable_fallback_processing: true
+    fallback_strategy: "basic"  # basic, cached, none
+    enable_error_recovery: true
+    continue_on_error: false
+    
+  # Domain-specific settings
+  domain:
+    domain_type: "academic"  # medical, legal, scientific, academic, general
+    enable_domain_specific_rules: true
+    domain_rules_file: "config/paper/academic_rules.json"
+    enable_terminology_validation: true
+    terminology_file: "config/paper/academic_terms.json"
+    
+  # Machine learning models
+  ml_models:
+    enable_ml_enhancement: false
+    entity_model: "bert-base-cased"
+    relationship_model: "bert-base-cased"
+    classification_model: "distilbert-base-uncased"
+    model_cache_size: 3
+    enable_model_quantization: false
+    
+  # Experimental features
+  experimental:
+    enable_deep_learning_extraction: false
+    enable_transformer_models: false
+    enable_multimodal_processing: false
+    enable_cross_lingual_processing: false
+    enable_summarization: false
+
+# Dependencies
+dependencies:
+  sro_app: ">=2.0.0"
+  python: ">=3.8"
+  libraries:
+    - "PyMuPDF>=1.20"
+    - "pdfplumber>=0.7"
+    - "python-docx>=0.8"
+    - "beautifulsoup4>=4.10"
+    - "lxml>=4.6"
+    - "nltk>=3.7"
+    - "spacy>=3.4"
+    - "transformers>=4.20"
+    - "torch>=1.12"
+    - "Pillow>=9.0"
+    - "pytesseract>=0.3"
+    - "opencv-python>=4.6"
+    - "pandas>=1.4"
+    - "numpy>=1.21"
+
+# Resource requirements
+resources:
+  min_memory_mb: 1024
+  max_memory_mb: 8192
+  min_cpu_cores: 2
+  max_cpu_cores: 8
+  min_disk_space_mb: 500
+  gpu_required: false
+  gpu_memory_mb: 0
+
+# Environment-specific overrides
+environments:
+  development:
+    document_processing:
+      processing_timeout: 300.0
+    performance:
+      max_workers: 2
+    monitoring:
+      enable_detailed_logging: true
+      log_processing_steps: true
+    ml_models:
+      enable_ml_enhancement: false
+      
+  testing:
+    document_processing:
+      max_file_size: 10485760  # 10MB
+      processing_timeout: 60.0
+    performance:
+      max_workers: 1
+      enable_caching: false
+    ocr:
+      enable_ocr: false
+    ml_models:
+      enable_ml_enhancement: false
+    
+  production:
+    document_processing:
+      processing_timeout: 180.0
+    performance:
+      max_workers: 8
+      memory_limit_mb: 16384
+    security:
+      enable_virus_scanning: true
+      enable_content_filtering: true
+    monitoring:
+      enable_performance_monitoring: true
+      metrics_collection_interval: 10
+    ml_models:
+      enable_ml_enhancement: true
+      enable_model_quantization: true
+
+# Health check configuration
+health_check:
+  enabled: true
+  interval: 30
+  timeout: 15
+  checks:
+    - name: "memory_usage"
+      threshold: 80  # percentage
+    - name: "cpu_usage"
+      threshold: 90  # percentage
+    - name: "processing_performance"
+      threshold: 60.0  # seconds
+    - name: "disk_space"
+      threshold: 90  # percentage
+    - name: "ocr_service"
+      threshold: 1  # boolean
+
+# Metrics configuration
+metrics:
+  enabled: true
+  collection_interval: 30
+  metrics:
+    - "papers_processed_total"
+    - "processing_duration_seconds"
+    - "extraction_success_rate"
+    - "entities_extracted_total"
+    - "relationships_extracted_total"
+    - "pages_processed_total"
+    - "ocr_accuracy"
+    - "memory_usage_bytes"
+    - "cpu_usage_percent"
+    - "disk_usage_bytes"
+
+# API configuration
+api:
+  enabled: true
+  endpoints:
+    - path: "/process"
+      methods: ["POST"]
+      timeout: 180
+      max_file_size: 52428800
+    - path: "/extract"
+      methods: ["POST"]
+      timeout: 120
+    - path: "/status"
+      methods: ["GET"]
+      timeout: 10
+    - path: "/health"
+      methods: ["GET"]
+      timeout: 10
+    - path: "/metrics"
+      methods: ["GET"]
+      timeout: 10
+  rate_limiting:
+    enabled: true
+    requests_per_minute: 50
+    burst_size: 10
+  file_upload:
+    enabled: true
+    max_file_size: 52428800
+    allowed_types: ["application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/html", "application/xml"]
+
+# Queue configuration
+queue:
+  enabled: true
+  max_queue_size: 100
+  processing_workers: 4
+  retry_attempts: 3
+  retry_delay: 5.0
+  dead_letter_queue: true
+  priority_processing: true
+
+# Cache configuration
+cache:
+  enabled: true
+  cache_backend: "redis"  # redis, memory, file
+  cache_ttl: 3600
+  max_cache_size: 1000
+  cache_key_prefix: "paper_plugin:"
+  compression: true

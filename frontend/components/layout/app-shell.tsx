@@ -1,0 +1,236 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import Link from "next/link";
+import { Sidebar } from "./sidebar";
+import { Footer } from "./footer";
+import { Button } from "@/components/ui/button";
+import {
+  Moon,
+  Sun,
+  User,
+  ChevronDown,
+  Bell,
+  LogOut,
+  Settings,
+} from "lucide-react";
+import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
+
+const PUBLIC_ROUTES = ["/login", "/register"];
+
+const PAGE_TITLES: Record<string, string> = {
+  "/": "Workspace Selector",
+  "/dashboard": "Dashboard",
+  "/upload": "Upload Documents",
+  "/analysis": "Analysis",
+  "/agents": "Agents",
+  "/settings": "Settings",
+  "/documents": "Documents",
+  "/plugins/kru": "KRU Plugin — ระบบวิเคราะห์การเรียนรู้",
+  "/plugins/paper": "PAPER Plugin — ระบบวิเคราะห์งานวิจัย",
+};
+
+function getBreadcrumbs(pathname: string) {
+  const parts = pathname.split("/").filter(Boolean);
+  const breadcrumbs = [];
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    
+    const href = "/" + parts.slice(0, i + 1).join("/");
+    
+    // Skip /plugins intermediate route since it redirects to root
+    if (href === "/plugins" && parts.length > 1) {
+      continue;
+    }
+    
+    // Special handling for plugin dashboard pages
+    if (href === "/plugins/kru" || href === "/plugins/paper") {
+      // Add Plugins as a parent breadcrumb
+      breadcrumbs.push({
+        label: "Plugins",
+        href: "/",
+      });
+    }
+    
+    breadcrumbs.push({
+      label: part.charAt(0).toUpperCase() + part.slice(1),
+      href: href,
+    });
+  }
+  
+  return breadcrumbs;
+}
+
+function AppHeader() {
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [userName, setUserName] = useState("User");
+  const [showProfileAlert, setShowProfileAlert] = useState(false);
+  const pathname = usePathname();
+  const router = useRouter();
+  const breadcrumbs = getBreadcrumbs(pathname);
+  const pageTitle =
+    PAGE_TITLES[pathname] ??
+    breadcrumbs[breadcrumbs.length - 1]?.label ??
+    "Dashboard";
+
+  useEffect(() => {
+    const u = getUser();
+    if (u) setUserName(u.full_name || u.username || "User");
+  }, []);
+
+  useEffect(() => {
+    const stored = localStorage.getItem('kru_teacher_profile');
+    if (stored) {
+      try {
+        const profile = JSON.parse(stored);
+        setShowProfileAlert(!profile.school_id || profile.school_id.trim() === '');
+      } catch {
+        setShowProfileAlert(true);
+      }
+    } else {
+      setShowProfileAlert(true);
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    setTheme((t) => (t === "light" ? "dark" : "light"));
+    document.documentElement.classList.toggle("dark");
+  };
+
+  return (
+    <header className="sticky top-0 z-30 border-b bg-background px-6 py-3 flex items-center justify-between">
+      {/* Breadcrumb + Title */}
+      <div className="flex flex-col gap-0.5">
+        <nav className="flex items-center gap-1 text-xs text-muted-foreground">
+          <Link href="/dashboard" className="hover:text-foreground">
+            Home
+          </Link>
+          {breadcrumbs.map((crumb, i) => (
+            <span key={crumb.href} className="flex items-center gap-1">
+              <span>/</span>
+              <Link
+                href={crumb.href}
+                className={
+                  i === breadcrumbs.length - 1
+                    ? "text-foreground font-medium"
+                    : "hover:text-foreground"
+                }
+              >
+                {crumb.label}
+              </Link>
+            </span>
+          ))}
+        </nav>
+        <h1 className="text-lg font-semibold leading-none">{pageTitle}</h1>
+      </div>
+
+      {/* Actions */}
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" size="icon" aria-label="Notifications">
+          <Bell className="h-4 w-4" />
+        </Button>
+
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={toggleTheme}
+          aria-label="Toggle theme"
+        >
+          {theme === "light" ? (
+            <Moon className="h-4 w-4" />
+          ) : (
+            <Sun className="h-4 w-4" />
+          )}
+        </Button>
+
+        <div className="relative">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setUserMenuOpen((v) => !v)}
+            className="flex items-center gap-2"
+          >
+            <User className="h-4 w-4" />
+            <span className="hidden sm:inline max-w-[120px] truncate">{userName}</span>
+            <ChevronDown className="h-3 w-3" />
+          </Button>
+          {showProfileAlert && (
+            <span className="absolute -top-1 -right-1 h-2 w-2 bg-red-500 rounded-full animate-pulse" />
+          )}
+
+          {userMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setUserMenuOpen(false)}
+              />
+              <div className="absolute right-0 mt-2 w-48 bg-background border rounded-md shadow-lg z-50">
+                <div className="p-1">
+                  <Link
+                    href="/settings"
+                    className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-accent rounded-sm"
+                    onClick={() => setUserMenuOpen(false)}
+                  >
+                    <Settings className="h-4 w-4" />
+                    Settings
+                  </Link>
+                  <Link
+                    href="/plugins/kru/profile"
+                    className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-accent rounded-sm"
+                    onClick={() => setUserMenuOpen(false)}
+                  >
+                    <User className="h-4 w-4" />
+                    <span>ประวัติส่วนตัวและการตั้งค่า</span>
+                    {showProfileAlert && <span className="w-2 h-2 bg-red-500 rounded-full ml-2" />}
+                  </Link>
+                  <button
+                    className="flex w-full items-center gap-2 px-3 py-2 text-sm hover:bg-accent rounded-sm text-destructive"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      clearAuthData();
+                      router.push("/login");
+                    }}
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Logout
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const isPublic = PUBLIC_ROUTES.includes(pathname);
+
+  useEffect(() => {
+    if (!isPublic && !isAuthenticated()) {
+      router.replace("/login");
+    }
+  }, [isPublic, router]);
+
+  if (isPublic) {
+    return <>{children}</>;
+  }
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-muted/30">
+      <Sidebar />
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <AppHeader />
+        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        <Footer />
+      </div>
+    </div>
+  );
+}

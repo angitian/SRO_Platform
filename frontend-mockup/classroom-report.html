@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<!--
+  PAGE: classroom-report.html — รายงานวิเคราะห์ผลสัมฤทธิ์รายห้อง (AI SRO Report)
+  ══════════════════════════════════════════════════════════════════
+  PURPOSE :
+    • หน้ารายงานระดับห้องเรียน — แสดงรายงานเชิงบรรยาย (AI Narrative) ต่อนักเรียน
+    • print-friendly — พิมพ์หรือ save PDF ได้ทันที
+
+  ENTRY POINT:
+    analytics.html → กด "ออกรายงานห้องเรียน" → window.open('classroom-report.html?classroom=ม.1/1')
+
+  URL PARAMS:
+    ?classroom=ม.1/1   (เลือกห้องเรียน)
+    ?student=STD-001   (optional: แสดงเฉพาะนักเรียนคนเดียว)
+
+  AI CACHE FLOW (Layer 2):
+    1. เปิดหน้า → GET /api/ai-reports?classroom=ม.1/1&report_type=student_narrative
+       → ถ้ามี records = โหลด cached reports ทันที (แสดงวันที่สร้าง)
+       → ถ้าไม่มี = แสดงปุ่ม "Generate" (trigger AI)
+    2. Generate: POST /api/ai/student-narratives {classroom, student_ids, filters}
+       → response: [{student_id, narrative_text, bloom_summary, recommendations}]
+       → save: INSERT INTO ai_analysis_reports (...)
+    3. Re-generate: ถ้าข้อมูลเปลี่ยนหลังจากสร้างครั้งแรก
+       → แสดง badge "ข้อมูลเปลี่ยนแปลงแล้ว" (stale warning)
+       → ปุ่ม Re-generate → DELETE + INSERT ใหม่
+
+  DATA SOURCES:
+    DB Layer 1 (instant):
+      • student_performances     → percentage, time_taken_minutes, performance_level
+      • assessment_items        → milestone_type, questions[]
+      • learning_objectives     → title, bloom_taxonomy_level, position_in_lesson
+      • lesson_plans            → unit_number, unit_title
+      • kru_sro_relationships   → relationship_type (assesses/demonstrates)
+    AI Layer 2 (generated + cached):
+      • ai_analysis_reports     → narrative_text, bloom_summary, recommendations, generated_at
+      • teacher note editable   → PATCH /api/ai-reports/{id} {teacher_note}
+
+  DB TABLE PROPOSED: ai_analysis_reports
+    id              UUID PK
+    student_id      UUID FK students(id)
+    classroom       VARCHAR(20)
+    academic_year   VARCHAR(10)
+    semester        VARCHAR(5)
+    report_type     ENUM('student_narrative','classroom_summary','discrepancy_alert')
+    narrative_text  TEXT           -- AI-generated paragraph
+    bloom_summary   JSONB          -- {remember:100, analyze:45, ...}
+    recommendations JSONB          -- {strengths:[...], weaknesses:[...], next_steps:[...]}
+    teacher_note    TEXT           -- teacher can edit
+    data_hash       VARCHAR(64)    -- SHA256 of input data to detect stale
+    generated_at    TIMESTAMPTZ
+    is_fresh        BOOLEAN        -- false = data changed since generation
+    exported_pdf_at TIMESTAMPTZ
+
+  NAVIGATION:
+    ← analytics.html
+-->
+<html lang="th">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>รายงานวิเคราะห์ห้องเรียน - KRU Plugin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="mockup.css">
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: white !important; }
+      .page-break { page-break-before: always; }
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+
+<!--
+  STICKY TOP BAR (no-print)
+  ───────────────────────────────────────
+  - กลับ analytics.html
+  - แสดง AI Cache State (ใน real app: โหลดจาก GET /api/ai-reports)
+  - ปุ่ม Re-generate (ใน real app: POST /api/ai/student-narratives)
+  - ปุ่มพิมพ์ (window.print() → เป็น PDF ได้จาก browser)
+-->
+<div class="no-print sticky top-0 z-50 bg-white border-b shadow-sm px-6 py-3 flex items-center justify-between">
+  <div class="flex items-center gap-3">
+    <a href="analytics.html" class="text-sm text-gray-500 hover:text-gray-700 flex items-center gap-1">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+      กลับ
+    </a>
+    <span class="text-gray-300">|</span>
+    <span class="text-sm font-semibold text-gray-700" id="report-title-bar">รายงานห้องเรียน</span>
+    <!-- [AI CACHE BADGE] — ใน real app: แสดงวันที่สร้างจาก ai_analysis_reports.generated_at -->
+    <span id="cache-state-badge" class="hidden text-xs px-2 py-0.5 rounded-full font-medium"></span>
+  </div>
+  <div class="flex gap-2">
+    <!-- [RE-GENERATE] — ใน real app: POST /api/ai/student-narratives แล้ว reload -->
+    <button id="btn-regenerate" onclick="regenerateReport()"
+      class="hidden items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white text-sm font-semibold px-4 py-2 rounded-xl transition-colors">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+      Re-generate AI
+    </button>
+    <button onclick="window.print()" class="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-xl transition-colors">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+      พิมพ์รายงาน
+    </button>
+  </div>
+</div>
+
+<div class="max-w-4xl mx-auto px-6 py-8" id="report-content">
+
+  <!--
+    AI CACHE STATE BANNER (no-print)
+    ────────────────────────────────────
+    State A — NO CACHE:
+      • แสดง banner สีฟ้า — ยังไม่เคย generate
+      • ปุ่ม "สร้างรายงาน AI" → generateAIReport() → POST /api/ai/student-narratives
+    State B — HAS CACHE (fresh):
+      • แสดง banner สีเขียว + generated_at timestamp
+      • ไม่แสดงปุ่ม Re-generate
+    State C — STALE (data changed after generation):
+      • แสดง banner สีเหลือง + เตือน data_hash เปลี่ยน
+      • ปุ่ม Re-generate เปลี่ยนเป็นสีส้ม (active)
+  -->
+  <div id="ai-cache-banner" class="no-print mb-6 rounded-xl p-4 border flex items-start gap-3">
+    <div id="ai-cache-icon" class="w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
+      <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+    </div>
+    <div class="flex-1">
+      <p class="text-sm font-semibold" id="ai-cache-title"></p>
+      <p class="text-xs mt-0.5" id="ai-cache-desc"></p>
+    </div>
+    <button id="btn-generate-ai" onclick="generateAIReport()"
+      class="shrink-0 flex items-center gap-2 text-white text-xs font-semibold px-4 py-2 rounded-lg transition-colors">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+      <span id="btn-generate-label">สร้างรายงาน AI</span>
+    </button>
+  </div>
+
+  <!-- Report Header -->
+  <div class="text-center mb-8">
+    <div class="inline-flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white px-6 py-2 rounded-full text-sm font-semibold mb-4">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+      รายงานวิเคราะห์ผลสัมฤทธิ์รายบุคคล (AI SRO Report)
+    </div>
+    <h1 class="text-3xl font-bold text-gray-900 mb-1" id="report-classroom-heading">ห้องเรียน —</h1>
+    <p class="text-gray-500 text-sm" id="report-meta"></p>
+  </div>
+
+  <!--
+    SECTION: Classroom Summary Box
+    ───────────────────────────────────
+    DATA SOURCE: DB Layer 1 (instant, ไม่ต้อง wait AI)
+      stat count  ← COUNT(*) WHERE classroom=?
+      avg score   ← AVG(percentage)
+      pass count  ← COUNT(*) WHERE percentage >= 60
+      risk count  ← COUNT(*) WHERE performance_level IN ('needs_improvement','unsatisfactory')
+    Elements: #classroom-summary-stats
+  -->
+  <!-- Classroom Summary Box -->
+  <div class="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl p-5 mb-8" id="classroom-summary-box">
+    <p class="text-xs font-semibold text-blue-700 uppercase mb-3">📊 สรุปภาพรวมห้องเรียน</p>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4" id="classroom-summary-stats"></div>
+  </div>
+
+  <!--
+    SECTION: Bloom Level Summary Badges
+    ────────────────────────────────────
+    DATA SOURCE: DB Layer 1
+    Query:
+      SELECT lo.bloom_taxonomy_level,
+             ROUND(AVG(sp.percentage),1) as avg_pass_rate
+      FROM student_performances sp
+      JOIN learning_objectives lo ON sp.learning_objective_id = lo.id
+      JOIN students s ON sp.student_id = s.id
+      WHERE s.classroom = ?
+      GROUP BY lo.bloom_taxonomy_level
+    Color: ≥80% = emerald · 60-79% = amber · <60% = red
+    Container: #bloom-summary-badges
+  -->
+  <!-- Bloom Level Summary -->
+  <div class="bg-white border rounded-2xl p-5 mb-8">
+    <p class="text-xs font-semibold text-gray-500 uppercase mb-3">🧠 อัตราผ่านเกณฑ์ Bloom's Taxonomy ของห้อง</p>
+    <div class="flex flex-wrap gap-2" id="bloom-summary-badges"></div>
+  </div>
+
+  <!--
+    SECTION: Student Report Cards
+    ─────────────────────────────
+    แต่ละ card = นักเรียน  1 คน ประกอบด้วย:
+
+    [A] Student Header (DB Layer 1)
+        student_id → anonymized_id (STD-XXX)
+        percentage, score/max_score, performance_level
+        IMPORTANT: ส่งเพียง anonymized_id ไป AI — ไม่ส่งชื่อจริง (PDPA)
+
+    [B] Score Progress Bar (DB Layer 1)
+        ← student_performances.percentage
+
+    [C] AI Narrative Paragraph (AI Layer 2 — จาก ai_analysis_reports)
+        narrative_text — บรรยายเชิงรวม:
+          • คะแนน + ประเภทข้อสอบ (milestone_type)
+          • Bloom level ที่ผ่าน/ไม่ผ่าน (learning_objectives)
+          • LO ที่ตกเกณฑ์: title, bloom_level, position, unit_number
+          • ข้อสอบที่ทำผิด + เวลาที่ใช้ (time_taken_minutes)
+          • กลุ่มซ่อมเสริมที่แนะนำ (remediationGroups)
+        In real app: โหลดจาก ai_analysis_reports.narrative_text
+
+    [D] AI 4-block Insight (AI Layer 2 — จาก ai_analysis_reports)
+        recommendations JSONB: {strengths, weaknesses, improvement_suggestions, next_steps}
+        แสดงเฟ้าเมื่อมี AI data (ไม่แสดงหากยังไม่ได้ generate)
+
+    [E] Teacher Note (DB)
+        teacher_note ← ai_analysis_reports.teacher_note
+        Save: PATCH /api/ai-reports/{id} {teacher_note: '...'}
+
+    Page break: ทุก 4 คน (class="page-break" ใน @media print)
+    Container: #student-reports-container
+  -->
+  <!-- Student Reports -->
+  <div id="student-reports-container" class="space-y-6"></div>
+
+  <!--
+    FOOTER
+    ────────────────────────
+    แสดง generated_at timestamp (ควรดึงจาก ai_analysis_reports.generated_at)
+    แสดง anonymized disclaimer
+  -->
+  <!-- Footer -->
+  <div class="mt-10 pt-6 border-t text-center text-xs text-gray-400">
+    <p>รายงานนี้สร้างโดย KRU Plugin – AI Analytics Engine · วันที่พิมพ์: <span id="print-date"></span></p>
+    <p class="mt-1">* รหัสนักเรียนถูกเข้ารหัสนิรนาม (Anonymized) เพื่อความปลอดภัยของข้อมูล</p>
+  </div>
+</div>
+
+<script src="mockup.js"></script>
+<script>
+// ════════════════════════════════════════════════════
+// CLASSROOM REPORT LOGIC
+// ════════════════════════════════════════════════════
+// In real app:
+//   1. GET /api/ai-reports?classroom=X&report_type=student_narrative
+//      if records.length > 0 → showCachedState(records)
+//      else                  → showNoCacheState()
+//   2. generateAIReport() → POST /api/ai/student-narratives → reload
+//   3. regenerateReport() → DELETE old + POST new → reload
+// ════════════════════════════════════════════════════
+
+// Simulate: MOCK cache state (in real app this comes from API)
+// Change this value to test different states: 'none' | 'fresh' | 'stale'
+const MOCK_CACHE_STATE = 'fresh';
+const MOCK_GENERATED_AT = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000); // 2 days ago
+
+function applyCacheStateBanner(state) {
+  const banner    = document.getElementById('ai-cache-banner');
+  const icon      = document.getElementById('ai-cache-icon');
+  const title     = document.getElementById('ai-cache-title');
+  const desc      = document.getElementById('ai-cache-desc');
+  const btnGen    = document.getElementById('btn-generate-ai');
+  const btnLabel  = document.getElementById('btn-generate-label');
+  const btnRegen  = document.getElementById('btn-regenerate');
+  const badge     = document.getElementById('cache-state-badge');
+
+  if(state === 'none') {
+    // No cache — prompt to generate
+    banner.className = banner.className.replace(/bg-\S+|border-\S+/g,'') + ' bg-blue-50 border-blue-200';
+    icon.className   = icon.className.replace(/bg-\S+/g,'') + ' bg-blue-500';
+    title.textContent = 'ยังไม่มีรายงาน AI สำหรับห้องเรียนนี้';
+    title.className  = 'text-sm font-semibold text-blue-800';
+    desc.textContent  = 'กด "สร้างรายงาน AI" เพื่อให้ AI วิเคราะห์ข้อมูล SRO และสร้างรายงาน (AI Layer 2)';
+    desc.className   = 'text-xs mt-0.5 text-blue-600';
+    btnGen.className  = btnGen.className + ' bg-blue-600 hover:bg-blue-700 flex';
+    btnLabel.textContent = 'สร้างรายงาน AI';
+    badge.className  = 'text-xs px-2 py-0.5 rounded-full font-medium bg-gray-100 text-gray-500';
+    badge.textContent = 'ยังไม่มี cache';
+    badge.classList.remove('hidden');
+
+  } else if(state === 'fresh') {
+    // Has cache, data still fresh
+    const dt = MOCK_GENERATED_AT.toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'numeric'});
+    banner.className = banner.className.replace(/bg-\S+|border-\S+/g,'') + ' bg-emerald-50 border-emerald-200';
+    icon.className   = icon.className.replace(/bg-\S+/g,'') + ' bg-emerald-500';
+    title.textContent = 'รายงาน AI (ข้อมูลล่าสุด)';
+    title.className  = 'text-sm font-semibold text-emerald-800';
+    desc.textContent  = `สร้างเมื่อวันที่ ${dt} — ข้อมูลยังไม่เปลี่ยนแปลงหลังจากสร้าง`;
+    desc.className   = 'text-xs mt-0.5 text-emerald-600';
+    btnGen.className  = btnGen.className + ' bg-emerald-600 hover:bg-emerald-700 flex';
+    btnLabel.textContent = 'Re-generate';
+    badge.className  = 'text-xs px-2 py-0.5 rounded-full font-medium bg-emerald-100 text-emerald-700';
+    badge.textContent = 'ชัน ' + dt;
+    badge.classList.remove('hidden');
+
+  } else if(state === 'stale') {
+    // Cache exists but data has changed
+    const dt = MOCK_GENERATED_AT.toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'numeric'});
+    banner.className = banner.className.replace(/bg-\S+|border-\S+/g,'') + ' bg-amber-50 border-amber-300';
+    icon.className   = icon.className.replace(/bg-\S+/g,'') + ' bg-amber-500';
+    title.textContent = '⚠️ ข้อมูลเปลี่ยนแปลงหลังจากสร้างรายงาน';
+    title.className  = 'text-sm font-semibold text-amber-800';
+    desc.textContent  = `รายงานสร้างเมื่อ ${dt} — คะแนนหรือบันทึกครูถูกแก้ไขหลังจากนั้น แนะนำให้ Re-generate เพื่อรายงานที่ตรงกับข้อมูลล่าสุด`;
+    desc.className   = 'text-xs mt-0.5 text-amber-600';
+    btnGen.className  = btnGen.className + ' bg-amber-600 hover:bg-amber-700 flex';
+    btnLabel.textContent = 'สร้างใหม่ (Re-generate)';
+    btnRegen.classList.remove('hidden');
+    btnRegen.classList.add('flex');
+    badge.className  = 'text-xs px-2 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700';
+    badge.textContent = 'ข้อมูลเก่า';
+    badge.classList.remove('hidden');
+  }
+}
+
+function generateAIReport() {
+  // In real app: POST /api/ai/student-narratives {classroom, student_ids, filters}
+  const btn = document.getElementById('btn-generate-ai');
+  const origLabel = document.getElementById('btn-generate-label').textContent;
+  document.getElementById('btn-generate-label').textContent = 'กำลังวิเคราะห์...';
+  btn.disabled = true;
+  // Simulate AI generation delay
+  setTimeout(() => {
+    document.getElementById('btn-generate-label').textContent = origLabel;
+    btn.disabled = false;
+    // Simulate cache now exists
+    applyCacheStateBanner('fresh');
+    alert('จำลอง: สร้างรายงาน AI เรียบร้อยแล้ว (ใน real app: บันทึกลง DB และ reload)');
+  }, 2000);
+}
+
+function regenerateReport() {
+  // In real app: DELETE old records + POST /api/ai/student-narratives
+  if(!confirm('ต้องการสร้างรายงานใหม่หรือไม่? \nจะลบรายงานเดิมและสร้างใหม่จากข้อมูลปัจจุบัน')) return;
+  generateAIReport();
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  const params = new URLSearchParams(window.location.search);
+  const classroom = params.get('classroom') || 'ม.1/1';
+
+  // Apply AI cache state banner
+  applyCacheStateBanner(MOCK_CACHE_STATE);
+  // In real app:
+  // fetch(`/api/ai-reports?classroom=${encodeURIComponent(classroom)}&report_type=student_narrative`)
+  //   .then(r=>r.json())
+  //   .then(data => {
+  //     if(data.length===0)          applyCacheStateBanner('none');
+  //     else if(data[0].is_fresh)    applyCacheStateBanner('fresh');
+  //     else                         applyCacheStateBanner('stale');
+  //   });
+
+
+  // Set header
+  document.getElementById('report-classroom-heading').textContent = `ห้องเรียน ${classroom}`;
+  document.getElementById('report-title-bar').textContent = `รายงานห้องเรียน ${classroom}`;
+  document.getElementById('print-date').textContent = new Date().toLocaleDateString('th-TH', {year:'numeric',month:'long',day:'numeric'});
+
+  // Filter students for this classroom (use all student_performances as mock — all belong to ม.1/1 in mock)
+  const classroomStudents = student_performances;
+
+  // Meta line
+  const course = courses[0];
+  const subj = course ? (SUBJ[course.subject] || course.subject) : 'คณิตศาสตร์';
+  document.getElementById('report-meta').textContent =
+    `${subj} · ปีการศึกษา 2567 · ภาคเรียนที่ 1 · จำนวนนักเรียน ${classroomStudents.length} คน`;
+
+  // Summary stats
+  const avgScore = classroomStudents.reduce((s,sp)=>s+sp.percentage,0)/classroomStudents.length;
+  const passCount = classroomStudents.filter(sp=>sp.percentage>=60).length;
+  const riskCount = classroomStudents.filter(sp=>sp.performance_level==='needs_improvement'||sp.performance_level==='unsatisfactory').length;
+  const excellentCount = classroomStudents.filter(sp=>sp.performance_level==='excellent'||sp.performance_level==='good').length;
+
+  document.getElementById('classroom-summary-stats').innerHTML = [
+    {label:'จำนวนนักเรียน',value:classroomStudents.length+' คน',color:'text-blue-700'},
+    {label:'คะแนนเฉลี่ย',value:avgScore.toFixed(1)+'%',color:'text-indigo-700'},
+    {label:'ผ่านเกณฑ์',value:passCount+' คน ('+Math.round(passCount/classroomStudents.length*100)+'%)',color:'text-emerald-700'},
+    {label:'กลุ่มเสี่ยง',value:riskCount+' คน',color:'text-red-700'},
+  ].map(s=>`
+    <div class="text-center">
+      <p class="text-xs text-gray-500 mb-1">${s.label}</p>
+      <p class="text-lg font-bold ${s.color}">${s.value}</p>
+    </div>
+  `).join('');
+
+  // Bloom summary from bloomHeatmapData
+  const bloomContainer = document.getElementById('bloom-summary-badges');
+  if(typeof bloomHeatmapData !== 'undefined'){
+    bloomHeatmapData.forEach(row=>{
+      const avg = Math.round((row.exams.formative + row.exams.midterm + row.exams.final)/3);
+      const color = avg>=80 ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                  : avg>=60 ? 'bg-amber-100 text-amber-700 border-amber-200'
+                  : 'bg-red-100 text-red-700 border-red-200';
+      bloomContainer.innerHTML += `
+        <span class="px-3 py-1.5 rounded-lg text-xs font-semibold border ${color}">
+          ${row.label} — ${avg}%
+        </span>`;
+    });
+  }
+
+  // Render each student report
+  const container = document.getElementById('student-reports-container');
+  classroomStudents.forEach((sp, idx) => {
+    const anonId = 'STD-' + sp.student_id.replace('std','').padStart(3,'0');
+    const narrative = generateStudentNarrative(sp);
+    const aiData = studentAIAnalysis[sp.student_id];
+
+    const perfColors = {
+      excellent:'bg-emerald-100 text-emerald-700 border-emerald-200',
+      good:'bg-blue-100 text-blue-700 border-blue-200',
+      satisfactory:'bg-amber-100 text-amber-700 border-amber-200',
+      needs_improvement:'bg-red-100 text-red-700 border-red-200',
+      unsatisfactory:'bg-red-200 text-red-800 border-red-300'
+    };
+    const perfTh = {excellent:'ดีเยี่ยม',good:'ดี',satisfactory:'พอใช้',needs_improvement:'ต้องปรับปรุง',unsatisfactory:'ไม่ผ่าน'};
+    const badgeClass = perfColors[sp.performance_level] || perfColors.satisfactory;
+    const perfLabel = perfTh[sp.performance_level] || sp.performance_level;
+
+    // Score bar
+    const scoreBarColor = sp.percentage>=80 ? 'bg-emerald-500' : sp.percentage>=60 ? 'bg-amber-400' : 'bg-red-500';
+
+    // AI 4-block
+    let aiBlock = '';
+    if(aiData){
+      const blocks = [
+        {icon:'💪',title:'จุดแข็ง',items:aiData.strengths,bg:'bg-emerald-50',border:'border-emerald-200',text:'text-emerald-700'},
+        {icon:'⚠️',title:'จุดอ่อน',items:aiData.weaknesses,bg:'bg-red-50',border:'border-red-200',text:'text-red-700'},
+        {icon:'💡',title:'ข้อเสนอแนะ',items:aiData.improvement_suggestions,bg:'bg-blue-50',border:'border-blue-200',text:'text-blue-700'},
+        {icon:'🗺️',title:'ขั้นตอนถัดไป',items:aiData.next_steps,bg:'bg-purple-50',border:'border-purple-200',text:'text-purple-700'},
+      ];
+      aiBlock = `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+        ${blocks.map(b=>`
+          <div class="${b.bg} border ${b.border} rounded-lg p-3">
+            <p class="text-xs font-semibold ${b.text} mb-1.5">${b.icon} ${b.title}</p>
+            <ul class="space-y-0.5">${b.items.map(i=>`<li class="text-xs text-gray-700 flex gap-1"><span class="${b.text}">•</span>${i}</li>`).join('')}</ul>
+          </div>`).join('')}
+      </div>`;
+    }
+
+    container.innerHTML += `
+      <div class="bg-white border-2 ${sp.performance_level==='needs_improvement'||sp.performance_level==='unsatisfactory'?'border-red-200':'border-gray-100'} rounded-2xl overflow-hidden shadow-sm ${idx>0&&idx%4===0?'page-break':''}">
+        <!-- Student Header -->
+        <div class="flex items-center justify-between px-5 py-3 bg-gradient-to-r from-gray-50 to-white border-b">
+          <div class="flex items-center gap-3">
+            <div class="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center">
+              <span class="text-xs font-bold text-indigo-700">${idx+1}</span>
+            </div>
+            <div>
+              <span class="text-sm font-bold text-gray-800 font-mono">${anonId}</span>
+              <span class="text-xs text-gray-400 ml-2">(รหัสนิรนาม)</span>
+            </div>
+            <span class="px-2 py-0.5 rounded-full text-xs font-semibold border ${badgeClass}">${perfLabel}</span>
+          </div>
+          <div class="text-right">
+            <p class="text-xl font-bold ${sp.percentage>=80?'text-emerald-600':sp.percentage>=60?'text-amber-600':'text-red-600'}">${sp.percentage}%</p>
+            <p class="text-xs text-gray-400">${sp.score}/${sp.max_score} คะแนน</p>
+          </div>
+        </div>
+
+        <!-- Score Progress Bar -->
+        <div class="px-5 pt-3">
+          <div class="w-full bg-gray-100 rounded-full h-2">
+            <div class="${scoreBarColor} h-2 rounded-full transition-all" style="width:${sp.percentage}%"></div>
+          </div>
+        </div>
+
+        <!-- AI Narrative -->
+        <div class="px-5 py-4">
+          <div class="bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl p-4">
+            <div class="flex items-center gap-2 mb-2">
+              <div class="w-5 h-5 bg-indigo-600 rounded flex items-center justify-center shrink-0">
+                <svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+              </div>
+              <p class="text-xs font-semibold text-indigo-700">🤖 AI Narrative Report — วิเคราะห์เชิงบรรยาย (SRO-Linked)</p>
+            </div>
+            <p class="text-sm text-gray-800 leading-relaxed">${narrative}</p>
+          </div>
+
+          ${aiBlock}
+        </div>
+
+        <!-- Teacher Note -->
+        <div class="px-5 pb-4">
+          <div class="border border-dashed border-gray-300 rounded-xl p-3">
+            <p class="text-xs font-semibold text-gray-600 mb-2">✍️ บันทึกความเห็นครู (Teacher's Note)</p>
+            <p class="text-sm text-gray-700 min-h-[40px] no-print hidden" id="note-display-${sp.student_id}">${sp.teacher_comments||'<span class=\'text-gray-400 italic\'>ยังไม่มีบันทึก</span>'}</p>
+            <textarea class="no-print w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 bg-white" rows="2"
+              id="note-input-${sp.student_id}"
+              placeholder="เขียนบันทึกเพิ่มเติม..."
+              >${sp.teacher_comments||''}</textarea>
+            <div class="no-print flex gap-2 mt-2">
+              <button onclick="saveReportNote('${sp.student_id}')"
+                class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-1 transition-colors">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                บันทึก
+              </button>
+            </div>
+            <!-- Print-only note display -->
+            <div class="hidden print:block text-sm text-gray-700">${sp.teacher_comments||'(ยังไม่มีบันทึก)'}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  });
+});
+
+function saveReportNote(studentId){
+  const ta = document.getElementById('note-input-' + studentId);
+  if(!ta) return;
+  const sp = student_performances.find(s=>s.student_id===studentId);
+  if(sp){
+    sp.teacher_comments = ta.value;
+    const display = document.getElementById('note-display-' + studentId);
+    if(display) display.textContent = ta.value || '(ยังไม่มีบันทึก)';
+  }
+  // Flash saved feedback
+  const btn = event.currentTarget;
+  const orig = btn.innerHTML;
+  btn.innerHTML = '✅ บันทึกแล้ว';
+  btn.classList.add('bg-emerald-700');
+  setTimeout(()=>{ btn.innerHTML = orig; btn.classList.remove('bg-emerald-700'); }, 1500);
+}
+</script>
+</body>
+</html>

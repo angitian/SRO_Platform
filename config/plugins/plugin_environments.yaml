@@ -1,0 +1,361 @@
+# Environment-specific Plugin Configuration
+# Configuration overrides for different deployment environments
+
+# Development environment
+development:
+  debug: true
+  log_level: "DEBUG"
+  auto_reload: true
+  max_plugins: 20
+  enable_metrics: true
+  enable_profiling: true
+  
+  # Development-specific settings
+  hot_reload: true
+  enable_debug_endpoints: true
+  mock_external_services: true
+  skip_ssl_verification: true
+  
+  # Performance settings (relaxed for development)
+  plugin_timeout: 60.0
+  health_check_interval: 10.0
+  max_concurrent_executions: 5
+  
+  # Logging (verbose for development)
+  logging:
+    level: "DEBUG"
+    enable_console_logging: true
+    enable_file_logging: true
+    log_level: "DEBUG"
+    structured_logging: true
+    
+  # Security (relaxed for development)
+  security:
+    enable_sandboxing: false
+    restrict_file_access: false
+    authentication_required: false
+    
+  # Database settings
+  database:
+    url: "sqlite:///./dev_sro_app.db"
+    echo: true
+    pool_size: 5
+    
+  # Redis settings
+  redis:
+    url: "redis://localhost:6379/0"
+    decode_responses: true
+
+# Testing environment
+testing:
+  debug: true
+  log_level: "DEBUG"
+  auto_reload: false
+  max_plugins: 10
+  enable_metrics: false
+  enable_profiling: false
+  
+  # Testing-specific settings
+  test_mode: true
+  mock_all_services: true
+  use_in_memory_storage: true
+  disable_persistence: true
+  
+  # Performance settings (optimized for testing)
+  plugin_timeout: 10.0
+  health_check_interval: 5.0
+  max_concurrent_executions: 2
+  
+  # Logging (minimal for testing)
+  logging:
+    level: "WARNING"
+    enable_console_logging: false
+    enable_file_logging: false
+    capture_logs: true
+    
+  # Security (minimal for testing)
+  security:
+    enable_sandboxing: false
+    restrict_file_access: false
+    authentication_required: false
+    
+  # Database settings
+  database:
+    url: "sqlite:///:memory:"
+    echo: false
+    
+  # Redis settings
+  redis:
+    url: "redis://localhost:6379/1"
+    decode_responses: true
+
+# Staging environment
+staging:
+  debug: false
+  log_level: "INFO"
+  auto_reload: false
+  max_plugins: 30
+  enable_metrics: true
+  enable_profiling: false
+  
+  # Staging-specific settings
+  pre_production: true
+  enable_monitoring: true
+  load_balancing: true
+  
+  # Performance settings (production-like)
+  plugin_timeout: 30.0
+  health_check_interval: 30.0
+  max_concurrent_executions: 8
+  
+  # Logging (production-like)
+  logging:
+    level: "INFO"
+    enable_console_logging: true
+    enable_file_logging: true
+    structured_logging: true
+    
+  # Security (production-like)
+  security:
+    enable_sandboxing: true
+    restrict_file_access: true
+    authentication_required: true
+    
+  # Database settings
+  database:
+    url: "postgresql://user:pass@staging-db:5432/sro_app_staging"
+    echo: false
+    pool_size: 10
+    max_overflow: 20
+    
+  # Redis settings
+  redis:
+    url: "redis://staging-redis:6379/0"
+    decode_responses: true
+
+# Production environment
+production:
+  debug: false
+  log_level: "INFO"
+  auto_reload: false
+  max_plugins: 100
+  enable_metrics: true
+  enable_profiling: false
+  
+  # Production-specific settings
+  high_availability: true
+  enable_monitoring: true
+  load_balancing: true
+  enable_caching: true
+  
+  # Performance settings (optimized for production)
+  plugin_timeout: 30.0
+  health_check_interval: 30.0
+  max_concurrent_executions: 15
+  
+  # Logging (production-ready)
+  logging:
+    level: "INFO"
+    enable_console_logging: false
+    enable_file_logging: true
+    structured_logging: true
+    log_rotation: true
+    remote_logging: true
+    
+  # Security (strict for production)
+  security:
+    enable_sandboxing: true
+    restrict_file_access: true
+    authentication_required: true
+    enable_encryption: true
+    ssl_required: true
+    
+  # Database settings
+  database:
+    url: "${DATABASE_URL}"  # From environment variable
+    echo: false
+    pool_size: 20
+    max_overflow: 40
+    pool_pre_ping: true
+    pool_recycle: 3600
+    
+  # Redis settings
+  redis:
+    url: "${REDIS_URL}"  # From environment variable
+    decode_responses: true
+    health_check_interval: 30
+    
+  # Performance optimizations
+  performance:
+    enable_caching: true
+    cache_size_mb: 1024
+    cache_ttl_seconds: 7200
+    enable_compression: true
+    compression_level: 9
+    
+  # Monitoring and alerting
+  monitoring:
+    enable_health_checks: true
+    health_check_interval: 15
+    enable_metrics_collection: true
+    metrics_export_interval: 30
+    enable_alerting: true
+    alert_webhook_url: "${ALERT_WEBHOOK_URL}"
+    
+  # Scaling settings
+  scaling:
+    enable_auto_scaling: true
+    min_instances: 2
+    max_instances: 10
+    target_cpu_utilization: 70
+    target_memory_utilization: 80
+
+# Local development environment
+local:
+  debug: true
+  log_level: "DEBUG"
+  auto_reload: true
+  max_plugins: 15
+  enable_metrics: false
+  enable_profiling: false
+  
+  # Local-specific settings
+  developer_mode: true
+  enable_test_endpoints: true
+  skip_authentication: true
+  
+  # Performance settings (relaxed for local)
+  plugin_timeout: 120.0
+  health_check_interval: 60.0
+  max_concurrent_executions: 3
+  
+  # Logging (very verbose for local)
+  logging:
+    level: "DEBUG"
+    enable_console_logging: true
+    enable_file_logging: true
+    log_level: "DEBUG"
+    structured_logging: false
+    include_stack_traces: true
+    
+  # Security (minimal for local)
+  security:
+    enable_sandboxing: false
+    restrict_file_access: false
+    authentication_required: false
+    ssl_required: false
+    
+  # Database settings (local)
+  database:
+    url: "sqlite:///./local_sro_app.db"
+    echo: true
+    pool_size: 3
+    
+  # Redis settings (local)
+  redis:
+    url: "redis://localhost:6379/2"
+    decode_responses: true
+
+# Docker environment
+docker:
+  debug: false
+  log_level: "INFO"
+  auto_reload: false
+  max_plugins: 50
+  enable_metrics: true
+  enable_profiling: false
+  
+  # Docker-specific settings
+  containerized: true
+  health_check_endpoint: "/health"
+  graceful_shutdown_timeout: 30
+  
+  # Performance settings (container-optimized)
+  plugin_timeout: 30.0
+  health_check_interval: 30.0
+  max_concurrent_executions: 10
+  
+  # Logging (container-friendly)
+  logging:
+    level: "INFO"
+    enable_console_logging: true
+    enable_file_logging: false
+    structured_logging: true
+    json_format: true
+    
+  # Security (container-appropriate)
+  security:
+    enable_sandboxing: true
+    restrict_file_access: true
+    authentication_required: true
+    
+  # Database settings (container)
+  database:
+    url: "${DATABASE_URL}"
+    echo: false
+    pool_size: 10
+    max_overflow: 20
+    
+  # Redis settings (container)
+  redis:
+    url: "${REDIS_URL}"
+    decode_responses: true
+
+# Cloud environment (AWS/Azure/GCP)
+cloud:
+  debug: false
+  log_level: "INFO"
+  auto_reload: false
+  max_plugins: 200
+  enable_metrics: true
+  enable_profiling: false
+  
+  # Cloud-specific settings
+  cloud_provider: "${CLOUD_PROVIDER}"
+  region: "${CLOUD_REGION}"
+  enable_auto_scaling: true
+  enable_load_balancing: true
+  
+  # Performance settings (cloud-optimized)
+  plugin_timeout: 30.0
+  health_check_interval: 15
+  max_concurrent_executions: 25
+  
+  # Logging (cloud-ready)
+  logging:
+    level: "INFO"
+    enable_console_logging: false
+    enable_file_logging: true
+    structured_logging: true
+    cloud_logging: true
+    log_aggregation: true
+    
+  # Security (cloud-grade)
+  security:
+    enable_sandboxing: true
+    restrict_file_access: true
+    authentication_required: true
+    enable_encryption: true
+    ssl_required: true
+    enable_vpc: true
+    
+  # Database settings (cloud)
+  database:
+    url: "${DATABASE_URL}"
+    echo: false
+    pool_size: 25
+    max_overflow: 50
+    ssl_mode: "require"
+    
+  # Redis settings (cloud)
+  redis:
+    url: "${REDIS_URL}"
+    decode_responses: true
+    ssl: true
+    
+  # Cloud-specific services
+  cloud_services:
+    enable_object_storage: true
+    enable_cdn: true
+    enable_waf: true
+    enable_ddos_protection: true

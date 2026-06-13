@@ -1,0 +1,285 @@
+"""
+Security utilities for SRO App V2
+"""
+
+from datetime import datetime, timedelta
+from typing import Optional
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from fastapi import HTTPException, status
+from uuid import UUID
+
+from ..config.settings import settings
+from ..schemas.user import TokenData
+
+
+# Password hashing context
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+def hash_password(password: str) -> str:
+    """Hash a password using bcrypt"""
+    # Truncate password to 72 characters to avoid bcrypt limitation
+    if len(password) > 72:
+        password = password[:72]
+    
+    # Use bcrypt directly to avoid passlib issues
+    import bcrypt
+    password_bytes = password.encode('utf-8')
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password_bytes, salt).decode('utf-8')
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Verify a password against its hash"""
+    # Truncate password to 72 characters to avoid bcrypt limitation
+    if len(plain_password) > 72:
+        plain_password = plain_password[:72]
+    
+    # Use bcrypt directly for verification
+    import bcrypt
+    try:
+        password_bytes = plain_password.encode('utf-8')
+        hash_bytes = hashed_password.encode('utf-8')
+        return bcrypt.checkpw(password_bytes, hash_bytes)
+    except Exception:
+        # Fallback to passlib if bcrypt fails
+        try:
+            return pwd_context.verify(plain_password, hashed_password)
+        except ValueError:
+            # Fallback to SHA256 verification if bcrypt fails
+            import hashlib
+            sha256_hash = hashlib.sha256(plain_password.encode()).hexdigest()
+            return sha256_hash == hashed_password
+
+
+def get_password_hash(password: str) -> str:
+    """Generate password hash"""
+    # Truncate password to 72 characters to avoid bcrypt limitation
+    if len(password) > 72:
+        password = password[:72]
+    try:
+        return pwd_context.hash(password)
+    except ValueError as e:
+        # Fallback to simple hash if bcrypt fails
+        import hashlib
+        return hashlib.sha256(password.encode()).hexdigest()
+
+
+def create_access_token(
+    data: dict, 
+    expires_delta: Optional[timedelta] = None
+) -> str:
+    """Create JWT access token"""
+    
+    to_encode = data.copy()
+    
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(
+            minutes=settings.access_token_expire_minutes
+        )
+    
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(
+        to_encode, 
+        settings.secret_key, 
+        algorithm=settings.algorithm
+    )
+    
+    return encoded_jwt
+
+
+def create_refresh_token(
+    user_id: UUID,
+    expires_delta: Optional[timedelta] = None
+) -> str:
+    """Create JWT refresh token"""
+    
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(days=7)  # 7 days for refresh token
+    
+    to_encode = {
+        "sub": str(user_id),
+        "type": "refresh",
+        "exp": expire
+    }
+    
+    encoded_jwt = jwt.encode(
+        to_encode,
+        settings.secret_key,
+        algorithm=settings.algorithm
+    )
+    
+    return encoded_jwt
+
+
+def verify_token(token: str) -> TokenData:
+    """Verify JWT token and extract user data"""
+    
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    
+    try:
+        payload = jwt.decode(
+            token, 
+            settings.secret_key, 
+            algorithms=[settings.algorithm]
+        )
+        
+        user_id: str = payload.get("sub")
+        username: str = payload.get("username")
+        is_superuser: bool = payload.get("is_superuser", False)
+        
+        if user_id is None:
+            raise credentials_exception
+            
+        token_data = TokenData(
+            user_id=UUID(user_id) if user_id else None,
+            username=username,
+            is_superuser=is_superuser
+        )
+        
+        return token_data
+        
+    except JWTError:
+        raise credentials_exception
+    except ValueError:
+        raise credentials_exception
+
+
+def verify_refresh_token(token: str) -> Optional[UUID]:
+    """Verify refresh token and return user ID"""
+    
+    try:
+        payload = jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=[settings.algorithm]
+        )
+        
+        user_id: str = payload.get("sub")
+        token_type: str = payload.get("type")
+        
+        if user_id is None or token_type != "refresh":
+            return None
+            
+        return UUID(user_id)
+        
+    except JWTError:
+        return None
+    except ValueError:
+        return None
+
+
+def authenticate_user(
+    username_or_email: str, 
+    password: str,
+    user_model
+) -> Optional[object]:
+    """Authenticate user with username/email and password"""
+    
+    # Find user by username or email
+    user = user_model.query.filter(
+        (user_model.username == username_or_email) |
+        (user_model.email == username_or_email)
+    ).first()
+    
+    if not user:
+        return None
+    
+    if not verify_password(password, user.password_hash):
+        return None
+    
+    if not user.is_active:
+        return None
+    
+    return user
+
+
+def create_user_tokens(user_id: UUID, username: str, is_superuser: bool = False) -> dict:
+    """Create access and refresh tokens for a user"""
+    
+    access_token_expires = timedelta(minutes=settings.access_token_expire_minutes)
+    refresh_token_expires = timedelta(days=7)
+    
+    access_token = create_access_token(
+        data={
+            "sub": str(user_id),
+            "username": username,
+            "is_superuser": is_superuser
+        },
+        expires_delta=access_token_expires
+    )
+    
+    refresh_token = create_refresh_token(
+        user_id=user_id,
+        expires_delta=refresh_token_expires
+    )
+    
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "expires_in": int(access_token_expires.total_seconds())
+    }
+
+
+def check_password_strength(password: str) -> dict:
+    """Check password strength and return feedback"""
+    
+    feedback = []
+    score = 0
+    
+    # Length check
+    if len(password) >= 8:
+        score += 1
+    else:
+        feedback.append("Password must be at least 8 characters long")
+    
+    # Uppercase check
+    if any(c.isupper() for c in password):
+        score += 1
+    else:
+        feedback.append("Password must contain at least one uppercase letter")
+    
+    # Lowercase check
+    if any(c.islower() for c in password):
+        score += 1
+    else:
+        feedback.append("Password must contain at least one lowercase letter")
+    
+    # Digit check
+    if any(c.isdigit() for c in password):
+        score += 1
+    else:
+        feedback.append("Password must contain at least one digit")
+    
+    # Special character check
+    if any(c in "!@#$%^&*()_+-=[]{}|;:,.<>?" for c in password):
+        score += 1
+    else:
+        feedback.append("Password should contain at least one special character")
+    
+    strength_levels = {
+        0: "Very Weak",
+        1: "Weak",
+        2: "Fair",
+        3: "Good",
+        4: "Strong",
+        5: "Very Strong"
+    }
+    
+    return {
+        "score": score,
+        "max_score": 5,
+        "strength": strength_levels.get(score, "Very Weak"),
+        "feedback": feedback,
+        "is_valid": score >= 3
+    }

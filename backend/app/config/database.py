@@ -1,0 +1,103 @@
+"""
+Database Configuration for PostgreSQL
+"""
+
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import declarative_base
+from sqlalchemy import text
+import logging
+
+from .settings import settings
+
+logger = logging.getLogger(__name__)
+
+# Create async engine for database
+if "postgresql" in settings.database_url:
+    engine = create_async_engine(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout,
+        pool_recycle=settings.db_pool_recycle,
+        echo=settings.debug,
+        future=True,
+    )
+else:
+    # SQLite configuration
+    engine = create_async_engine(
+        settings.database_url,
+        echo=settings.debug,
+        future=True,
+    )
+
+# Create async session factory
+AsyncSessionLocal = async_sessionmaker(
+    engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+# Create base class for models
+Base = declarative_base()
+
+
+async def get_db_session() -> AsyncSession:
+    """Get async database session"""
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        finally:
+            await session.close()
+
+
+async def check_database_health() -> dict:
+    """Check PostgreSQL database health"""
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text("SELECT 1"))
+            await result.fetchone()
+        
+        return {
+            "status": "healthy",
+            "database": settings.database_name,
+            "host": settings.database_host,
+            "port": settings.database_port
+        }
+    except Exception as e:
+        logger.error(f"Database health check failed: {e}")
+        return {
+            "status": "unhealthy",
+            "error": str(e)
+        }
+
+
+async def create_tables():
+    """Create all database tables (skip existing ones)"""
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, checkfirst=True)
+        logger.info("Database tables created/verified successfully")
+    except Exception as e:
+        logger.error(f"Failed to create database tables: {e}")
+        raise
+
+
+async def close_database():
+    """Close database connections"""
+    await engine.dispose()
+    logger.info("Database connections closed")
+
+
+# Database dependency for FastAPI
+async def get_db() -> AsyncSession:
+    """FastAPI dependency for database session"""
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()

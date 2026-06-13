@@ -1,0 +1,121 @@
+import { create } from "zustand";
+import { devtools, persist } from "zustand/middleware";
+import { User, authApi } from "../api/auth";
+
+interface AuthState {
+  user: User | null;
+  token: string | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  error: string | null;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  register: (userData: any) => Promise<void>;
+  refreshUser: () => Promise<void>;
+  clearError: () => void;
+}
+
+export const useAuthStore = create<AuthState>()(
+  devtools(
+    persist(
+      (set, get) => ({
+        user: null,
+        token: null,
+        isAuthenticated: false,
+        isLoading: false,
+        error: null,
+
+        login: async (email: string, password: string) => {
+          set({ isLoading: true, error: null });
+          try {
+            const response = await authApi.login({ email, password });
+            
+            set({
+              user: response.user,
+              token: response.token,
+              isAuthenticated: true,
+              isLoading: false,
+            });
+
+            // Store token in localStorage
+            localStorage.setItem("sro_access_token", response.token);
+          } catch (error: any) {
+            set({
+              error: error.message || "Login failed",
+              isLoading: false,
+            });
+            throw error;
+          }
+        },
+
+        logout: async () => {
+          set({ isLoading: true });
+          try {
+            await authApi.logout();
+          } catch (error) {
+            console.error("Logout error:", error);
+            throw error;
+          } finally {
+            set({
+              user: null,
+              token: null,
+              isAuthenticated: false,
+              isLoading: false,
+            });
+            localStorage.removeItem("sro_access_token");
+          }
+        },
+
+        register: async (userData: any) => {
+          set({ isLoading: true, error: null });
+          try {
+            const response = await authApi.register(userData);
+            
+            set({
+              user: response.user,
+              token: response.token,
+              isAuthenticated: true,
+              isLoading: false,
+            });
+
+            localStorage.setItem("sro_access_token", response.token);
+          } catch (error: any) {
+            set({
+              error: error.message || "Registration failed",
+              isLoading: false,
+            });
+            throw error;
+          }
+        },
+
+        refreshUser: async () => {
+          try {
+            const user = await authApi.getCurrentUser();
+            set({ user: user as User, isAuthenticated: true });
+          } catch (error) {
+            set({ user: null, isAuthenticated: false });
+            throw error;
+          }
+        },
+
+        clearError: () => {
+          set({ error: null });
+        },
+      }),
+      {
+        name: "sro-app-auth",
+        partialize: (state) => ({
+          user: state.user,
+          token: state.token,
+          isAuthenticated: state.isAuthenticated,
+        }),
+      }
+    ),
+    { name: "Auth Store" }
+  )
+);
+
+// Selectors for selective subscriptions
+export const selectUser = (state: AuthState) => state.user;
+export const selectIsAuthenticated = (state: AuthState) => state.isAuthenticated;
+export const selectToken = (state: AuthState) => state.token;

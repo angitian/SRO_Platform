@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>รายงานภาพรวมสถิติ — {{ classroom_token }}</title>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4; margin: 15mm; }
+  body {
+    font-family: "Sarabun", "Prompt", sans-serif;
+    font-size: 11pt; line-height: 1.6; color: #1f2937; margin: 0; padding: 0;
+  }
+  .container { max-width: 210mm; margin: 0 auto; padding: 10mm; }
+  .header { text-align: center; margin-bottom: 8mm; }
+  .header h1 { font-size: 18pt; font-weight: 700; color: #1e3a8a; margin: 0; }
+  .header .sub { font-size: 10pt; color: #6b7280; margin-top: 2mm; }
+  .stats-grid {
+    display: flex; gap: 4mm; margin-bottom: 6mm;
+  }
+  .stat-card {
+    flex: 1; background: #f0f9ff; border-left: 4px solid #2563eb;
+    padding: 3mm 4mm; border-radius: 3px; text-align: center;
+  }
+  .stat-card .num { font-size: 18pt; font-weight: 700; color: #1e40af; }
+  .stat-card .lbl { font-size: 9pt; color: #6b7280; }
+  .section-title { font-size: 13pt; font-weight: 700; color: #1e3a8a;
+    border-bottom: 1px solid #d1d5db; padding-bottom: 2mm; margin-top: 6mm; }
+  table { width: 100%; border-collapse: collapse; margin-top: 3mm; font-size: 10pt; }
+  th { background: #f3f4f6; padding: 2mm; text-align: left; border-bottom: 1px solid #d1d5db; }
+  td { padding: 2mm; border-bottom: 1px solid #e5e7eb; }
+  .risk-row { background: #fef2f2; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>รายงานภาพรวมสถิติมหภาคประจำห้องเรียน</h1>
+    <div class="sub">Classroom: {{ classroom_token }} &nbsp;|&nbsp; จำนวนนักเรียน: {{ class_data|length }}</div>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="num">{{ avg_pct }}%</div>
+      <div class="lbl">คะแนนเฉลี่ย</div>
+    </div>
+    <div class="stat-card">
+      <div class="num">{{ excellent }}</div>
+      <div class="lbl">เก่ง (≥80%)</div>
+    </div>
+    <div class="stat-card">
+      <div class="num">{{ good }}</div>
+      <div class="lbl">ดี (60-79%)</div>
+    </div>
+    <div class="stat-card">
+      <div class="num">{{ needs_improvement }}</div>
+      <div class="lbl">ต้องปรับ (&lt;60%)</div>
+    </div>
+  </div>
+
+  <div class="section-title">รายชื่อนักเรียนและคะแนน</div>
+  <table>
+    <tr>
+      <th>รหัสนิรนาม</th>
+      <th>คะแนน / เต็ม</th>
+      <th>ร้อยละ</th>
+      <th>ระดับ</th>
+    </tr>
+    {% for s in class_data %}
+    <tr>
+      <td>{{ s.anon or '–' }}</td>
+      <td>{{ s.score }} / {{ s.max_score }}</td>
+      <td>{{ s.percentage }}%</td>
+      <td>{{ s.level or '–' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  <div class="section-title">รายชื่อนักเรียนที่ต้องติดตามพิเศษ (คะแนน &lt; 50%)</div>
+  <table>
+    <tr>
+      <th>รหัสนิรนาม</th>
+      <th>ร้อยละ</th>
+      <th>คะแนน</th>
+    </tr>
+    {% for s in at_risk %}
+    <tr class="risk-row">
+      <td>{{ s.anon or '–' }}</td>
+      <td>{{ s.percentage }}%</td>
+      <td>{{ s.score }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="3" style="text-align:center;color:#6b7280">ไม่มี</td></tr>
+    {% endfor %}
+  </table>
+</div>
+</body>
+</html>

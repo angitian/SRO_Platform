@@ -1,0 +1,5 @@
+composite_token,score,max_score,assessment_date,subject_code,classroom,academic_year
+STD-abc123def456-G1-C1-Y69-MATH,85,100,2026-06-15,MATH,ม.1/1,2569
+STD-abc123def456-G1-C1-Y69-ENG,78,100,2026-06-16,ENG,ม.1/1,2569
+STD-xyz789ghi012-G1-C1-Y69-MATH,92,100,2026-06-15,MATH,ม.1/1,2569
+STD-xyz789ghi012-G1-C1-Y69-ENG,88,100,2026-06-16,ENG,ม.1/1,2569

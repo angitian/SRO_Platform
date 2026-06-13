@@ -1,0 +1,144 @@
+name: Deploy with PostgreSQL
+
+on:
+  push:
+    branches: [main, production]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    services:
+      postgresql:
+        image: postgres:15
+        env:
+          POSTGRES_DB: sro_app_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pump1979
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+      
+      - name: Run tests
+        working-directory: ./frontend
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pump1979
+          POSTGRES_DB: sro_app_test
+        run: npm test
+      
+      - name: Run E2E tests
+        working-directory: ./frontend
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pump1979
+          POSTGRES_DB: sro_app_test
+        run: npm run test:e2e
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      
+      - name: Build and push frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/sro-frontend:latest
+            ${{ secrets.DOCKER_USERNAME }}/sro-frontend:${{ github.sha }}
+          cache-from: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/sro-frontend:buildcache
+          cache-to: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/sro-frontend:buildcache,mode=max
+      
+      - name: Build and push PostgreSQL
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          dockerfile: Dockerfile.postgresql
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/sro-postgresql:latest
+            ${{ secrets.DOCKER_USERNAME }}/sro-postgresql:${{ github.sha }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/production'
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Deploy to production
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          script: |
+            cd /app/sro-app
+            docker-compose pull
+            docker-compose up -d
+            docker exec sro-postgresql psql -U postgres -d sro_app -c "SELECT 1;"
+      
+      - name: Run PostgreSQL migrations
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          script: |
+            cd /app/sro-app
+            docker exec sro-postgresql psql -U postgres -d sro_app -f /docker-entrypoint-initdb.d/migrations.sql
+      
+      - name: Health check
+        run: |
+          sleep 30
+          curl -f http://${{ secrets.PRODUCTION_HOST }}/health || exit 1
+      
+      - name: Rollback on failure
+        if: failure()
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.PRODUCTION_HOST }}
+          username: ${{ secrets.PRODUCTION_USER }}
+          key: ${{ secrets.PRODUCTION_SSH_KEY }}
+          script: |
+            cd /app/sro-app
+            docker-compose down
+            docker-compose up -d

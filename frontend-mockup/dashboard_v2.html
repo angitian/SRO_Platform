@@ -1,0 +1,1357 @@
+<!DOCTYPE html>
+<!--
+  dashboard_v2.html — SRO Analytics Hub V2 (SPA)
+  ════════════════════════════════════════════════
+  Blueprint: ANALYTICS_DASHBOARD_UX_BLUEPRINT.md v2.0
+  Workspaces:
+    1. Course Asset Workspace  — 3-column: Lesson Plans | Settings/Upload | SRO Pipeline
+    2. Analytics Hub           — Shared Sidebar + 3 Tabs
+       Tab 1: Instant DB Dashboard (8 sections)
+       Tab 2: AI Macro Workspace  (3 blocks)
+       Tab 3: Individual SRO Report (split-screen)
+  DB Coverage: 10/11 tables from KRU_PLUGIN_DATA_STORAGE.md
+-->
+<html lang="th">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>SRO Analytics Hub V2</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    .tab-btn.active { background:#4f46e5; color:#fff; }
+    .bloom-cell { min-width:70px; text-align:center; padding:6px 4px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; }
+    .bloom-green { background:#dcfce7; color:#166534; }
+    .bloom-yellow { background:#fef9c3; color:#854d0e; }
+    .bloom-red { background:#fee2e2; color:#991b1b; }
+    .sro-node { display:inline-block; padding:4px 10px; border-radius:20px; font-size:11px; font-weight:600; margin:3px; }
+    .rel-teaches { background:#dbeafe; color:#1e40af; }
+    .rel-assesses { background:#dcfce7; color:#166534; }
+    .rel-requires { background:#fef9c3; color:#854d0e; }
+    .rel-builds_on { background:#fed7aa; color:#9a3412; }
+    .rel-supports { background:#fee2e2; color:#991b1b; }
+    .rel-demonstrates { background:#f3e8ff; color:#6b21a8; }
+    .student-row { cursor:pointer; transition:background .15s; }
+    .student-row:hover { background:#f1f5f9; }
+    .student-row.selected { background:#e0e7ff; border-left:3px solid #4f46e5; }
+    .progress-bar { height:6px; border-radius:3px; background:#e2e8f0; overflow:hidden; }
+    .progress-fill { height:100%; border-radius:3px; transition:width .4s; }
+    .autosave-hint { font-size:10px; color:#94a3b8; }
+    .domain-tab.active { border-bottom:2px solid #4f46e5; color:#4f46e5; font-weight:600; }
+    .ws-btn.active { background:linear-gradient(135deg,#4f46e5,#7c3aed); color:#fff; }
+    [x-cloak] { display:none; }
+  </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-gray-800">
+
+<!-- ══════════════════════════════════════════════════════
+     GLOBAL HEADER
+══════════════════════════════════════════════════════ -->
+<div class="bg-white border-b shadow-sm sticky top-0 z-50">
+  <div class="max-w-screen-xl mx-auto px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white font-bold text-sm">S</div>
+      <div>
+        <div class="font-bold text-gray-900 text-sm">SRO Analytics Hub</div>
+        <div class="text-xs text-gray-400">คณิตศาสตร์ · ม.1 · ปี 2567 เทอม 1</div>
+      </div>
+    </div>
+    <div class="flex gap-2">
+      <button onclick="switchWorkspace('course-asset')" id="ws-btn-course-asset"
+        class="ws-btn active text-sm font-semibold px-4 py-2 rounded-xl border transition-all flex items-center gap-2">
+        📚 Course Asset Workspace
+      </button>
+      <button onclick="switchWorkspace('analytics-hub')" id="ws-btn-analytics-hub"
+        class="ws-btn text-sm font-semibold px-4 py-2 rounded-xl border transition-all flex items-center gap-2 bg-gray-50 text-gray-600 hover:bg-gray-100">
+        📊 Analytics Hub
+      </button>
+      <a href="courses.html" class="text-sm text-gray-500 hover:text-gray-700 px-3 py-2 rounded-xl hover:bg-gray-100 flex items-center gap-1">
+        ← กลับ
+      </a>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════
+     WORKSPACE 1: COURSE ASSET WORKSPACE
+══════════════════════════════════════════════════════ -->
+<div id="ws-course-asset" class="max-w-screen-xl mx-auto px-4 py-6">
+  <div class="mb-4">
+    <h2 class="text-xl font-bold text-gray-900">📚 Course Asset Workspace</h2>
+    <p class="text-sm text-gray-500 mt-1">จัดการแผนการสอน → อัปโหลดคะแนน → ตรวจสอบ SRO Pipeline</p>
+  </div>
+  <div class="grid grid-cols-12 gap-5">
+
+    <!-- LEFT: Lesson Plans -->
+    <div class="col-span-4 bg-white rounded-2xl border shadow-sm p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-gray-800">📋 แผนการสอน</h3>
+        <span class="text-xs bg-indigo-50 text-indigo-700 px-2 py-1 rounded-full">4 แผน</span>
+      </div>
+      <div id="lesson-plan-list" class="space-y-3"></div>
+    </div>
+
+    <!-- MIDDLE: Settings & Upload -->
+    <div class="col-span-4 space-y-4">
+      <div class="bg-white rounded-2xl border shadow-sm p-5">
+        <h3 class="font-bold text-gray-800 mb-4">⚙️ ตั้งค่าชุดข้อสอบ</h3>
+        <div class="space-y-3">
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-1">ชื่อชุดข้อสอบ</label>
+            <input type="text" value="สอบปลายภาค 2567/1" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"/>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-1">ห้องเรียน</label>
+            <select class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none">
+              <option>ม.1/1 (35 คน)</option>
+              <option>ม.1/2 (34 คน)</option>
+              <option>ม.1/3 (33 คน)</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-1">ปีการศึกษา / เทอม</label>
+            <div class="grid grid-cols-2 gap-2">
+              <input type="text" value="2567" class="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"/>
+              <select class="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none">
+                <option>เทอม 1</option><option>เทอม 2</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="bg-white rounded-2xl border shadow-sm p-5">
+        <h3 class="font-bold text-gray-800 mb-3">📎 อัปโหลดคะแนน</h3>
+        <div class="border-2 border-dashed border-gray-200 rounded-xl p-6 text-center hover:border-indigo-400 hover:bg-indigo-50 transition-all cursor-pointer" onclick="alert('📎 เลือกไฟล์ CSV คะแนน')">
+          <div class="text-3xl mb-2">📄</div>
+          <div class="text-sm font-medium text-gray-600">Drag & Drop ไฟล์คะแนน.csv</div>
+          <div class="text-xs text-gray-400 mt-1">หรือคลิกเพื่อเลือกไฟล์</div>
+        </div>
+      </div>
+      <div class="bg-white rounded-2xl border shadow-sm p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-gray-800">📊 OBEC/MOE Alignment</h3>
+          <span class="text-xs text-gray-400">curriculum_standards</span>
+        </div>
+        <div id="curriculum-standards-table"></div>
+        <button onclick="switchWorkspace('analytics-hub'); setTimeout(()=>switchTab('tab2'),100)" class="mt-3 w-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold py-2 rounded-xl transition-all">
+          ดูรายละเอียด Alignment →
+        </button>
+      </div>
+      <button onclick="alert('✅ บันทึกข้อมูลลง DB เรียบร้อย')" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-all">
+        ✅ ยืนยันบันทึก DB
+      </button>
+    </div>
+
+    <!-- RIGHT: SRO Pipeline -->
+    <div class="col-span-4 bg-white rounded-2xl border shadow-sm p-5">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-gray-800">🔗 SRO Pipeline (Live)</h3>
+        <span class="text-xs bg-green-50 text-green-700 px-2 py-1 rounded-full">extraction_confidence</span>
+      </div>
+      <div class="mb-4 grid grid-cols-3 gap-1 text-xs">
+        <span class="sro-node rel-teaches">🔵 teaches</span>
+        <span class="sro-node rel-assesses">🟢 assesses</span>
+        <span class="sro-node rel-requires">🟡 requires</span>
+        <span class="sro-node rel-builds_on">🟠 builds_on</span>
+        <span class="sro-node rel-supports">🔴 supports</span>
+        <span class="sro-node rel-demonstrates">🟣 demonstrates</span>
+      </div>
+      <div id="sro-pipeline-list" class="space-y-2"></div>
+    </div>
+  </div>
+</div>
+<!-- END WORKSPACE 1 -->
+
+<!-- ══════════════════════════════════════════════════════
+     WORKSPACE 2: ANALYTICS HUB
+══════════════════════════════════════════════════════ -->
+<div id="ws-analytics-hub" class="hidden max-w-screen-xl mx-auto px-4 py-6">
+
+  <!-- Tab Bar -->
+  <div class="bg-white rounded-2xl border shadow-sm p-2 mb-5 flex gap-2">
+    <button onclick="switchTab('tab1')" id="tab-btn-tab1"
+      class="tab-btn active flex-1 flex items-center justify-center gap-2 text-sm font-semibold py-3 rounded-xl transition-all">
+      🗄️ Instant DB Dashboard
+    </button>
+    <button onclick="switchTab('tab2')" id="tab-btn-tab2"
+      class="tab-btn flex-1 flex items-center justify-center gap-2 text-sm font-semibold py-3 rounded-xl transition-all bg-gray-50 text-gray-600 hover:bg-gray-100">
+      🤖 AI Macro Workspace
+    </button>
+    <button onclick="switchTab('tab3')" id="tab-btn-tab3"
+      class="tab-btn flex-1 flex items-center justify-center gap-2 text-sm font-semibold py-3 rounded-xl transition-all bg-gray-50 text-gray-600 hover:bg-gray-100">
+      👤 Individual SRO Report
+    </button>
+  </div>
+
+  <div class="grid grid-cols-12 gap-5">
+
+    <!-- SHARED SIDEBAR -->
+    <div class="col-span-3">
+      <div class="bg-white rounded-2xl border shadow-sm p-4 sticky top-20">
+        <h3 class="font-bold text-gray-800 mb-4 text-sm">🔧 ตัวกรองข้อมูล</h3>
+        <div class="space-y-4">
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-2">ปีการศึกษา</label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked class="accent-indigo-600"/> 2567</label>
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="accent-indigo-600"/> 2566</label>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-2">เทอม</label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked class="accent-indigo-600"/> เทอม 1</label>
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="accent-indigo-600"/> เทอม 2</label>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-1">กลุ่มสาระ</label>
+            <select class="w-full border rounded-lg px-2 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none">
+              <option>คณิตศาสตร์</option>
+              <option>วิทยาศาสตร์</option>
+              <option>ภาษาไทย</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-2">ห้องเรียน</label>
+            <div class="space-y-1">
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked class="accent-indigo-600"/> ม.1/1</label>
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked class="accent-indigo-600"/> ม.1/2</label>
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" checked class="accent-indigo-600"/> ม.1/3</label>
+            </div>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-500 block mb-1">ชุดข้อสอบ</label>
+            <select class="w-full border rounded-lg px-2 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none">
+              <option>ทั้งหมด</option>
+              <option>Formative #1</option>
+              <option>Midterm 2567/1</option>
+              <option>Final 2567/1</option>
+            </select>
+          </div>
+          <button onclick="processData()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-all text-sm">
+            ▶ ประมวลผล
+          </button>
+          <div id="context-lock-badge" class="hidden bg-green-50 border border-green-200 rounded-xl p-2 text-center">
+            <div class="text-xs font-semibold text-green-700">✓ ล็อกข้อมูลแล้ว</div>
+            <div class="text-xs text-green-500 mt-0.5">2567 เทอม 1 · 3 ห้อง</div>
+          </div>
+        </div>
+        <hr class="my-4"/>
+        <div class="space-y-2">
+          <button onclick="switchToSROReport(null)" class="w-full bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-semibold py-2 rounded-xl transition-all">
+            👤 เปิดรายงาน SRO →
+          </button>
+          <button onclick="switchTab('tab2')" class="w-full bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold py-2 rounded-xl transition-all">
+            🤖 เปิดศูนย์วิเคราะห์ AI →
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN CONTENT AREA -->
+    <div class="col-span-9">
+
+      <!-- ═══ TAB 1: DB DASHBOARD ═══ -->
+      <div id="tab1" class="tab-content space-y-5">
+
+        <!-- S1: Hard Stats -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">📊 Section 1: สถิติมูลฐาน (Hard Stats)</h3>
+            <span class="text-xs text-gray-400">student_performances + students</span>
+          </div>
+          <div class="grid grid-cols-5 gap-3 mb-5" id="stats-cards">
+            <div class="bg-indigo-50 rounded-xl p-3 text-center">
+              <div class="text-2xl font-bold text-indigo-700">76.4%</div>
+              <div class="text-xs text-gray-500 mt-1">Mean Score</div>
+            </div>
+            <div class="bg-purple-50 rounded-xl p-3 text-center">
+              <div class="text-2xl font-bold text-purple-700">11.2</div>
+              <div class="text-xs text-gray-500 mt-1">Std Deviation</div>
+            </div>
+            <div class="bg-green-50 rounded-xl p-3 text-center">
+              <div class="text-2xl font-bold text-green-700">72.5%</div>
+              <div class="text-xs text-gray-500 mt-1">Pass Rate</div>
+            </div>
+            <div class="bg-red-50 rounded-xl p-3 text-center">
+              <div class="text-2xl font-bold text-red-600">8 คน</div>
+              <div class="text-xs text-gray-500 mt-1">Red Zone</div>
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3 text-center">
+              <div class="text-2xl font-bold text-slate-700">35 คน</div>
+              <div class="text-xs text-gray-500 mt-1">Class Size</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <div class="text-xs font-semibold text-gray-500 mb-2">Score Distribution</div>
+              <canvas id="chart-score-dist" height="120"></canvas>
+            </div>
+            <div>
+              <div class="text-xs font-semibold text-gray-500 mb-2">Hake's Gain Index (Pre→Post)</div>
+              <canvas id="chart-hakes" height="120"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- S2: Bloom Heatmap -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-bold text-gray-800">🧠 Section 2: Bloom's Heatmap Matrix</h3>
+            <span class="text-xs text-gray-400">learning_objectives + student_performances</span>
+          </div>
+          <div class="flex gap-3 mb-4 border-b">
+            <button onclick="renderBloomTab('cognitive')" id="bloom-tab-cognitive" class="domain-tab active pb-2 text-sm font-medium">🧠 พุทธิพิสัย</button>
+            <button onclick="renderBloomTab('psychomotor')" id="bloom-tab-psychomotor" class="domain-tab pb-2 text-sm font-medium text-gray-500">🖐 ทักษะพิสัย</button>
+            <button onclick="renderBloomTab('affective')" id="bloom-tab-affective" class="domain-tab pb-2 text-sm font-medium text-gray-500">❤️ จิตพิสัย</button>
+          </div>
+          <div id="bloom-heatmap-content"></div>
+        </div>
+
+        <!-- S3: Curriculum Standards -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">📋 Section 3: Curriculum Standards Alignment</h3>
+            <span class="text-xs text-gray-400">curriculum_standards + learning_objectives</span>
+          </div>
+          <div id="curriculum-alignment-table"></div>
+        </div>
+
+        <!-- S4: Item Analysis + Distractor -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">📝 Section 4: Item Analysis + Distractor Analysis</h3>
+            <span class="text-xs text-gray-400">assessment_items + student_performances</span>
+          </div>
+          <div class="grid grid-cols-2 gap-5">
+            <div>
+              <div class="text-xs font-semibold text-gray-500 mb-2">Item Analysis (p-value / r-value)</div>
+              <div id="item-analysis-table"></div>
+            </div>
+            <div>
+              <div class="text-xs font-semibold text-gray-500 mb-2">Distractor Analysis (ข้อ 4)</div>
+              <canvas id="chart-distractor" height="150"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- S5: Behavioral Scatter -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-bold text-gray-800">⏱️ Section 5: Behavioral Scatter Plot</h3>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-gray-400">time_taken_minutes × percentage</span>
+              <select id="attempts-filter" onchange="updateScatter()" class="border rounded-lg px-2 py-1 text-xs focus:ring-2 focus:ring-indigo-300 outline-none">
+                <option value="all">ทุก attempts</option>
+                <option value="1">attempts = 1</option>
+                <option value="gt1">attempts > 1</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-4 gap-2 mb-3">
+            <div class="flex items-center gap-1 text-xs"><span class="w-3 h-3 rounded-full bg-red-400 inline-block"></span>🎯 เดา (เร็ว+สูง)</div>
+            <div class="flex items-center gap-1 text-xs"><span class="w-3 h-3 rounded-full bg-orange-400 inline-block"></span>😵 สับสน (ช้า+ต่ำ)</div>
+            <div class="flex items-center gap-1 text-xs"><span class="w-3 h-3 rounded-full bg-green-400 inline-block"></span>✅ ปกติ</div>
+            <div class="flex items-center gap-1 text-xs"><span class="w-3 h-3 rounded-full bg-blue-300 inline-block"></span>🔄 Retry</div>
+          </div>
+          <canvas id="chart-scatter" height="180"></canvas>
+        </div>
+
+        <!-- S6: Assessment Gap -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">⚠️ Section 6: Assessment Gap Analysis</h3>
+            <span class="text-xs text-gray-400">learning_objectives LEFT JOIN assessment_items</span>
+          </div>
+          <div id="assessment-gap-table"></div>
+        </div>
+
+        <!-- S7: SRO Knowledge Map -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-bold text-gray-800">🕸️ Section 7: SRO Knowledge Map</h3>
+            <span class="text-xs text-gray-400">kru_sro_relationships · opacity = relationship_strength</span>
+          </div>
+          <div class="flex flex-wrap gap-2 mb-3">
+            <span class="sro-node rel-teaches">🔵 teaches</span>
+            <span class="sro-node rel-assesses">🟢 assesses</span>
+            <span class="sro-node rel-requires">🟡 requires</span>
+            <span class="sro-node rel-builds_on">🟠 builds_on</span>
+            <span class="sro-node rel-supports">🔴 supports</span>
+            <span class="sro-node rel-demonstrates">🟣 demonstrates</span>
+          </div>
+          <div id="knowledge-map-canvas" class="bg-slate-50 rounded-xl p-4 overflow-x-auto"></div>
+        </div>
+
+        <!-- S8: Student Table -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">👥 Section 8: Student Performance Table</h3>
+            <div class="flex gap-2">
+              <select class="border rounded-lg px-2 py-1 text-xs focus:ring-2 focus:ring-indigo-300 outline-none">
+                <option>ทุกระดับ</option><option>Red Zone</option><option>Excellent</option>
+              </select>
+              <button onclick="switchTab('tab3')" class="bg-purple-100 hover:bg-purple-200 text-purple-700 text-xs font-semibold px-3 py-1 rounded-lg">
+                👤 ดู SRO Report ทั้งหมด
+              </button>
+            </div>
+          </div>
+          <div id="student-table-tab1" class="overflow-x-auto"></div>
+        </div>
+
+      </div><!-- END TAB 1 -->
+
+      <!-- ═══ TAB 2: AI MACRO WORKSPACE ═══ -->
+      <div id="tab2" class="tab-content hidden space-y-5">
+
+        <!-- Block 1: AI Classroom Summary -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-gray-800">🤖 Block 1: AI Classroom Summary</h3>
+              <div class="text-xs text-gray-400 mt-0.5">performance_analysis prompt · 3 พิสัย + curriculum standard</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="flex border rounded-lg overflow-hidden text-xs">
+                <button onclick="toggleLongterm('summary','short')" id="sum-short-btn" class="px-3 py-1.5 bg-indigo-600 text-white font-semibold">🔄 Short-term</button>
+                <button onclick="toggleLongterm('summary','long')" id="sum-long-btn" class="px-3 py-1.5 bg-white text-gray-500 hover:bg-gray-50">📅 Long-term</button>
+              </div>
+              <button onclick="runAI('summary')" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1">
+                ▶ Run AI
+              </button>
+              <button onclick="toggleEdit('ai-summary-text')" class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold px-3 py-1.5 rounded-lg">✍️ Edit</button>
+            </div>
+          </div>
+          <div id="sum-short-view">
+            <textarea id="ai-summary-text" readonly rows="6"
+              class="w-full border rounded-xl p-4 text-sm text-gray-700 bg-gray-50 resize-none focus:ring-2 focus:ring-indigo-300 outline-none"
+              >นักเรียนชั้น ม.1/1 มีผลการเรียนรู้เฉลี่ย 76.4% ในภาคเรียนที่ 1/2567 โดยพุทธิพิสัยระดับ Remember และ Understand ทำได้ดี (88–92%) แต่ระดับ Evaluate และ Create ยังต่ำ (42–58%) ทักษะพิสัยโดยรวมอยู่ที่ 71% และจิตพิสัยอยู่ที่ 79% มาตรฐาน OBEC ค1.1 ครอบคลุม 90% ของวัตถุประสงค์ ขณะที่ ค2.1 ยังขาด 2 วัตถุประสงค์ที่ยังไม่มีข้อสอบรองรับ แนะนำให้เพิ่มกิจกรรม Higher-Order Thinking ก่อนสอบปลายภาค</textarea>
+          </div>
+          <div id="sum-long-view" class="hidden">
+            <canvas id="chart-longterm-summary" height="120"></canvas>
+          </div>
+        </div>
+
+        <!-- Block 2: AI Grade Analysis + Discrepancy Alert -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-gray-800">📈 Block 2: AI Grade Analysis</h3>
+              <div class="text-xs text-gray-400 mt-0.5">discrepancy_check + curriculum_alignment · standard_code</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="flex border rounded-lg overflow-hidden text-xs">
+                <button onclick="toggleLongterm('grade','short')" id="grade-short-btn" class="px-3 py-1.5 bg-indigo-600 text-white font-semibold">🔄 Short-term</button>
+                <button onclick="toggleLongterm('grade','long')" id="grade-long-btn" class="px-3 py-1.5 bg-white text-gray-500 hover:bg-gray-50">📅 Long-term</button>
+              </div>
+              <button onclick="runAI('grade')" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg">▶ Run AI</button>
+              <button onclick="toggleEdit('ai-grade-text')" class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold px-3 py-1.5 rounded-lg">✍️ Edit</button>
+            </div>
+          </div>
+          <div id="grade-short-view">
+            <!-- Discrepancy Alert -->
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-3 flex items-start gap-3">
+              <span class="text-amber-500 text-lg mt-0.5">⚠️</span>
+              <div>
+                <div class="text-sm font-bold text-amber-800">Curriculum Discrepancy Alert</div>
+                <div class="text-xs text-amber-700 mt-1">
+                  มาตรฐาน <strong>ค2.1 (OBEC)</strong> — วัตถุประสงค์ 3/8 ยังไม่มีข้อสอบ Evaluate/Create รองรับ<br/>
+                  Alignment Score: <strong>58%</strong> (ต่ำกว่าเกณฑ์ 80%) · confidence: 0.82
+                </div>
+              </div>
+            </div>
+            <textarea id="ai-grade-text" readonly rows="5"
+              class="w-full border rounded-xl p-4 text-sm text-gray-700 bg-gray-50 resize-none focus:ring-2 focus:ring-indigo-300 outline-none"
+              >เมื่อเทียบผลคะแนนทั้ง 3 ห้อง ม.1/1 มีคะแนนเฉลี่ยสูงสุดที่ 76.4% (Alignment 72%) ตามด้วย ม.1/2 ที่ 74.1% (Alignment 68%) และ ม.1/3 ที่ 71.8% (Alignment 58%) พบว่าห้องที่มี Curriculum Alignment ต่ำมักมีคะแนน Evaluate/Create ต่ำด้วย แนะนำให้ปรับแผนการสอนให้สอดคล้องกับมาตรฐาน ค2.1 OBEC มากขึ้น</textarea>
+          </div>
+          <div id="grade-long-view" class="hidden">
+            <canvas id="chart-longterm-grade" height="120"></canvas>
+          </div>
+        </div>
+
+        <!-- Block 3: Cross-Class Comparison -->
+        <div class="bg-white rounded-2xl border shadow-sm p-5">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="font-bold text-gray-800">📊 Block 3: Cross-Class Comparison</h3>
+            <div class="flex gap-2">
+              <button onclick="saveAll()" class="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg">💾 บันทึก</button>
+              <button onclick="exportReport('ai')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-1.5 rounded-lg">📄 Export PDF</button>
+            </div>
+          </div>
+          <canvas id="chart-cross-class" height="130" class="mb-4"></canvas>
+          <div id="cross-class-standards-table"></div>
+        </div>
+
+      </div><!-- END TAB 2 -->
+
+      <!-- ═══ TAB 3: INDIVIDUAL SRO REPORT ═══ -->
+      <div id="tab3" class="tab-content hidden">
+        <div class="grid grid-cols-12 gap-4 h-full">
+
+          <!-- LEFT: Student List -->
+          <div class="col-span-4">
+            <div class="bg-white rounded-2xl border shadow-sm p-4 sticky top-20">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="font-bold text-gray-800 text-sm">👥 รายชื่อนักเรียน</h3>
+                <span class="text-xs text-gray-400" id="student-count">35 คน</span>
+              </div>
+              <div class="flex gap-2 mb-3 border-b pb-2">
+                <button onclick="toggleStudentView('short')" id="std-short-btn" class="text-xs font-semibold px-2 py-1 rounded-lg bg-indigo-100 text-indigo-700">🔄 Short-term</button>
+                <button onclick="toggleStudentView('long')" id="std-long-btn" class="text-xs font-semibold px-2 py-1 rounded-lg bg-gray-100 text-gray-500">📅 Long-term</button>
+              </div>
+              <select onchange="filterStudents(this.value)" class="w-full border rounded-lg px-2 py-1.5 text-xs mb-3 focus:ring-2 focus:ring-indigo-300 outline-none">
+                <option value="all">ทุกระดับ</option>
+                <option value="red">🔴 Red Zone</option>
+                <option value="yellow">🟡 Needs Improvement</option>
+                <option value="green">🟢 Good / Excellent</option>
+              </select>
+              <div id="student-list-tab3" class="space-y-1 max-h-[60vh] overflow-y-auto"></div>
+            </div>
+          </div>
+
+          <!-- RIGHT: SRO Report Form -->
+          <div class="col-span-8">
+            <div id="sro-report-panel" class="space-y-4">
+
+              <!-- Header -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <div class="flex items-start justify-between">
+                  <div>
+                    <div class="flex items-center gap-3">
+                      <div class="text-2xl font-bold text-gray-900" id="sro-student-id">STD-007</div>
+                      <span id="sro-perf-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700">🔴 Needs Improvement</span>
+                      <span id="sro-special-badge" class="hidden px-2 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-700">♿ Special Needs</span>
+                    </div>
+                    <div class="text-sm text-gray-500 mt-1">
+                      <span id="sro-classroom">ม.1/1</span> ·
+                      <span id="sro-score">58.3%</span> ·
+                      <span id="sro-attempts">attempts: 2</span> ·
+                      <span id="sro-preference">👁️ Visual learner</span>
+                    </div>
+                  </div>
+                  <div class="flex gap-2">
+                    <button onclick="exportReport('sro')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-lg">📄 Export PDF</button>
+                    <button onclick="saveAll()" class="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-2 rounded-lg">💾 บันทึก</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- AI Narrative -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <div class="flex items-center justify-between mb-3">
+                  <h4 class="font-bold text-gray-800 text-sm">🤖 AI Narrative (performance_analysis)</h4>
+                  <div class="flex gap-1">
+                    <button onclick="runAI('sro-narrative')" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg">▶ Run AI</button>
+                    <button onclick="toggleEdit('ai-narrative-text')" class="bg-gray-100 text-gray-700 text-xs font-bold px-3 py-1.5 rounded-lg">✍️ Edit</button>
+                  </div>
+                </div>
+                <textarea id="ai-narrative-text" readonly rows="4"
+                  class="w-full border rounded-xl p-3 text-sm text-gray-700 bg-gray-50 resize-none focus:ring-2 focus:ring-indigo-300 outline-none"
+                  >นักเรียน STD-007 แสดงผลการเรียนรู้ต่ำกว่าเกณฑ์ในพุทธิพิสัยระดับ Analyze (45%) และ Evaluate (38%) แต่มีจุดแข็งที่ทักษะพิสัยด้านการปฏิบัติ (68%) รูปแบบการตอบสนองบ่งชี้ว่านักเรียนเรียนรู้ได้ดีจากสื่อภาพ แนะนำให้ใช้ Mind Map และ Diagram ในการสอน</textarea>
+              </div>
+
+              <!-- Bloom 3 Domains -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <div class="flex items-center justify-between mb-3">
+                  <h4 class="font-bold text-gray-800 text-sm">🧠 Bloom's Breakdown — 3 พิสัย</h4>
+                  <div class="flex gap-1 text-xs">
+                    <button onclick="renderSROBloom('cognitive')" id="sro-bloom-cog" class="domain-tab active px-2 pb-1">🧠 พุทธิพิสัย</button>
+                    <button onclick="renderSROBloom('psychomotor')" id="sro-bloom-psy" class="domain-tab px-2 pb-1 text-gray-500">🖐 ทักษะพิสัย</button>
+                    <button onclick="renderSROBloom('affective')" id="sro-bloom-aff" class="domain-tab px-2 pb-1 text-gray-500">❤️ จิตพิสัย</button>
+                  </div>
+                </div>
+                <div id="sro-bloom-breakdown"></div>
+              </div>
+
+              <!-- Strengths + Weaknesses -->
+              <div class="grid grid-cols-2 gap-4">
+                <div class="bg-white rounded-2xl border shadow-sm p-4">
+                  <h4 class="font-bold text-green-700 text-sm mb-3">💪 จุดแข็ง (strengths)</h4>
+                  <div id="sro-strengths"></div>
+                </div>
+                <div class="bg-white rounded-2xl border shadow-sm p-4">
+                  <h4 class="font-bold text-red-700 text-sm mb-3">⚠️ จุดที่ต้องปรับปรุง (weaknesses)</h4>
+                  <div id="sro-weaknesses"></div>
+                </div>
+              </div>
+
+              <!-- Improvement Suggestions + Next Steps -->
+              <div class="grid grid-cols-2 gap-4">
+                <div class="bg-white rounded-2xl border shadow-sm p-4">
+                  <h4 class="font-bold text-blue-700 text-sm mb-3">💡 ข้อเสนอแนะ (improvement_suggestions)</h4>
+                  <div id="sro-suggestions"></div>
+                </div>
+                <div class="bg-white rounded-2xl border shadow-sm p-4">
+                  <h4 class="font-bold text-purple-700 text-sm mb-3">🚀 ขั้นตอนถัดไป (next_steps) <span class="text-xs bg-purple-100 px-1.5 py-0.5 rounded ml-1">v2 ใหม่</span></h4>
+                  <div id="sro-nextsteps"></div>
+                </div>
+              </div>
+
+              <!-- Failed Objective Detail -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <h4 class="font-bold text-gray-800 text-sm mb-3">❌ วัตถุประสงค์ที่ไม่ผ่านเกณฑ์</h4>
+                <div id="sro-failed-objectives"></div>
+              </div>
+
+              <!-- Special Needs & Accommodations (NEW v2) -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5" id="sro-special-needs-section">
+                <div class="flex items-center gap-2 mb-3">
+                  <h4 class="font-bold text-gray-800 text-sm">♿ Special Needs &amp; Accommodations</h4>
+                  <span class="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded">v2 ใหม่</span>
+                </div>
+                <div id="sro-special-needs-content"></div>
+              </div>
+
+              <!-- Remediation Group -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <h4 class="font-bold text-gray-800 text-sm mb-3">👥 Remediation Group (deficit เหมือนกัน)</h4>
+                <div id="sro-remediation-group"></div>
+              </div>
+
+              <!-- Teacher Note (editable) -->
+              <div class="bg-white rounded-2xl border shadow-sm p-5">
+                <div class="flex items-center justify-between mb-3">
+                  <h4 class="font-bold text-gray-800 text-sm">✍️ Teacher's Note (teacher_comments)</h4>
+                  <span id="autosave-indicator" class="autosave-hint">บันทึกอัตโนมัติใน 30s</span>
+                </div>
+                <textarea id="teacher-note-text" rows="4" oninput="scheduleAutosave()"
+                  class="w-full border rounded-xl p-3 text-sm text-gray-700 resize-none focus:ring-2 focus:ring-indigo-300 outline-none"
+                  placeholder="บันทึกข้อสังเกต / ข้อเสนอแนะจากครู..."></textarea>
+                <div class="flex gap-2 mt-2">
+                  <button onclick="saveAll()" class="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-4 py-2 rounded-lg">💾 บันทึก</button>
+                  <button onclick="exportReport('sro')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-4 py-2 rounded-lg">📄 Export PDF</button>
+                </div>
+              </div>
+
+            </div><!-- end sro-report-panel -->
+          </div><!-- end col-span-8 -->
+        </div><!-- end grid -->
+      </div><!-- END TAB 3 -->
+
+    </div><!-- end col-span-9 -->
+  </div><!-- end grid cols-12 -->
+</div><!-- END WORKSPACE 2 -->
+
+<script>
+// ══════════════════════════════════════════════════════
+// MOCKUP DATA
+// ══════════════════════════════════════════════════════
+const LESSON_PLANS = [
+  { id:'LP001', title:'จำนวนและการดำเนินการ', unit:1, status:'completed', confidence:0.94, objectiveTypes:{knowledge:3,skill:4,attitude:1,competency:2} },
+  { id:'LP002', title:'เศษส่วนและทศนิยม', unit:2, status:'completed', confidence:0.87, objectiveTypes:{knowledge:2,skill:5,attitude:1,competency:1} },
+  { id:'LP003', title:'สมการและอสมการ', unit:3, status:'processing', confidence:0.71, objectiveTypes:{knowledge:4,skill:3,attitude:0,competency:2} },
+  { id:'LP004', title:'การวัดและเรขาคณิต', unit:4, status:'pending', confidence:0.00, objectiveTypes:{knowledge:2,skill:4,attitude:2,competency:1} }
+];
+
+const SRO_PIPELINE = [
+  { type:'teaches',    source:'กิจกรรมกลุ่ม LP001', target:'วัตถุประสงค์ K1.1', strength:0.92, confidence:0.95 },
+  { type:'assesses',   source:'ข้อสอบ Formative 1', target:'วัตถุประสงค์ K1.3', strength:0.88, confidence:0.90 },
+  { type:'requires',   source:'วัตถุประสงค์ S2.1',  target:'ความรู้ก่อนหน้า K1.1', strength:0.75, confidence:0.83 },
+  { type:'builds_on',  source:'กิจกรรม LP002',       target:'ความรู้ LP001', strength:0.65, confidence:0.78 },
+  { type:'supports',   source:'สื่อวิดีโอ LP002',    target:'การเรียนรู้ S2.2', strength:0.60, confidence:0.68 },
+  { type:'demonstrates', source:'STD-003',          target:'ความสามารถ Apply', strength:0.82, confidence:0.91 }
+];
+
+const CURRICULUM_STANDARDS = [
+  { code:'ค1.1', name:'จำนวนและการดำเนินการ', body:'OBEC', covered:8, total:9, score:88, status:'pass' },
+  { code:'ค1.2', name:'การวัดและเรขาคณิต',   body:'OBEC', covered:5, total:7, score:72, status:'warn' },
+  { code:'ค2.1', name:'พีชคณิตและฟังก์ชัน',  body:'OBEC', covered:5, total:8, score:58, status:'fail' },
+  { code:'MOE-M1', name:'สมรรถนะคณิตศาสตร์', body:'MOE',  covered:6, total:8, score:75, status:'warn' }
+];
+
+const BLOOM_DATA = {
+  cognitive: {
+    labels: ['Remember','Understand','Apply','Analyze','Evaluate','Create'],
+    difficulty: [2,3,3,4,5,5],
+    formative: [92,85,72,65,58,45],
+    midterm:   [88,82,68,58,52,42],
+    final:     [95,88,75,68,62,55]
+  },
+  psychomotor: {
+    labels: ['Imitation','Manipulation','Precision','Articulation','Naturalization','Adaptation'],
+    difficulty: [1,2,3,4,4,5],
+    formative: [88,80,70,62,55,40],
+    midterm:   [84,76,65,58,50,38],
+    final:     [90,82,72,65,58,45]
+  },
+  affective: {
+    labels: ['Receiving','Responding','Valuing','Organization','Characterization','Internalizing'],
+    difficulty: [1,2,3,3,4,5],
+    formative: [90,84,78,72,65,52],
+    midterm:   [87,81,74,68,60,48],
+    final:     [92,86,79,74,67,55]
+  }
+};
+
+const ITEM_ANALYSIS = [
+  { id:'Q01', lo:'K1.1', type:'multiple_choice', bloom:'Remember',  p:0.92, r:0.28, diff:2, status:'easy' },
+  { id:'Q02', lo:'K1.2', type:'multiple_choice', bloom:'Understand', p:0.78, r:0.45, diff:3, status:'good' },
+  { id:'Q03', lo:'S1.1', type:'short_answer',    bloom:'Apply',      p:0.65, r:0.52, diff:3, status:'good' },
+  { id:'Q04', lo:'K1.3', type:'multiple_choice', bloom:'Analyze',    p:0.48, r:0.61, diff:4, status:'hard' },
+  { id:'Q05', lo:'S2.1', type:'essay',           bloom:'Evaluate',   p:0.38, r:0.58, diff:5, status:'hard' },
+  { id:'Q06', lo:'S2.2', type:'performance',     bloom:'Create',     p:0.31, r:0.55, diff:5, status:'hard' }
+];
+
+const ASSESSMENT_GAP = [
+  { lo:'S2.3', bloom:'Evaluate',   domain:'cognitive',   hasAssessment:false, note:'ไม่มีข้อสอบรองรับ' },
+  { lo:'A1.1', bloom:'Valuing',    domain:'affective',   hasAssessment:false, note:'ยังไม่มีแบบประเมิน' },
+  { lo:'P1.2', bloom:'Precision',  domain:'psychomotor', hasAssessment:true,  note:'ครบถ้วน' },
+  { lo:'K2.1', bloom:'Create',     domain:'cognitive',   hasAssessment:false, note:'ไม่มีข้อสอบรองรับ' }
+];
+
+const STUDENTS = [
+  { id:'STD-001', score:91, level:'excellent', classroom:'ม.1/1', special:false, attempts:1, pref:'Visual' },
+  { id:'STD-002', score:85, level:'good',      classroom:'ม.1/1', special:false, attempts:1, pref:'Kinesthetic' },
+  { id:'STD-003', score:79, level:'satisfactory', classroom:'ม.1/1', special:false, attempts:2, pref:'Auditory' },
+  { id:'STD-004', score:72, level:'satisfactory', classroom:'ม.1/1', special:false, attempts:1, pref:'Visual' },
+  { id:'STD-005', score:68, level:'needs_improvement', classroom:'ม.1/1', special:false, attempts:2, pref:'Reading' },
+  { id:'STD-006', score:62, level:'needs_improvement', classroom:'ม.1/1', special:true,  attempts:3, pref:'Visual' },
+  { id:'STD-007', score:58, level:'needs_improvement', classroom:'ม.1/1', special:true,  attempts:2, pref:'Visual' },
+  { id:'STD-008', score:45, level:'unsatisfactory', classroom:'ม.1/1', special:false, attempts:3, pref:'Auditory' },
+  { id:'STD-009', score:38, level:'unsatisfactory', classroom:'ม.1/1', special:true,  attempts:3, pref:'Kinesthetic' },
+  { id:'STD-010', score:88, level:'good',      classroom:'ม.1/2', special:false, attempts:1, pref:'Visual' },
+  { id:'STD-011', score:76, level:'satisfactory', classroom:'ม.1/2', special:false, attempts:1, pref:'Reading' },
+  { id:'STD-012', score:55, level:'needs_improvement', classroom:'ม.1/2', special:false, attempts:2, pref:'Visual' }
+];
+
+const SRO_INDIVIDUAL = {
+  'STD-007': {
+    bloom: {
+      cognitive:   [{ level:'Remember', score:72 }, { level:'Understand', score:66 }, { level:'Apply', score:52 }, { level:'Analyze', score:45 }, { level:'Evaluate', score:38 }, { level:'Create', score:30 }],
+      psychomotor: [{ level:'Imitation', score:75 }, { level:'Manipulation', score:68 }, { level:'Precision', score:55 }, { level:'Articulation', score:42 }],
+      affective:   [{ level:'Receiving', score:80 }, { level:'Responding', score:72 }, { level:'Valuing', score:65 }, { level:'Organization', score:55 }]
+    },
+    strengths: ['จำสูตรและนิยามได้ดี', 'ทำงานกลุ่มได้มีประสิทธิภาพ', 'มีทัศนคติที่ดีต่อวิชาคณิตศาสตร์'],
+    weaknesses: ['วิเคราะห์โจทย์ซับซ้อนไม่ได้', 'ขาดทักษะการเขียนเหตุผล', 'ใช้เวลากับโจทย์ระดับสูงนาน'],
+    suggestions: ['ฝึกโจทย์ Analyze ระดับ 3-4 เพิ่ม 3 ครั้ง/สัปดาห์', 'ใช้ Graphic Organizer ช่วยวิเคราะห์', 'จับคู่กับเพื่อนที่เก่งด้าน Higher-Order Thinking'],
+    nextSteps: ['เข้าชั้นเรียนพิเศษ Analyze ทุกวันพุธ 16:00–17:00', 'ส่งงาน Evaluate worksheet ภายใน 2 สัปดาห์', 'ทดสอบซ่อม Q04–Q06 ภายในเดือนหน้า'],
+    failedObjectives: [
+      { lo:'S2.1', type:'skill',     bloom:'Evaluate', difficulty:5, time:24, attempts:2, score:38, feedback:'วิเคราะห์ขั้นตอนไม่ครบ ต้องฝึกเพิ่ม' },
+      { lo:'K2.1', type:'knowledge', bloom:'Create',   difficulty:5, time:31, attempts:2, score:30, feedback:'ยังไม่เข้าใจการสร้างสูตรใหม่' }
+    ],
+    specialNeeds: ['dyslexia_mild', 'extended_time'],
+    accommodations: ['เพิ่มเวลาสอบ 50%', 'อนุญาตให้ใช้ reference card', 'ข้อสอบตัวพิมพ์ใหญ่ขนาด 14pt'],
+    remediationGroup: ['STD-006', 'STD-009', 'STD-012']
+  }
+};
+
+// parse bloom data with uniform format
+Object.keys(SRO_INDIVIDUAL).forEach(sid => {
+  const d = SRO_INDIVIDUAL[sid];
+  d.bloom.cognitive = [
+    {level:'Remember',score:72},{level:'Understand',score:66},{level:'Apply',score:52},
+    {level:'Analyze',score:45},{level:'Evaluate',score:38},{level:'Create',score:30}
+  ];
+  d.bloom.psychomotor = [
+    {level:'Imitation',score:75},{level:'Manipulation',score:68},
+    {level:'Precision',score:55},{level:'Articulation',score:42}
+  ];
+  d.bloom.affective = [
+    {level:'Receiving',score:80},{level:'Responding',score:72},
+    {level:'Valuing',score:65},{level:'Organization',score:55}
+  ];
+});
+
+// ══════════════════════════════════════════════════════
+// WORKSPACE SWITCHING
+// ══════════════════════════════════════════════════════
+function switchWorkspace(id) {
+  document.querySelectorAll('.ws-btn').forEach(b => {
+    b.classList.remove('active');
+    b.classList.add('bg-gray-50','text-gray-600');
+  });
+  const btn = document.getElementById('ws-btn-' + id);
+  btn.classList.add('active');
+  btn.classList.remove('bg-gray-50','text-gray-600');
+  document.getElementById('ws-course-asset').classList.add('hidden');
+  document.getElementById('ws-analytics-hub').classList.add('hidden');
+  document.getElementById('ws-' + id).classList.remove('hidden');
+}
+
+// ══════════════════════════════════════════════════════
+// TAB SWITCHING
+// ══════════════════════════════════════════════════════
+function switchTab(id) {
+  document.querySelectorAll('.tab-content').forEach(t => t.classList.add('hidden'));
+  document.querySelectorAll('.tab-btn').forEach(b => {
+    b.classList.remove('active');
+    b.classList.add('bg-gray-50','text-gray-600');
+  });
+  document.getElementById(id).classList.remove('hidden');
+  const btn = document.getElementById('tab-btn-' + id);
+  btn.classList.add('active');
+  btn.classList.remove('bg-gray-50','text-gray-600');
+}
+
+function switchToSROReport(stdId) {
+  switchWorkspace('analytics-hub');
+  switchTab('tab3');
+  if (stdId) { setTimeout(() => selectStudent(stdId), 150); }
+}
+
+// ══════════════════════════════════════════════════════
+// DATA PROCESSING
+// ══════════════════════════════════════════════════════
+function processData() {
+  const badge = document.getElementById('context-lock-badge');
+  badge.classList.remove('hidden');
+  setTimeout(() => badge.classList.add('hidden'), 5000);
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: LESSON PLANS
+// ══════════════════════════════════════════════════════
+function renderLessonPlans() {
+  const statusCfg = {
+    completed:  { cls:'bg-green-100 text-green-700',  label:'✓ เสร็จสิ้น' },
+    processing: { cls:'bg-yellow-100 text-yellow-700', label:'⏳ กำลังประมวลผล' },
+    pending:    { cls:'bg-gray-100 text-gray-500',     label:'○ รอดำเนินการ' },
+    failed:     { cls:'bg-red-100 text-red-700',       label:'✗ ล้มเหลว' }
+  };
+  const el = document.getElementById('lesson-plan-list');
+  el.innerHTML = LESSON_PLANS.map(lp => {
+    const s = statusCfg[lp.status];
+    const confPct = Math.round(lp.confidence * 100);
+    const confColor = lp.confidence >= 0.8 ? 'bg-green-500' : lp.confidence >= 0.6 ? 'bg-yellow-400' : 'bg-gray-300';
+    const warn = lp.confidence > 0 && lp.confidence < 0.7 ? '<span class="text-amber-500 ml-1">⚠️</span>' : '';
+    return `<div class="border rounded-xl p-3 hover:border-indigo-300 transition-all cursor-pointer" onclick="alert('เปิด ${lp.title}')">
+      <div class="flex items-start justify-between mb-1">
+        <div class="font-semibold text-sm text-gray-800">หน่วยที่ ${lp.unit}: ${lp.title}</div>
+        <span class="text-xs px-2 py-0.5 rounded-full font-semibold ${s.cls}">${s.label}</span>
+      </div>
+      <div class="flex items-center gap-2 mt-2">
+        <div class="text-xs text-gray-400">confidence</div>
+        <div class="progress-bar flex-1"><div class="progress-fill ${confColor}" style="width:${confPct}%"></div></div>
+        <div class="text-xs font-semibold text-gray-600">${confPct > 0 ? confPct + '%' : '—'}${warn}</div>
+      </div>
+      <div class="flex gap-1 mt-2">
+        ${Object.entries(lp.objectiveTypes).map(([k,v]) => v > 0 ? `<span class="text-xs bg-slate-100 px-1.5 py-0.5 rounded text-gray-600">${k[0].toUpperCase()} ×${v}</span>` : '').join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: SRO PIPELINE
+// ══════════════════════════════════════════════════════
+function renderSROPipeline() {
+  const el = document.getElementById('sro-pipeline-list');
+  el.innerHTML = SRO_PIPELINE.map(r => {
+    const strPct = Math.round(r.strength * 100);
+    const strColor = r.strength >= 0.8 ? 'bg-green-500' : r.strength >= 0.6 ? 'bg-yellow-400' : 'bg-red-400';
+    const confWarn = r.confidence < 0.7 ? ' <span class="text-amber-500 text-xs">⚠️ low conf</span>' : '';
+    return `<div class="border rounded-xl p-3 bg-slate-50">
+      <div class="flex items-center justify-between mb-1">
+        <span class="sro-node rel-${r.type} text-xs">${r.type}</span>
+        <span class="text-xs text-gray-400">conf: ${Math.round(r.confidence*100)}%${confWarn}</span>
+      </div>
+      <div class="text-xs text-gray-600 truncate">${r.source} → ${r.target}</div>
+      <div class="flex items-center gap-2 mt-1.5">
+        <div class="text-xs text-gray-400">strength</div>
+        <div class="progress-bar flex-1"><div class="progress-fill ${strColor}" style="width:${strPct}%"></div></div>
+        <div class="text-xs font-semibold">${strPct}%</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: CURRICULUM STANDARDS (Course Asset)
+// ══════════════════════════════════════════════════════
+function renderCurriculumMini() {
+  const el = document.getElementById('curriculum-standards-table');
+  if (!el) return;
+  el.innerHTML = `<table class="w-full text-xs">
+    <thead><tr class="text-gray-400 border-b"><th class="text-left py-1">รหัส</th><th class="text-left">หน่วยงาน</th><th class="text-right">Align%</th><th class="text-right">สถานะ</th></tr></thead>
+    <tbody>${CURRICULUM_STANDARDS.map(s => {
+      const badge = s.status === 'pass' ? '🟢' : s.status === 'warn' ? '🟡' : '🔴';
+      return `<tr class="border-b last:border-0"><td class="py-1.5 font-semibold text-gray-700">${s.code}</td><td class="text-gray-500">${s.body}</td><td class="text-right font-bold">${s.score}%</td><td class="text-right">${badge}</td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: CURRICULUM ALIGNMENT (Tab 1 Section 3)
+// ══════════════════════════════════════════════════════
+function renderCurriculumAlignment() {
+  const el = document.getElementById('curriculum-alignment-table');
+  if (!el) return;
+  el.innerHTML = `<table class="w-full text-sm border-separate border-spacing-0">
+    <thead><tr class="bg-slate-50">
+      <th class="text-left px-3 py-2 rounded-tl-lg font-semibold text-gray-600 text-xs">Standard Code</th>
+      <th class="text-left px-3 py-2 font-semibold text-gray-600 text-xs">ชื่อมาตรฐาน</th>
+      <th class="text-center px-3 py-2 font-semibold text-gray-600 text-xs">หน่วยงาน</th>
+      <th class="text-center px-3 py-2 font-semibold text-gray-600 text-xs">LO ครอบคลุม</th>
+      <th class="text-center px-3 py-2 font-semibold text-gray-600 text-xs">Score%</th>
+      <th class="text-center px-3 py-2 rounded-tr-lg font-semibold text-gray-600 text-xs">สถานะ</th>
+    </tr></thead>
+    <tbody>${CURRICULUM_STANDARDS.map((s,i) => {
+      const rowBg = i % 2 === 0 ? '' : 'bg-slate-50/50';
+      const badge = s.status === 'pass' ? '<span class="bg-green-100 text-green-700 px-2 py-0.5 rounded-full text-xs font-bold">✓ ผ่าน</span>'
+                  : s.status === 'warn' ? '<span class="bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full text-xs font-bold">⚠️ ต่ำ</span>'
+                  : '<span class="bg-red-100 text-red-700 px-2 py-0.5 rounded-full text-xs font-bold">✗ ไม่ผ่าน</span>';
+      const scoreColor = s.score >= 80 ? 'text-green-700' : s.score >= 65 ? 'text-yellow-600' : 'text-red-600';
+      return `<tr class="${rowBg}"><td class="px-3 py-2 font-bold text-indigo-700">${s.code}</td><td class="px-3 py-2 text-gray-700">${s.name}</td><td class="px-3 py-2 text-center text-gray-500">${s.body}</td><td class="px-3 py-2 text-center">${s.covered}/${s.total}</td><td class="px-3 py-2 text-center font-bold ${scoreColor}">${s.score}%</td><td class="px-3 py-2 text-center">${badge}</td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: BLOOM HEATMAP
+// ══════════════════════════════════════════════════════
+function renderBloomTab(domain) {
+  document.querySelectorAll('.domain-tab').forEach(b => { if (b.id && b.id.startsWith('bloom-tab')) { b.classList.remove('active'); b.classList.add('text-gray-500'); }});
+  const active = document.getElementById('bloom-tab-' + domain);
+  if (active) { active.classList.add('active'); active.classList.remove('text-gray-500'); }
+  const data = BLOOM_DATA[domain];
+  const stars = n => '⭐'.repeat(n);
+  const cell = (v) => {
+    const cls = v >= 80 ? 'bloom-green' : v >= 60 ? 'bloom-yellow' : 'bloom-red';
+    const icon = v >= 80 ? '🟢' : v >= 60 ? '🟡' : '🔴';
+    return `<td class="px-1 py-1"><div class="bloom-cell ${cls}">${icon} ${v}%</div></td>`;
+  };
+  const el = document.getElementById('bloom-heatmap-content');
+  el.innerHTML = `<table class="w-full text-xs"><thead><tr class="text-gray-500 border-b">
+    <th class="text-left px-2 py-2 font-semibold">Level</th>
+    <th class="text-center px-2 py-2 font-semibold">Formative</th>
+    <th class="text-center px-2 py-2 font-semibold">Midterm</th>
+    <th class="text-center px-2 py-2 font-semibold">Final</th>
+    <th class="text-center px-2 py-2 font-semibold">Difficulty</th>
+  </tr></thead><tbody>
+    ${data.labels.map((lbl, i) => `<tr class="border-b last:border-0 hover:bg-slate-50">
+      <td class="px-2 py-1 font-semibold text-gray-700">${lbl}</td>
+      ${cell(data.formative[i])}${cell(data.midterm[i])}${cell(data.final[i])}
+      <td class="px-2 py-1 text-center">${stars(data.difficulty[i])}</td>
+    </tr>`).join('')}
+  </tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: ITEM ANALYSIS TABLE
+// ══════════════════════════════════════════════════════
+function renderItemAnalysis() {
+  const el = document.getElementById('item-analysis-table');
+  if (!el) return;
+  const statusBadge = (s) => s === 'easy' ? '<span class="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded text-xs">Easy</span>'
+    : s === 'good' ? '<span class="bg-green-100 text-green-700 px-1.5 py-0.5 rounded text-xs">Good</span>'
+    : '<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-xs">Hard</span>';
+  el.innerHTML = `<table class="w-full text-xs"><thead><tr class="text-gray-400 border-b">
+    <th class="text-left py-1.5">ข้อ</th><th class="text-left">Bloom</th>
+    <th class="text-right">p-val</th><th class="text-right">r-val</th>
+    <th class="text-center">Diff</th><th class="text-center">สถานะ</th>
+  </tr></thead><tbody>
+    ${ITEM_ANALYSIS.map(it => `<tr class="border-b last:border-0 hover:bg-slate-50">
+      <td class="py-1.5 font-bold text-gray-800">${it.id}</td>
+      <td class="text-gray-600">${it.bloom}</td>
+      <td class="text-right font-mono ${it.p < 0.4 ? 'text-red-600 font-bold' : it.p > 0.8 ? 'text-blue-600' : 'text-gray-700'}">${it.p.toFixed(2)}</td>
+      <td class="text-right font-mono ${it.r >= 0.4 ? 'text-green-700 font-bold' : 'text-red-600 font-bold'}">${it.r.toFixed(2)}</td>
+      <td class="text-center">${'⭐'.repeat(it.diff)}</td>
+      <td class="text-center">${statusBadge(it.status)}</td>
+    </tr>`).join('')}
+  </tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: ASSESSMENT GAP
+// ══════════════════════════════════════════════════════
+function renderAssessmentGap() {
+  const el = document.getElementById('assessment-gap-table');
+  if (!el) return;
+  el.innerHTML = `<table class="w-full text-sm"><thead><tr class="text-gray-400 text-xs border-b">
+    <th class="text-left py-2">วัตถุประสงค์</th><th class="text-left">Bloom Level</th>
+    <th class="text-left">พิสัย</th><th class="text-right">ข้อสอบ</th>
+  </tr></thead><tbody>
+    ${ASSESSMENT_GAP.map(g => `<tr class="border-b last:border-0 hover:bg-slate-50 ${!g.hasAssessment ? 'bg-red-50/30' : ''}">
+      <td class="py-2 font-semibold ${!g.hasAssessment ? 'text-red-700' : 'text-gray-700'}">${g.lo}</td>
+      <td class="text-gray-600">${g.bloom}</td>
+      <td class="text-gray-500 text-xs capitalize">${g.domain}</td>
+      <td class="text-right">${g.hasAssessment ? '<span class="text-green-600 text-xs">✓ ครบ</span>' : '<span class="bg-red-100 text-red-700 text-xs px-2 py-0.5 rounded-full">⚠️ ขาด</span>'}</td>
+    </tr>`).join('')}
+  </tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: KNOWLEDGE MAP
+// ══════════════════════════════════════════════════════
+function renderKnowledgeMap() {
+  const el = document.getElementById('knowledge-map-canvas');
+  if (!el) return;
+  const relStyle = { teaches:'rel-teaches', assesses:'rel-assesses', requires:'rel-requires',
+    builds_on:'rel-builds_on', supports:'rel-supports', demonstrates:'rel-demonstrates' };
+  el.innerHTML = `<div class="font-mono text-xs space-y-2">
+    ${SRO_PIPELINE.map(r => {
+      const opacityStyle = `opacity:${0.5 + r.strength * 0.5};`;
+      const warn = r.confidence < 0.7 ? ' <span class="text-amber-500">⚠️</span>' : '';
+      return `<div class="flex items-center gap-2 py-1.5 px-2 rounded-lg bg-white border" style="${opacityStyle}">
+        <span class="sro-node ${relStyle[r.type]} shrink-0">${r.type}</span>
+        <span class="text-gray-600 truncate max-w-[160px]">${r.source}</span>
+        <span class="text-gray-400 shrink-0">→</span>
+        <span class="text-gray-600 truncate max-w-[160px]">${r.target}</span>
+        <span class="ml-auto text-gray-400 shrink-0">${Math.round(r.strength*100)}%${warn}</span>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: STUDENT TABLE (Tab 1)
+// ══════════════════════════════════════════════════════
+function renderStudentTable() {
+  const el = document.getElementById('student-table-tab1');
+  if (!el) return;
+  const levelBadge = (l, s) => {
+    if (s >= 80) return '<span class="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-bold">🟢</span>';
+    if (s >= 65) return '<span class="bg-yellow-100 text-yellow-700 text-xs px-2 py-0.5 rounded-full font-bold">🟡</span>';
+    if (s >= 50) return '<span class="bg-orange-100 text-orange-700 text-xs px-2 py-0.5 rounded-full font-bold">🟠</span>';
+    return '<span class="bg-red-100 text-red-700 text-xs px-2 py-0.5 rounded-full font-bold">🔴</span>';
+  };
+  el.innerHTML = `<table class="w-full text-sm">
+    <thead><tr class="text-gray-400 text-xs border-b">
+      <th class="text-left py-2">ID</th><th class="text-left">ห้อง</th>
+      <th class="text-right">คะแนน</th><th class="text-center">สถานะ</th>
+      <th class="text-center">Attempts</th><th class="text-center">Action</th>
+    </tr></thead>
+    <tbody>${STUDENTS.map(s => `<tr class="border-b last:border-0 hover:bg-slate-50 cursor-pointer" onclick="switchToSROReport('${s.id}')">
+      <td class="py-2 font-semibold text-gray-800">${s.id}${s.special ? ' <span class="text-blue-500 text-xs">♿</span>' : ''}</td>
+      <td class="text-gray-500 text-xs">${s.classroom}</td>
+      <td class="text-right font-bold">${s.score}%</td>
+      <td class="text-center">${levelBadge(s.level, s.score)}</td>
+      <td class="text-center text-xs text-gray-500">${s.attempts}</td>
+      <td class="text-center"><button onclick="event.stopPropagation();switchToSROReport('${s.id}')" class="text-xs text-indigo-600 hover:underline">🤖 SRO</button></td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// RENDER: STUDENT LIST (Tab 3)
+// ══════════════════════════════════════════════════════
+function renderStudentList(filter = 'all') {
+  const el = document.getElementById('student-list-tab3');
+  if (!el) return;
+  let list = [...STUDENTS];
+  if (filter === 'red')    list = list.filter(s => s.score < 50);
+  if (filter === 'yellow') list = list.filter(s => s.score >= 50 && s.score < 70);
+  if (filter === 'green')  list = list.filter(s => s.score >= 70);
+  const badge = (s) => s >= 80 ? '🟢' : s >= 65 ? '🟡' : s >= 50 ? '🟠' : '🔴';
+  el.innerHTML = list.map(s => `<div class="student-row flex items-center gap-2 px-3 py-2 rounded-xl" id="std-row-${s.id}" onclick="selectStudent('${s.id}')">
+    <span class="text-base">${badge(s.score)}</span>
+    <div class="flex-1 min-w-0">
+      <div class="font-semibold text-xs text-gray-800 truncate">${s.id}${s.special ? ' ♿' : ''}</div>
+      <div class="text-xs text-gray-400">${s.classroom} · ${s.score}%</div>
+    </div>
+    <span class="text-xs text-gray-400">${s.attempts}×</span>
+  </div>`).join('');
+}
+
+function filterStudents(val) { renderStudentList(val); }
+
+// ══════════════════════════════════════════════════════
+// SELECT STUDENT → RENDER SRO PANEL
+// ══════════════════════════════════════════════════════
+let selectedStdId = 'STD-007';
+function selectStudent(id) {
+  document.querySelectorAll('.student-row').forEach(r => r.classList.remove('selected'));
+  const row = document.getElementById('std-row-' + id);
+  if (row) row.classList.add('selected');
+  selectedStdId = id;
+  const s = STUDENTS.find(x => x.id === id) || STUDENTS[6];
+  const data = SRO_INDIVIDUAL[id] || SRO_INDIVIDUAL['STD-007'];
+  const perfMap = { excellent:'🟢 Excellent', good:'🟢 Good', satisfactory:'🟡 Satisfactory',
+    needs_improvement:'🔴 Needs Improvement', unsatisfactory:'🔴 Unsatisfactory' };
+  const perfCls = { excellent:'bg-green-100 text-green-700', good:'bg-green-100 text-green-700',
+    satisfactory:'bg-yellow-100 text-yellow-700', needs_improvement:'bg-red-100 text-red-700',
+    unsatisfactory:'bg-red-100 text-red-700' };
+  document.getElementById('sro-student-id').textContent = s.id;
+  document.getElementById('sro-score').textContent = s.score + '%';
+  document.getElementById('sro-classroom').textContent = s.classroom;
+  document.getElementById('sro-attempts').textContent = 'attempts: ' + s.attempts;
+  document.getElementById('sro-preference').textContent = '👁️ ' + s.pref + ' learner';
+  const pb = document.getElementById('sro-perf-badge');
+  pb.textContent = perfMap[s.level] || s.level;
+  pb.className = 'px-3 py-1 rounded-full text-xs font-bold ' + (perfCls[s.level] || 'bg-gray-100 text-gray-700');
+  const sb = document.getElementById('sro-special-badge');
+  if (s.special) sb.classList.remove('hidden'); else sb.classList.add('hidden');
+  renderSROBloom('cognitive');
+  renderSROStrengths(data);
+  renderSROFailedObjectives(data);
+  renderSROSpecialNeeds(data);
+  renderRemediationGroup(data);
+}
+
+function renderSROBloom(domain) {
+  ['cog','psy','aff'].forEach(k => {
+    const b = document.getElementById('sro-bloom-' + k);
+    if (b) { b.classList.remove('active'); b.classList.add('text-gray-500'); }
+  });
+  const domMap = { cognitive:'cog', psychomotor:'psy', affective:'aff' };
+  const active = document.getElementById('sro-bloom-' + domMap[domain]);
+  if (active) { active.classList.add('active'); active.classList.remove('text-gray-500'); }
+  const data = SRO_INDIVIDUAL[selectedStdId] || SRO_INDIVIDUAL['STD-007'];
+  const items = data.bloom[domain] || [];
+  const el = document.getElementById('sro-bloom-breakdown');
+  if (!el) return;
+  el.innerHTML = items.map(item => {
+    const pct = item.score;
+    const barColor = pct >= 70 ? 'bg-green-500' : pct >= 50 ? 'bg-yellow-400' : 'bg-red-500';
+    return `<div class="flex items-center gap-3 mb-2">
+      <div class="w-28 text-xs text-gray-600 shrink-0">${item.level}</div>
+      <div class="progress-bar flex-1"><div class="progress-fill ${barColor}" style="width:${pct}%"></div></div>
+      <div class="text-xs font-bold w-10 text-right ${pct >= 70 ? 'text-green-700' : pct >= 50 ? 'text-yellow-600' : 'text-red-600'}">${pct}%</div>
+    </div>`;
+  }).join('');
+}
+
+function renderSROStrengths(data) {
+  const mkList = (id, items, cls) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML = items.map(x => `<div class="flex items-start gap-2 mb-1.5"><span class="${cls} shrink-0 mt-0.5">•</span><span class="text-xs text-gray-600">${x}</span></div>`).join('');
+  };
+  mkList('sro-strengths', data.strengths, 'text-green-500');
+  mkList('sro-weaknesses', data.weaknesses, 'text-red-500');
+  mkList('sro-suggestions', data.suggestions, 'text-blue-500');
+  mkList('sro-nextsteps', data.nextSteps, 'text-purple-500');
+}
+
+function renderSROFailedObjectives(data) {
+  const el = document.getElementById('sro-failed-objectives');
+  if (!el) return;
+  el.innerHTML = data.failedObjectives.map(obj => `<div class="border border-red-200 bg-red-50/40 rounded-xl p-3 mb-2">
+    <div class="flex items-center gap-2 mb-1">
+      <span class="font-bold text-red-700 text-sm">${obj.lo}</span>
+      <span class="text-xs bg-slate-100 px-1.5 py-0.5 rounded">${obj.type}</span>
+      <span class="text-xs bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded">${obj.bloom}</span>
+      <span class="text-xs text-gray-400">${'⭐'.repeat(obj.difficulty)}</span>
+    </div>
+    <div class="flex gap-4 text-xs text-gray-500">
+      <span>⏱ ${obj.time} นาที</span>
+      <span>🔄 ${obj.attempts} ครั้ง</span>
+      <span class="font-bold text-red-600">📊 ${obj.score}%</span>
+    </div>
+    <div class="mt-1.5 text-xs text-gray-600 bg-white rounded-lg p-2 border">💬 ${obj.feedback}</div>
+  </div>`).join('');
+}
+
+function renderSROSpecialNeeds(data) {
+  const el = document.getElementById('sro-special-needs-content');
+  if (!el) return;
+  if (!data.specialNeeds || data.specialNeeds.length === 0) {
+    el.innerHTML = '<div class="text-xs text-gray-400 italic">ไม่มีความต้องการพิเศษที่บันทึกไว้</div>';
+    return;
+  }
+  el.innerHTML = `<div class="mb-2 flex flex-wrap gap-1">${data.specialNeeds.map(n => `<span class="bg-blue-100 text-blue-700 text-xs px-2 py-1 rounded-full font-semibold">${n}</span>`).join('')}</div>
+    <div class="text-xs font-semibold text-gray-500 mb-1 mt-2">Accommodations:</div>
+    ${data.accommodations.map(a => `<div class="flex items-start gap-2 mb-1"><span class="text-blue-400 shrink-0 mt-0.5">✓</span><span class="text-xs text-gray-600">${a}</span></div>`).join('')}`;
+}
+
+function renderRemediationGroup(data) {
+  const el = document.getElementById('sro-remediation-group');
+  if (!el) return;
+  el.innerHTML = `<div class="flex flex-wrap gap-2">${data.remediationGroup.map(id => {
+    const s = STUDENTS.find(x => x.id === id);
+    return `<div onclick="selectStudent('${id}')" class="cursor-pointer border rounded-xl px-3 py-2 hover:border-indigo-400 text-xs font-semibold text-gray-700 flex items-center gap-1 hover:bg-indigo-50">
+      ${s && s.score < 50 ? '🔴' : '🟠'} ${id} <span class="text-gray-400">${s ? s.score + '%' : ''}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+// ══════════════════════════════════════════════════════
+// CROSS-CLASS TABLE (Tab 2 Block 3)
+// ══════════════════════════════════════════════════════
+function renderCrossClassStandards() {
+  const el = document.getElementById('cross-class-standards-table');
+  if (!el) return;
+  const rooms = ['ม.1/1','ม.1/2','ม.1/3'];
+  const scores = [[76.4,74.1,71.8], [72,68,58], [88,82,79], [75,70,66]];
+  el.innerHTML = `<table class="w-full text-xs mt-3 border-t pt-3"><thead><tr class="text-gray-400 border-b">
+    <th class="text-left py-2 font-semibold">Standard</th>
+    <th class="text-center font-semibold">ม.1/1</th><th class="text-center font-semibold">ม.1/2</th><th class="text-center font-semibold">ม.1/3</th>
+  </tr></thead><tbody>
+    ${CURRICULUM_STANDARDS.map((s,i) => `<tr class="border-b last:border-0 hover:bg-slate-50">
+      <td class="py-2 font-bold text-indigo-700">${s.code} <span class="text-gray-400 font-normal">${s.body}</span></td>
+      ${scores[i].map(v => `<td class="text-center font-bold ${v >= 80 ? 'text-green-700' : v >= 65 ? 'text-yellow-600' : 'text-red-600'}">${v}%</td>`).join('')}
+    </tr>`).join('')}
+  </tbody></table>`;
+}
+
+// ══════════════════════════════════════════════════════
+// TOGGLE FUNCTIONS
+// ══════════════════════════════════════════════════════
+function toggleEdit(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const isReadonly = el.hasAttribute('readonly');
+  if (isReadonly) { el.removeAttribute('readonly'); el.classList.remove('bg-gray-50'); el.classList.add('bg-white','border-indigo-400'); el.focus(); }
+  else { el.setAttribute('readonly', ''); el.classList.add('bg-gray-50'); el.classList.remove('bg-white','border-indigo-400'); }
+}
+
+function toggleLongterm(block, view) {
+  const shortView = document.getElementById(block + '-short-view');
+  const longView  = document.getElementById(block + '-long-view');
+  const shortBtn  = document.getElementById(block + '-short-btn');
+  const longBtn   = document.getElementById(block + '-long-btn');
+  if (view === 'long') {
+    shortView.classList.add('hidden'); longView.classList.remove('hidden');
+    shortBtn.classList.remove('bg-indigo-600','text-white'); shortBtn.classList.add('bg-white','text-gray-500');
+    longBtn.classList.add('bg-indigo-600','text-white');     longBtn.classList.remove('bg-white','text-gray-500');
+    if (block === 'summary' && window._chartLongtermSummary === undefined) { initLongtermSummaryChart(); }
+    if (block === 'grade'   && window._chartLongtermGrade   === undefined) { initLongtermGradeChart(); }
+  } else {
+    longView.classList.add('hidden'); shortView.classList.remove('hidden');
+    longBtn.classList.remove('bg-indigo-600','text-white'); longBtn.classList.add('bg-white','text-gray-500');
+    shortBtn.classList.add('bg-indigo-600','text-white');   shortBtn.classList.remove('bg-white','text-gray-500');
+  }
+}
+
+function toggleStudentView(view) {
+  const s = document.getElementById('std-short-btn');
+  const l = document.getElementById('std-long-btn');
+  if (view === 'long') { s.classList.replace('bg-indigo-100','bg-gray-100'); s.classList.replace('text-indigo-700','text-gray-500'); l.classList.replace('bg-gray-100','bg-indigo-100'); l.classList.replace('text-gray-500','text-indigo-700'); }
+  else { l.classList.replace('bg-indigo-100','bg-gray-100'); l.classList.replace('text-indigo-700','text-gray-500'); s.classList.replace('bg-gray-100','bg-indigo-100'); s.classList.replace('text-gray-500','text-indigo-700'); }
+}
+
+function runAI(type) {
+  const map = { summary:'ai-summary-text', grade:'ai-grade-text', 'sro-narrative':'ai-narrative-text' };
+  const id = map[type];
+  if (!id) return;
+  const el = document.getElementById(id);
+  if (!el) return;
+  const orig = el.value;
+  el.value = '⏳ กำลังวิเคราะห์ด้วย AI...';
+  setTimeout(() => { el.value = orig; }, 1500);
+}
+
+let _autoSaveTimer = null;
+function scheduleAutosave() {
+  const ind = document.getElementById('autosave-indicator');
+  if (ind) ind.textContent = 'กำลังพิมพ์...';
+  clearTimeout(_autoSaveTimer);
+  _autoSaveTimer = setTimeout(() => { if (ind) ind.textContent = '✓ บันทึกแล้ว'; setTimeout(() => { if (ind) ind.textContent = 'บันทึกอัตโนมัติใน 30s'; }, 2000); }, 30000);
+}
+
+function saveAll() {
+  const el = document.createElement('div');
+  el.className = 'fixed bottom-5 right-5 bg-green-600 text-white text-sm font-bold px-5 py-3 rounded-xl shadow-lg z-50';
+  el.textContent = '✓ บันทึกข้อมูลเรียบร้อย';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2500);
+}
+
+function exportReport(type) { alert(`📄 กำลัง Export PDF — ${type === 'sro' ? 'Individual SRO Report (' + selectedStdId + ')' : 'AI Summary Report'}`); }
+
+function updateScatter() { }
+
+// ══════════════════════════════════════════════════════
+// CHARTS
+// ══════════════════════════════════════════════════════
+function initCharts() {
+  // Score Distribution
+  new Chart(document.getElementById('chart-score-dist'), {
+    type:'bar',
+    data:{ labels:['0-39','40-49','50-59','60-69','70-79','80-89','90-100'],
+      datasets:[{ label:'นักเรียน', data:[2,3,8,10,7,4,1],
+        backgroundColor:['#ef4444','#ef4444','#f97316','#eab308','#22c55e','#22c55e','#16a34a'],
+        borderRadius:4 }]},
+    options:{ responsive:true, plugins:{ legend:{display:false} }, scales:{ y:{ beginAtZero:true, ticks:{stepSize:2} } } }
+  });
+
+  // Hake's Gain
+  new Chart(document.getElementById('chart-hakes'), {
+    type:'bar',
+    data:{ labels:['ม.1/1','ม.1/2','ม.1/3'],
+      datasets:[
+        { label:'Pre (Diagnostic)', data:[55,52,50], backgroundColor:'#c7d2fe', borderRadius:4 },
+        { label:'Post (Summative)', data:[76,74,72], backgroundColor:'#4f46e5', borderRadius:4 }
+      ]},
+    options:{ responsive:true, plugins:{ legend:{position:'bottom', labels:{boxWidth:10,font:{size:10}}} },
+      scales:{ y:{ beginAtZero:false, min:40, max:100 } } }
+  });
+
+  // Distractor Analysis
+  new Chart(document.getElementById('chart-distractor'), {
+    type:'bar',
+    data:{ labels:['ก (เฉลย)','ข','ค','ง'],
+      datasets:[{ label:'นักเรียนเลือก', data:[48,12,28,12],
+        backgroundColor:['#22c55e','#ef4444','#ef4444','#ef4444'], borderRadius:4 }]},
+    options:{ responsive:true, indexAxis:'y', plugins:{ legend:{display:false} }, scales:{ x:{ max:100, ticks:{ callback: v => v+'%' } } } }
+  });
+
+  // Scatter
+  const scatterData = STUDENTS.map(s => ({
+    x: 10 + Math.random() * 40,
+    y: s.score + (Math.random() - 0.5) * 5,
+    label: s.id,
+    attempts: s.attempts
+  }));
+  const colorOf = (d) => d.y > 80 && d.x < 20 ? '#ef4444' : d.y < 55 && d.x > 35 ? '#f97316' : d.attempts > 1 ? '#93c5fd' : '#22c55e';
+  new Chart(document.getElementById('chart-scatter'), {
+    type:'scatter',
+    data:{ datasets:[{ label:'นักเรียน', data: scatterData,
+      backgroundColor: scatterData.map(colorOf), pointRadius:6, pointHoverRadius:8 }]},
+    options:{ responsive:true, plugins:{ legend:{display:false},
+      tooltip:{ callbacks:{ label: ctx => `${ctx.raw.label}: เวลา ${ctx.raw.x.toFixed(0)} นาที · ${ctx.raw.y.toFixed(0)}%` }}},
+      scales:{ x:{ title:{display:true,text:'เวลา (นาที)',font:{size:10}}, min:0, max:55 },
+               y:{ title:{display:true,text:'คะแนน (%)',font:{size:10}}, min:20, max:100 } } }
+  });
+
+  // Cross-class
+  new Chart(document.getElementById('chart-cross-class'), {
+    type:'bar',
+    data:{ labels:['ม.1/1','ม.1/2','ม.1/3'],
+      datasets:[
+        { label:'Mean Score', data:[76.4,74.1,71.8], backgroundColor:'#4f46e5', borderRadius:4 },
+        { label:'Curriculum Align%', data:[72,68,58], backgroundColor:'#c7d2fe', borderRadius:4 }
+      ]},
+    options:{ responsive:true, plugins:{ legend:{position:'bottom', labels:{boxWidth:10,font:{size:10}}} },
+      scales:{ y:{ beginAtZero:false, min:50, max:90, ticks:{ callback: v => v+'%' } } } }
+  });
+}
+
+function initLongtermSummaryChart() {
+  window._chartLongtermSummary = new Chart(document.getElementById('chart-longterm-summary'), {
+    type:'line',
+    data:{ labels:['2565/1','2565/2','2566/1','2566/2','2567/1'],
+      datasets:[
+        { label:'พุทธิพิสัย', data:[60,63,67,71,76], borderColor:'#4f46e5', tension:.4, fill:false },
+        { label:'ทักษะพิสัย', data:[58,61,64,68,71], borderColor:'#16a34a', tension:.4, fill:false },
+        { label:'จิตพิสัย',   data:[70,72,74,77,79], borderColor:'#dc2626', tension:.4, fill:false }
+      ]},
+    options:{ responsive:true, plugins:{ legend:{position:'bottom', labels:{boxWidth:10,font:{size:10}}} },
+      scales:{ y:{ min:50, max:90, ticks:{ callback: v => v+'%' } } } }
+  });
+}
+
+function initLongtermGradeChart() {
+  window._chartLongtermGrade = new Chart(document.getElementById('chart-longterm-grade'), {
+    type:'line',
+    data:{ labels:['2565/1','2565/2','2566/1','2566/2','2567/1'],
+      datasets:[
+        { label:'ม.1/1', data:[68,70,72,74,76], borderColor:'#4f46e5', tension:.4 },
+        { label:'ม.1/2', data:[65,67,70,72,74], borderColor:'#16a34a', tension:.4 },
+        { label:'ม.1/3', data:[62,64,67,69,72], borderColor:'#f97316', tension:.4 }
+      ]},
+    options:{ responsive:true, plugins:{ legend:{position:'bottom', labels:{boxWidth:10,font:{size:10}}} },
+      scales:{ y:{ min:55, max:85, ticks:{ callback: v => v+'%' } } } }
+  });
+}
+
+// ══════════════════════════════════════════════════════
+// INIT
+// ══════════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
+  renderLessonPlans();
+  renderSROPipeline();
+  renderCurriculumMini();
+  renderCurriculumAlignment();
+  renderBloomTab('cognitive');
+  renderItemAnalysis();
+  renderAssessmentGap();
+  renderKnowledgeMap();
+  renderStudentTable();
+  renderStudentList();
+  renderCrossClassStandards();
+  selectStudent('STD-007');
+  initCharts();
+});
+</script>
+</body>
+</html>
+

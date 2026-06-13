@@ -1,0 +1,2166 @@
+<!DOCTYPE html>
+<!--
+  PAGE: analytics.html — ศูนย์วิเคราะห์ผลสัมฤทธิ์ (Analytics Dashboard)
+  ════════════════════════════════════════════════════════════════════════
+  FLOW :
+    1. ผู้ใช้เลือก filter บังคับ (year + term) → กด "ประมวลผล"
+    2. ระบบ query DB โดยตรง → แสดงผล Charts/Tables ทันที (ไม่มี AI)
+    3. ผู้ใช้กด "ออกรายงานห้องเรียน" → เปิดหน้า classroom-report.html
+       ซึ่งจะ generate AI Narrative (ช้า, มีค่าใช้จ่าย) แล้ว save ลง DB
+
+  DATA LAYERS:
+    Layer 1 — DB-instant (แสดงได้เลยหลัง ประมวลผล):
+      ▸ Bloom Heatmap         ← learning_objectives + student_performances
+      ▸ Classroom Stats Chart ← student_performances GROUP BY classroom
+      ▸ Assessment Gap        ← learning_objectives LEFT JOIN assessment_items
+      ▸ Over-testing Alert    ← assessment_items vs learning_objectives.bloom_level
+      ▸ Bloom Cohort Chart    ← student_performances + learning_objectives
+      ▸ Dynamic Grouping      ← student_performances WHERE performance_level IN (...)
+      ▸ Alignment Score Table ← lesson_plans + kru_sro_relationships
+      ▸ Red Zone Aggregate    ← student_performances GROUP BY classroom, performance_level
+      ▸ Item Analysis (p/r)   ← assessment_items + student_performances
+      ▸ Distractor Analysis   ← assessment_items.options + student_performances.student_response
+      ▸ Hake's Gain Index     ← student_performances WHERE milestone_type IN ('pre','post')
+      ▸ Cross-Subject Chart   ← student_performances GROUP BY subject_area
+      ▸ Behavioral Scatter    ← student_performances.time_taken_minutes + percentage
+
+    Layer 2 — AI-generated (ต้อง trigger แยก, save ลง DB):
+      ▸ AI Classroom Summary  → POST /api/ai/classroom-summary
+      ▸ AI Grade Analysis     → POST /api/ai/grade-analysis
+      ▸ AI Narrative Report   → POST /api/ai/student-narrative (ทีละคน)
+      ▸ AI Discrepancy Alert  → POST /api/ai/discrepancy-check
+      save result → table: ai_analysis_reports
+
+  REQUIRED FILTERS (บังคับก่อนกด ประมวลผล):
+    - academic_year  (system-filter-year checkboxes)   → WHERE academic_year IN (...)
+    - semester       (system-filter-term checkboxes)   → WHERE semester IN (...)
+  OPTIONAL FILTERS:
+    - subject_area   (system-filter-subject select)    → AND subject_area = ?
+    - dimension      (system-dimension select)         → controls grouping level
+    - classroom      (analytics-filter-classroom)      → AND classroom IN (...)
+    - exam_ids       (analytics-filter-exam)           → AND assessment_item_id IN (...)
+
+  NAVIGATION:
+    ← courses.html (กลับสู่พื้นที่จัดการวิชา)
+    → classroom-report.html?classroom=X (ออกรายงานห้องเรียน)
+-->
+<html lang="th">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>ศูนย์วิเคราะห์ผลสัมฤทธิ์ - KRU Plugin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="mockup.css">
+</head>
+<body class="bg-slate-50 min-h-screen">
+
+<div class="max-w-7xl mx-auto px-5 py-6">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-bold text-gray-900">ศูนย์วิเคราะห์ผลสัมฤทธิ์</h1>
+      <p class="text-sm text-gray-500 mt-1">วิเคราะห์ข้อมูลคะแนนสอบและพัฒนาการนักเรียน</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <a href="courses.html" class="bg-white border hover:bg-gray-50 text-gray-700 text-sm font-semibold px-5 py-2.5 rounded-xl flex items-center gap-2 transition-colors">
+        <svg class="w-4 h-4 rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
+        กลับสู่พื้นที่จัดการวิชา
+      </a>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <!--
+      LEFT COLUMN — ตัวกรองข้อมูล (Filter Panel)
+      ──────────────────────────────────────────
+      Filter ทั้งหมดนี้จะถูกรวมเป็น query params ส่งไปยัง API:
+        GET /api/analytics/summary?years[]=2567&terms[]=1&subject=mathematics&classrooms[]=ม.1/1
+
+      กฎการ validate ก่อนกด "ประมวลผล":
+        ✅ ต้องเลือก year อย่างน้อย 1 ปี
+        ✅ ต้องเลือก term อย่างน้อย 1 ภาค
+        ⚪ subject / dimension / classroom / exam = optional (กรองเพิ่ม)
+    -->
+    <div class="lg:col-span-4 space-y-4">
+      <div class="bg-white border rounded-xl p-4 shadow-sm">
+        <p class="text-xs font-semibold text-gray-500 uppercase mb-4 flex items-center gap-2">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
+          ตัวเลือกกรองข้อมูล
+        </p>
+        
+        <!-- [VALIDATION] แจ้งเตือนเมื่อ filter บังคับยังไม่ครบ -->
+        <div id="filter-validation-alert" class="hidden mb-4 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5 text-xs text-red-700 flex items-center gap-2 animate-pulse">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+          <span id="filter-validation-msg">กรุณาเลือกปีการศึกษาและภาคเรียนก่อนประมวลผล</span>
+        </div>
+        
+        <!-- ══ FILTER 1: subject_area (OPTIONAL - TOP LEVEL) ══ -->
+        <div class="mb-5">
+          <label class="text-xs font-semibold text-gray-700 mb-2 block flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
+            กลุ่มสาระ
+          </label>
+          <select id="system-filter-subject" class="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm focus:ring-2 focus:ring-purple-400 focus:border-purple-400 bg-white transition-all">
+            <option value="all">ทั้งหมด</option>
+            <option value="mathematics">คณิตศาสตร์</option>
+            <option value="science">วิทยาศาสตร์</option>
+            <option value="language_arts">ภาษาไทย</option>
+            <option value="social_studies">สังคมศึกษา</option>
+            <option value="physical_education">พลศึกษา</option>
+            <option value="arts">ศิลปะ</option>
+            <option value="technology">เทคโนโลยี</option>
+            <option value="foreign_language">ภาษาต่างประเทศ</option>
+          </select>
+        </div>
+
+        <!-- ══ FILTER 2 & 3: Year & Term (PARALLEL ROW - REQUIRED) ══ -->
+        <div class="grid grid-cols-2 gap-3 mb-5">
+          <div>
+            <label class="text-xs font-semibold text-gray-700 mb-2 block flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+              ปีการศึกษา
+            </label>
+            <select id="system-filter-year" class="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm focus:ring-2 focus:ring-purple-400 focus:border-purple-400 bg-white transition-all">
+              <option value="2567" selected>2567</option>
+              <option value="2566">2566</option>
+              <option value="2565">2565</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs font-semibold text-gray-700 mb-2 block flex items-center gap-1.5">
+              <span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+              ภาคเรียน
+            </label>
+            <select id="system-filter-term" class="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm focus:ring-2 focus:ring-purple-400 focus:border-purple-400 bg-white transition-all">
+              <option value="1" selected>ภาค 1</option>
+              <option value="2">ภาค 2</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- ══ FILTER 4: dimension (OPTIONAL) ══ -->
+        <div class="mb-5">
+          <label class="text-xs font-semibold text-gray-700 mb-2 block flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+            มิติการวิเคราะห์
+          </label>
+          <select id="system-dimension" class="w-full border border-gray-200 rounded-lg px-3 py-2.5 text-sm focus:ring-2 focus:ring-purple-400 focus:border-purple-400 bg-white transition-all">
+            <option value="classroom" selected>รายห้องเรียน</option>
+            <option value="student">รายบุคคล (นักเรียน)</option>
+            <option value="grade">รายระดับชั้น</option>
+            <option value="subject">รายกลุ่มสาระ</option>
+          </select>
+        </div>
+
+        <!-- ══ ACCORDION: Classrooms (COLLAPSIBLE WITH TAG BADGES) ══ -->
+        <div class="mb-3 border border-gray-200 rounded-lg overflow-hidden">
+          <button onclick="toggleAccordion('classroom-accordion')" id="classroom-accordion-header"
+            class="w-full flex items-center justify-between px-4 py-3 bg-gray-50 hover:bg-gray-100 transition-colors">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold text-gray-700">ห้องเรียน</span>
+              <span id="classroom-count-badge" class="bg-blue-100 text-blue-700 text-xs font-medium px-2 py-0.5 rounded-full">2 เลือก</span>
+            </div>
+            <svg id="classroom-accordion-icon" class="w-4 h-4 text-gray-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          <!-- Selected Tags (Always Visible) -->
+          <div id="classroom-selected-tags" class="px-4 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1.5">
+            <span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+              ม.1/1
+              <button onclick="removeClassroom('ม.1/1')" class="hover:text-blue-900 transition-colors">×</button>
+            </span>
+            <span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+              ม.1/2
+              <button onclick="removeClassroom('ม.1/2')" class="hover:text-blue-900 transition-colors">×</button>
+            </span>
+          </div>
+          <!-- Checkboxes (Collapsible) -->
+          <div id="classroom-accordion-content" class="hidden px-4 py-3 bg-white border-t border-gray-100 space-y-2 max-h-40 overflow-y-auto">
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ม.1/1" class="analytics-filter-classroom w-4 h-4 text-purple-600 rounded focus:ring-purple-500" checked onchange="updateClassroomTags()"/>
+              <span class="text-sm text-gray-700">ม.1/1</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ม.1/2" class="analytics-filter-classroom w-4 h-4 text-purple-600 rounded focus:ring-purple-500" checked onchange="updateClassroomTags()"/>
+              <span class="text-sm text-gray-700">ม.1/2</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ม.1/3" class="analytics-filter-classroom w-4 h-4 text-purple-600 rounded focus:ring-purple-500" onchange="updateClassroomTags()"/>
+              <span class="text-sm text-gray-700">ม.1/3</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ม.2/1" class="analytics-filter-classroom w-4 h-4 text-purple-600 rounded focus:ring-purple-500" onchange="updateClassroomTags()"/>
+              <span class="text-sm text-gray-700">ม.2/1</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- ══ ACCORDION: Exams (COLLAPSIBLE WITH TAG BADGES) ══ -->
+        <div class="mb-5 border border-gray-200 rounded-lg overflow-hidden">
+          <button onclick="toggleAccordion('exam-accordion')" id="exam-accordion-header"
+            class="w-full flex items-center justify-between px-4 py-3 bg-gray-50 hover:bg-gray-100 transition-colors">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold text-gray-700">ชุดข้อสอบ</span>
+              <span id="exam-count-badge" class="bg-blue-100 text-blue-700 text-xs font-medium px-2 py-0.5 rounded-full">2 เลือก</span>
+            </div>
+            <svg id="exam-accordion-icon" class="w-4 h-4 text-gray-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          <!-- Selected Tags (Always Visible) -->
+          <div id="exam-selected-tags" class="px-4 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1.5">
+            <span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+              จำนวนเต็ม
+              <button onclick="removeExam('ex1')" class="hover:text-blue-900 transition-colors">×</button>
+            </span>
+            <span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+              เศษส่วน
+              <button onclick="removeExam('ex2')" class="hover:text-blue-900 transition-colors">×</button>
+            </span>
+          </div>
+          <!-- Checkboxes (Collapsible) -->
+          <div id="exam-accordion-content" class="hidden px-4 py-3 bg-white border-t border-gray-100 space-y-2 max-h-40 overflow-y-auto">
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ex1" class="analytics-filter-exam w-4 h-4 text-purple-600 rounded focus:ring-purple-500" checked onchange="updateExamTags()"/>
+              <span class="text-sm text-gray-700">แบบทดสอบท้ายบท จำนวนเต็ม</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ex2" class="analytics-filter-exam w-4 h-4 text-purple-600 rounded focus:ring-purple-500" checked onchange="updateExamTags()"/>
+              <span class="text-sm text-gray-700">แบบทดสอบท้ายบท เศษส่วน</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1.5 rounded transition-colors">
+              <input type="checkbox" value="ex3" class="analytics-filter-exam w-4 h-4 text-purple-600 rounded focus:ring-purple-500" onchange="updateExamTags()"/>
+              <span class="text-sm text-gray-700">แบบทดสอบกลางภาค</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- [BUTTON: ประมวลผล] -->
+        <button onclick="validateAndApplyFilters()" id="btn-process"
+          class="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-semibold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg transform hover:-translate-y-0.5">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
+          ประมวลผล
+        </button>
+      </div>
+
+      <!--
+        QUICK STATS PANEL
+        ─────────────────
+        ข้อมูลแสดงหลัง ประมวลผล — query จาก DB ทันที:
+          stat-total-courses  ← COUNT(DISTINCT academic_context_id) จาก filter
+          stat-total-students ← COUNT(DISTINCT student_id) จาก student_performances
+          stat-total-exams    ← COUNT(DISTINCT assessment_item_id)
+          stat-avg-score      ← AVG(percentage) จาก student_performances
+
+        ส่วน "ออกรายงานห้องเรียน":
+          → เปิด classroom-report.html?classroom=X
+          → หน้านั้นจะ check ว่ามี ai_analysis_reports cache อยู่แล้วหรือไม่
+          → ถ้ามี: โหลดจาก DB ทันที  ถ้าไม่มี: generate ใหม่แล้ว save
+      -->
+      <div class="bg-white border rounded-xl p-4">
+        <p class="text-xs font-semibold text-gray-500 uppercase mb-3">📋 สถิติภาพรวม</p>
+        <div class="space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-600">วิชาเรียนทั้งหมด</span>
+            <span class="text-sm font-bold text-purple-600" id="stat-total-courses">4</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-600">นักเรียนทั้งหมด</span>
+            <span class="text-sm font-bold text-purple-600" id="stat-total-students">145</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-600">ข้อสอบทั้งหมด</span>
+            <span class="text-sm font-bold text-purple-600" id="stat-total-exams">5</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-600">คะแนนเฉลี่ยรวม</span>
+            <span class="text-sm font-bold text-emerald-600" id="stat-avg-score">87.6%</span>
+          </div>
+        </div>
+        <div class="mt-4 pt-3 border-t">
+          <p class="text-xs font-medium text-gray-600 mb-2">ออกรายงานห้องเรียน</p>
+          <select id="report-classroom-select" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 bg-white mb-2">
+            <option value="ม.1/1">ม.1/1</option>
+            <option value="ม.1/2">ม.1/2</option>
+            <option value="ม.1/3">ม.1/3</option>
+            <option value="ม.2/1">ม.2/1</option>
+          </select>
+          <button onclick="openClassroomReport()" class="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold text-sm py-2.5 rounded-xl flex items-center justify-center gap-2 transition-all shadow-sm">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            📄 ออกรายงานห้องเรียน
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!--
+      RIGHT COLUMN — แผงแสดงผล (3 Perspective Tabs)
+      ═══════════════════════════════════════════════
+      Tab 1: classroom  → เจาะลึกรายห้อง  (DB Layer 1)
+      Tab 2: grade      → ภาพรวมสายชั้น   (DB Layer 1 + AI Layer 2 opt)
+      Tab 3: trend      → แนวโน้มเวลา     (DB Layer 1)
+
+      State management:
+        analyticsFilters (global in mockup.js) เก็บค่า filter ที่ apply แล้ว
+        เมื่อ setAnalyticsPerspective(tab) → re-render components ของ tab นั้น
+    -->
+    <div class="lg:col-span-8 space-y-4">
+      <!-- DB/AI Source Legend -->
+      <div class="bg-white border rounded-xl px-4 py-2.5 flex items-center gap-4 text-xs">
+        <span class="font-semibold text-gray-500 shrink-0">💡 สัญลักษณ์แหล่งข้อมูล:</span>
+        <span class="inline-flex items-center gap-1 bg-blue-100 text-blue-700 px-2.5 py-1 rounded-full font-semibold">🗄️ DB ทันที — query จากฐานข้อมูลโดยตรง</span>
+        <span class="inline-flex items-center gap-1 bg-purple-100 text-purple-700 px-2.5 py-1 rounded-full font-semibold">🤖 AI วิเคราะห์ — ประมวลเพิ่ม, บันทึก cache</span>
+        <span class="inline-flex items-center gap-1 bg-teal-100 text-teal-700 px-2.5 py-1 rounded-full font-semibold">✍️ ครูแก้ไขได้ — editable</span>
+      </div>
+
+      <!-- Unified Top Navigation Tabs -->
+      <div class="bg-white border rounded-xl p-2 shadow-sm">
+        <div class="flex gap-2">
+          <button onclick="switchMainTab('db-dashboard')" id="tab-db-dashboard" class="flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-sm font-semibold px-4 py-3 rounded-xl transition-all shadow-md">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/></svg>
+            �️ สถิติดิบฐานข้อมูล
+          </button>
+          <button onclick="switchMainTab('ai-workspace')" id="tab-ai-workspace" class="flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-semibold px-4 py-3 rounded-xl transition-all">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+            🤖 ศูนย์รายงานและวินิจฉัยอัจฉริยะ
+          </button>
+          <button onclick="switchMainTab('ai-sro-report')" id="tab-ai-sro-report" class="flex-1 flex items-center justify-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-semibold px-4 py-3 rounded-xl transition-all">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+            � รายงานวิเคราะห์ผลสัมฤทธิ์รายบุคคล
+          </button>
+        </div>
+      </div>
+
+      <!--
+        ════════════════════════════════════════════════════════
+        TAB 1: สถิติดิบฐานข้อมูล (Instant DB Dashboard)
+        DATA SOURCE: DB Layer 1 — แสดงได้ทันทีหลัง ประมวลผล
+        ════════════════════════════════════════════════════════
+      -->
+      <div id="main-tab-db-dashboard" class="main-tab-content space-y-4 transition-all duration-300">
+        <!--
+          SECTION: Classroom Stats + AI Summary
+          ──────────────────────────────────────
+          Charts:
+            classroom-line-chart → student_performances.percentage
+                                   GROUP BY assessment_date ORDER BY date
+            classroom-bar-chart  → student_performances.percentage
+                                   ใช้ histogram distribution
+          AI Summary box:
+            [DB instant]  แสดง cached text จาก ai_analysis_reports.narrative_text
+                          WHERE report_type='classroom_summary' AND classroom=? AND is_fresh=true
+            [AI trigger]  ถ้าไม่มี cache → POST /api/ai/classroom-summary
+                          body: {classroom, avg_score, bloom_data, risk_count}
+                          save → ai_analysis_reports
+            [Editable]    ครูแก้ไขได้ → PATCH /api/ai-reports/{id} {teacher_edited_text}
+        -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 สถิติภาพรวมประจำห้องเรียน</p>
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">🗄️ DB</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+              <span class="text-xs text-gray-400 ml-1" id="current-classroom-label">ม.1/1</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+            <div class="bg-gray-50 rounded-lg p-4">
+              <p class="text-xs font-medium text-gray-600 mb-2">คะแนนเฉลี่ยห้อง</p>
+              <div style="position:relative;height:150px;"><canvas id="classroom-line-chart"></canvas></div>
+            </div>
+            <div class="bg-gray-50 rounded-lg p-4">
+              <p class="text-xs font-medium text-gray-600 mb-2">การกระจายคะแนน</p>
+              <div style="position:relative;height:150px;"><canvas id="classroom-bar-chart"></canvas></div>
+            </div>
+          </div>
+          
+          <!-- AI Classroom Summary Trigger Button -->
+          <div class="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <p class="text-xs font-semibold text-blue-700 mb-1">🤖 AI สรุปภาพรวมประจำห้องเรียน</p>
+                <p class="text-xs text-gray-500">วิเคราะห์เชิงคุณภาพและข้อเสนอแนะสำหรับห้องเรียนนี้</p>
+              </div>
+              <button onclick="switchMainTab('ai-workspace')" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg flex items-center gap-2 transition-all shadow-md hover:shadow-lg transform hover:-translate-y-0.5">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+                เปิดศูนย์วิเคราะห์ AI
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Bloom's Taxonomy Heatmap
+          ───────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.bloom_taxonomy_level,
+                   AVG(CASE WHEN ai.milestone_type='formative' THEN sp.percentage END) as formative,
+                   AVG(CASE WHEN ai.milestone_type='midterm'   THEN sp.percentage END) as midterm,
+                   AVG(CASE WHEN ai.milestone_type='final'     THEN sp.percentage END) as final
+            FROM student_performances sp
+            JOIN assessment_items ai ON sp.assessment_item_id = ai.id
+            JOIN learning_objectives lo ON sp.learning_objective_id = lo.id
+            WHERE [filters applied]
+            GROUP BY lo.bloom_taxonomy_level
+          Color logic: ≥80% = green · 60-79% = yellow · <60% = red
+        -->
+        <!-- Bloom's Heatmap Matrix -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center gap-2">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🧠 Bloom's Taxonomy Heatmap — อัตราผ่านตามระดับทักษะ</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm" id="bloom-heatmap-table">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">ระดับ Bloom's</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">Formative</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">Midterm</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">Final</th>
+                </tr>
+              </thead>
+              <tbody id="bloom-heatmap-body"></tbody>
+            </table>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">* สีเซลล์: 🟢 ≥80% · 🟡 60–79% · 🔴 &lt;60%</p>
+        </div>
+
+        <!--
+          SECTION: Student Diagnostics (Inline Live Editing)
+          ────────────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1 (list) + AI Layer 2 (qualitative insight)
+
+          Student list:
+            GET /api/students?classroom=?&sort=risk_desc
+            ← students JOIN student_performances
+            ← sorted by performance_level: needs_improvement → good
+
+          Inline edit form:
+            PATCH /api/student-performances/{id}
+            fields: percentage, performance_level, teacher_comments
+
+          Export single student PDF:
+            → classroom-report.html?classroom=?&student=STD-XXX
+            (ใน real app: GET /api/reports/student/{id}/pdf)
+
+          Note: student_id ที่ส่งไป AI ต้องเป็น anonymized_id (STD-XXX)
+                ไม่ใช่ชื่อจริง — ดู PDPA compliance
+        -->
+        <!-- Bottom Half: Inline Live Editing - Student Diagnostics -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🤖 วินิจฉัยและออกรายงานนักเรียนรายบุคคล</p>
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">🗄️ DB</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI Insight</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <!-- Student List (sorted by risk) -->
+            <div class="bg-gray-50 rounded-lg p-4">
+              <p class="text-xs font-semibold text-gray-700 mb-3">📋 รายชื่อนักเรียน (เรียงตามความเสี่ยง)</p>
+              <div id="analytics-student-list" class="space-y-2 max-h-64 overflow-y-auto">
+                <!-- Students will be rendered here -->
+              </div>
+            </div>
+            
+            <!-- Individual DB Stats Panel -->
+            <div class="bg-gray-50 rounded-lg p-4">
+              <p class="text-xs font-semibold text-gray-700 mb-3">📊 สถิติดิบประจำตัว (Individual DB Stats)</p>
+              <div id="analytics-individual-stats" class="space-y-4">
+                <p class="text-xs text-gray-500">เลือกนักเรียนเพื่อดูสถิติดิบ</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Assessment Gap Detection
+          ───────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.id, lo.title, lo.bloom_taxonomy_level,
+                   COUNT(ai.id) as exam_count
+            FROM learning_objectives lo
+            LEFT JOIN assessment_items ai ON ai.learning_objective_id = lo.id
+            WHERE lo.lesson_plan_id IN [filter]
+            GROUP BY lo.id
+            HAVING exam_count = 0  → status = 'gap'
+                   exam_count = 1  → status = 'partial'
+                   exam_count >= 2 → status = 'covered'
+          Alert box แสดงเมื่อมี gap > 0
+        -->
+        <!-- Assessment Gap Detection Panel -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <p class="text-xs font-semibold text-gray-500 uppercase">🎯 ช่องโหว่การวัดผล (Assessment Gap Detection)</p>
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+            </div>
+            <span id="gap-alert-count" class="text-xs font-bold text-red-600 bg-red-100 px-2 py-0.5 rounded-full"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">วัตถุประสงค์การเรียนรู้</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">Bloom Level</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ข้อสอบ</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody id="assessment-gap-body"></tbody>
+            </table>
+          </div>
+          <div id="gap-alert-box" class="hidden mt-3 bg-red-50 border border-red-200 rounded-lg p-3">
+            <p class="text-xs font-semibold text-red-700 mb-1">🚨 วัตถุประสงค์ที่ยังไม่มีข้อสอบ (Assessment Gap)</p>
+            <div id="gap-alert-list" class="space-y-1"></div>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Over-testing / Bloom Mismatch Alert
+          ──────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT ai.id, ai.title,
+                   lo.bloom_taxonomy_level as planned_bloom,
+                   ai.cognitive_demand      as actual_bloom
+            FROM assessment_items ai
+            JOIN learning_objectives lo ON ai.learning_objective_id = lo.id
+            WHERE ai.cognitive_demand != lo.bloom_taxonomy_level  → flag = 'over_scope'
+          ใช้ Webb's DOK หรือ Bloom mapping table เทียบ
+        -->
+        <!-- Over-testing / Out-of-Scope Alert -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🔬 ตรวจสอบความสอดคล้อง Bloom Level (Over-testing Alert)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">ข้อสอบ</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">แผนกำหนด</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ระดับจริง</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody id="over-testing-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Bloom Cohort Analysis Chart
+          ──────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Chart type: Grouped bar (Chart.js)
+          Query:
+            SELECT s.classroom, lo.bloom_taxonomy_level,
+                   ROUND(AVG(CASE WHEN sp.percentage >= 60 THEN 100 ELSE 0 END), 1) as pass_rate
+            FROM student_performances sp
+            JOIN students s ON sp.student_id = s.id
+            JOIN learning_objectives lo ON sp.learning_objective_id = lo.id
+            WHERE [filters]
+            GROUP BY s.classroom, lo.bloom_taxonomy_level
+          Canvas id: bloom-cohort-chart
+        -->
+        <!-- Bloom Cohort Analysis Chart -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 Bloom Cohort Analysis — % นักเรียนผ่านแต่ละระดับ (รายห้อง)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:260px;">
+            <canvas id="bloom-cohort-chart"></canvas>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">* แต่ละแถบคือ % นักเรียนที่ผ่านเกณฑ์ระดับนั้น ต่อห้องเรียน</p>
+        </div>
+
+        <!--
+          SECTION: Dynamic Remediation Groups
+          ─────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.id, lo.title, lo.bloom_taxonomy_level,
+                   ARRAY_AGG(DISTINCT s.anonymized_id) as student_ids,
+                   COUNT(DISTINCT s.id) as student_count
+            FROM student_performances sp
+            JOIN students s ON sp.student_id = s.id
+            JOIN learning_objectives lo ON sp.learning_objective_id = lo.id
+            WHERE sp.performance_level IN ('needs_improvement','unsatisfactory')
+              AND [classroom/subject filters]
+            GROUP BY lo.id
+            ORDER BY student_count DESC
+          Render: แสดงเป็น card ต่อกลุ่ม พร้อม badge จำนวนคน
+          Container: #remediation-groups-list
+        -->
+        <!-- Automated Dynamic Grouping -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🔄 จัดกลุ่มซ่อมเสริมอัตโนมัติ (Dynamic Remediation Groups)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div id="remediation-groups-list" class="space-y-3"></div>
+        </div>
+
+        <!--
+          SECTION: Hake's Gain Index
+          ─────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT s.anonymized_id,
+                   AVG(CASE WHEN ai.milestone_type='pre' THEN sp.percentage END) as pre_score,
+                   AVG(CASE WHEN ai.milestone_type='post' THEN sp.percentage END) as post_score
+            FROM student_performances sp
+            JOIN assessment_items ai ON sp.assessment_item_id = ai.id
+            JOIN students s ON sp.student_id = s.id
+            WHERE ai.lesson_plan_id = [same lesson]
+            GROUP BY s.id
+          Formula: g = (post - pre) / (100 - pre)
+          Interpretation: g ≥ 0.7 = high · 0.3-0.7 = medium · <0.3 = low
+        -->
+        <!-- Hake's Gain Index -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📈 ดัชนีพัฒนาการเรียนรู้แท้จริง (Hake's Normalized Gain)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:200px;">
+            <canvas id="hake-gain-chart"></canvas>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">* ค่า g ≥ 0.7 = พัฒนาการสูง · 0.3-0.7 = ปานกลาง · <0.3 = ต่ำ</p>
+        </div>
+
+        <!--
+          SECTION: Item Analysis (p/r-value)
+          ────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT ai.id, ai.title,
+                   AVG(CASE WHEN sp.student_response = ai.correct_answer THEN 100 ELSE 0 END) as p_value,
+                   COUNT(CASE WHEN sp.student_response = ai.correct_answer THEN 1 END) /
+                   COUNT(*) as r_value
+            FROM assessment_items ai
+            LEFT JOIN student_performances sp ON sp.assessment_item_id = ai.id
+            WHERE [filters]
+            GROUP BY ai.id
+          Interpretation: p-value < 0.3 = ยากเกินไป · p-value > 0.9 = ง่ายเกินไป
+        -->
+        <!-- Item Analysis Table -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 วิเคราะห์ประสิทธิภาพข้อสอบรายข้อ (Item Analysis — p/r-value)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">ข้อสอบ</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">p-value</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">r-value</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody id="item-analysis-body"></tbody>
+            </table>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">* p-value < 0.3 = ยากเกินไป · p-value > 0.9 = ง่ายเกินไป</p>
+        </div>
+
+        <!--
+          SECTION: Distractor Analysis
+          ───────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT ai.id, ai.options,
+                   sp.student_response,
+                   COUNT(*) as selection_count
+            FROM assessment_items ai
+            JOIN student_performances sp ON sp.assessment_item_id = ai.id
+            WHERE ai.question_type = 'multiple_choice'
+              AND [filters]
+            GROUP BY ai.id, sp.student_response
+          Alert when: selection_count = 0 (distractor not selected by anyone)
+        -->
+        <!-- Distractor Analysis -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🎯 วิเคราะห์ตัวลวง (Distractor Analysis)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div id="distractor-analysis-list" class="space-y-3"></div>
+        </div>
+
+        <!--
+          SECTION: Behavioral Scatter Plot
+          ──────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT sp.time_taken_minutes, sp.percentage,
+                   sp.student_id, ai.title as exam_title
+            FROM student_performances sp
+            JOIN assessment_items ai ON sp.assessment_item_id = ai.id
+            WHERE [filters]
+          Point classification:
+            time < 15min AND percentage > 80% → 'อาจเดา' (amber)
+            time > 35min AND percentage < 60% → 'สับสน' (red)
+            else                               → 'ปกติ'  (blue)
+          Canvas id: behavioral-scatter-chart
+          X-axis: time_taken_minutes · Y-axis: percentage
+        -->
+        <!-- Behavioral Scatter Plot -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📉 พฤติกรรมการทำข้อสอบ — เวลา vs คะแนน (Behavioral Metadata)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:260px;">
+            <canvas id="behavioral-scatter-chart"></canvas>
+          </div>
+          <div class="flex items-center gap-4 mt-2 text-xs text-gray-500">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400 inline-block"></span> อาจเดา (เวลาน้อย+ถูก)</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500 inline-block"></span> สับสน (เวลามาก+ผิด)</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-500 inline-block"></span> ปกติ</span>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Static Knowledge Map SVG Tree
+          ───────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.id, lo.title, lo.position_in_lesson,
+                   ksr.relationship_type,
+                   ksr.prerequisite_objective_id
+            FROM learning_objectives lo
+            LEFT JOIN kru_sro_relationships ksr ON ksr.learning_objective_id = lo.id
+            WHERE lo.lesson_plan_id IN [filter]
+          Render: SVG tree showing prerequisite relationships
+          Container: #knowledge-map-svg
+        -->
+        <!-- Static Knowledge Map -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🌳 แผนที่ความรู้ก่อนหน้า (Static Knowledge Map)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div id="knowledge-map-svg" class="bg-gray-50 rounded-lg p-4 min-h-[300px] flex items-center justify-center">
+            <p class="text-xs text-gray-500">แผนที่ความรู้จะแสดงที่นี่ (SVG Tree)</p>
+          </div>
+        </div>
+      </div>
+
+      <!--
+        ════════════════════════════════════════════════════════
+        TAB 2: สรุปภาพรวมสายชั้น (Grade-Level Benchmarks)
+        DATA SOURCE: DB Layer 1 + AI Layer 2 (editable summaries)
+        ════════════════════════════════════════════════════════
+      -->
+      <div id="analytics-tab-grade" class="analytics-tab hidden space-y-4">
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 เปรียบเทียบห้องเรียนในสายชั้น</p>
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">🗄️ DB</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+              <span class="text-xs text-gray-400 ml-1" id="current-grade-label">ม.1</span>
+            </div>
+          </div>
+          <div class="bg-gray-50 rounded-lg p-4 mb-4">
+            <p class="text-xs font-medium text-gray-600 mb-2">ค่าเฉลี่ยและ SD ระหว่างห้องเรียน</p>
+            <div style="position:relative;height:200px;"><canvas id="grade-comparison-chart"></canvas></div>
+          </div>
+          
+          <!-- AI Grade Analysis Trigger Button -->
+          <div class="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-lg p-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <p class="text-xs font-semibold text-emerald-700 mb-1">🤖 AI วิเคราะห์จุดเด่น/จุดด้อยภาพรวมประจำสายชั้น</p>
+                <p class="text-xs text-gray-500">วิเคราะห์เชิงคุณภาพและข้อเสนอแนะสำหรับสายชั้นนี้</p>
+              </div>
+              <button onclick="navigateToAIHub('grade')" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg flex items-center gap-2 transition-all shadow-md hover:shadow-lg transform hover:-translate-y-0.5">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+                เปิดศูนย์วิเคราะห์ AI
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Curriculum Alignment Score Table
+          ───────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lp.id, lp.title,
+                   COUNT(lo.id) as total_objectives,
+                   COUNT(CASE WHEN ksr.relationship_type='assesses' THEN 1 END) as assessed_objectives,
+                   ROUND(assessed/total*100,1) as alignment_score
+            FROM lesson_plans lp
+            JOIN learning_objectives lo ON lo.lesson_plan_id = lp.id
+            LEFT JOIN kru_sro_relationships ksr ON ksr.learning_objective_id = lo.id
+            WHERE [filters]
+            GROUP BY lp.id
+          Table body: #alignment-table-body
+          Status badge: ≥80% = ผ่าน · 60-79% = ต้องปรับปรุง · <60% = ไม่ผ่าน
+        -->
+        <!-- Curriculum Alignment Score Table -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📋 คะแนน Curriculum Alignment Score รายห้องเรียน</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">ห้องเรียน</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">คะแนน Alignment</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">แผน/ผ่าน</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody id="alignment-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!--
+          SECTION: AI Discrepancy Alert
+          ──────────────────────────────
+          DATA SOURCE: AI Layer 2 (triggered หลัง alignment score คำนวณแล้ว)
+          API: POST /api/ai/discrepancy-check
+          body: {classroom_alignment_scores: [...], threshold: 60}
+          response: {has_discrepancy: bool, classrooms: [...], message: string}
+          save → ai_analysis_reports WHERE report_type='discrepancy_alert'
+          แสดงเฉพาะเมื่อ has_discrepancy = true
+          Element: #discrepancy-alert-box
+        -->
+        <!-- AI Discrepancy Alert Box -->
+        <div class="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 rounded-xl p-4" id="discrepancy-alert-box">
+          <div class="flex items-start gap-3">
+            <div class="w-8 h-8 bg-gradient-to-r from-amber-500 to-orange-500 rounded-lg flex items-center justify-center shrink-0">
+              <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+            </div>
+            <div>
+              <div class="flex items-center gap-2 mb-1">
+              <p class="text-sm font-semibold text-amber-800">⚠️ AI Discrepancy Alert</p>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI วิเคราะห์</span>
+            </div>
+              <p class="text-sm text-amber-700">ตรวจพบความไม่สอดคล้องในห้องเรียน <strong>ม.1/3</strong> — คะแนน Alignment Score เพียง 55% แสดงว่าแผนการสอนไม่ครอบคลุมวัตถุประสงค์หลักสูตร 2 จาก 3 ข้อ แนะนำให้ครูตรวจสอบและปรับแผนการสอนก่อนสอนปลายภาค</p>
+            </div>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Red Zone Aggregate Table
+          ────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT s.classroom,
+                   COUNT(CASE WHEN sp.performance_level IN ('good','excellent') THEN 1 END) as normal,
+                   COUNT(CASE WHEN sp.performance_level = 'satisfactory'        THEN 1 END) as watch,
+                   COUNT(CASE WHEN sp.performance_level IN ('needs_improvement','unsatisfactory') THEN 1 END) as risk,
+                   COUNT(*) as total
+            FROM student_performances sp
+            JOIN students s ON sp.student_id = s.id
+            WHERE [filters]
+            GROUP BY s.classroom ORDER BY s.classroom
+          Table body: #redzone-aggregate-body
+        -->
+        <!-- Red Zone Aggregate Table -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <p class="text-xs font-semibold text-gray-500 uppercase">🚦 สรุปนักเรียนกลุ่มเสี่ยงรายห้องเรียน (Red Zone Aggregate)</p>
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+            </div>
+            <button onclick="switchMainTab('ai-workspace')" class="text-xs bg-purple-100 hover:bg-purple-200 text-purple-700 px-3 py-1.5 rounded-lg flex items-center gap-1 transition-all">
+              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+              เปิดศูนย์วิเคราะห์ AI รายห้องเรียน
+            </button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">ห้องเรียน</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">🟢 ปกติ</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">🟡 เฝ้าระวัง</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">🔴 เสี่ยงสูง</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">รวม</th>
+                </tr>
+              </thead>
+              <tbody id="redzone-aggregate-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Item Analysis Table (p-value / r-value)
+          ────────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          p-value (ความยากง่าย) = COUNT(correct) / COUNT(total attempts)
+            ← student_performances WHERE student_response = correct_answer
+          r-value (อำนาจจำแนก) = point-biserial correlation
+            ← ต้องคำนวณใน backend (Python/R) แล้วเก็บใน assessment_items.discrimination_index
+          Ideal range: p=0.3–0.8, r≥0.2
+          Status logic:
+            p<0.3 OR r<0.2 → 'poor' (แดง)
+            p>0.8          → 'easy' (เหลือง)
+            else           → 'good' (เขียว)
+          Table body: #item-analysis-body
+        -->
+        <!-- Item Analysis Table (p/r-value) -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+          <p class="text-xs font-semibold text-gray-500 uppercase">� วิเคราะห์คุณภาพข้อสอบรายข้อ (Item Analysis — p/r-value)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ข้อ</th>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">เนื้อหา</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">Bloom</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">p-value</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">r-value</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">สถานะ</th>
+                </tr>
+              </thead>
+              <tbody id="item-analysis-body"></tbody>
+            </table>
+          </div>
+          <p class="text-xs text-gray-400 mt-2">* p-value: ความยากง่าย (0.3–0.8 = เหมาะสม) · r-value: อำนาจจำแนก (≥0.2 = ผ่าน)</p>
+        </div>
+
+        <!--
+          SECTION: Distractor Analysis (MC Items Only)
+          ──────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query (per MC item):
+            SELECT student_response, COUNT(*) as pick_count,
+                   ROUND(COUNT(*)*100.0/total,1) as pick_rate,
+                   (student_response = correct_answer) as is_correct
+            FROM student_performances
+            WHERE assessment_item_id = ?
+            GROUP BY student_response
+          แสดงเฉพาะ assessment_items WHERE question_type = 'multiple_choice'
+          Ideal: ตัวลวงแต่ละตัวควรถูกเลือก ≥5% (เพื่อให้มีประสิทธิภาพจริง)
+          Container: #distractor-analysis-list
+        -->
+        <!-- Distractor Analysis -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🎭 วิเคราะห์ตัวลวง (Distractor Analysis — MC Items)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div id="distractor-analysis-list" class="space-y-3"></div>
+        </div>
+
+        <!--
+          SECTION: Grade Policy Note
+          ───────────────────────────
+          DATA SOURCE: DB table: grade_policy_notes (ใหม่ หรือใช้ metadata field)
+          Schema เสนอ:
+            grade_policy_notes(id, school_id, grade_level, academic_year, semester,
+                               note_text, updated_by, updated_at)
+          Save: PATCH /api/grade-policy-notes/{id} {note_text}
+          Export Grade Report:
+            POST /api/reports/grade-report/export
+            body: {grade_level, year, term, subject, format:'pdf'}
+            response: {download_url: '...'}
+        -->
+        <!-- Grade Policy Note + Export -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📝 บันทึกนโยบายสายชั้น (Grade Policy Note)</p>
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">🗄️ DB</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+            </div>
+          </div>
+          <textarea id="grade-policy-note" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-400" rows="3" placeholder="บันทึกนโยบาย มาตรการ หรือหมายเหตุสำหรับสายชั้นนี้...">ม.1 ปีการศึกษา 2567: มาตรการเสริมทักษะสำหรับนักเรียนกลุ่มเสี่ยง — จัดชั่วโมงเสริม 2 ชั่วโมง/สัปดาห์ สำหรับนักเรียนที่มีคะแนนต่ำกว่า 60%</textarea>
+          <div class="flex gap-3 mt-3">
+            <button onclick="saveGradePolicyNote()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-all">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+              บันทึก
+            </button>
+            <button onclick="exportGradeReport()" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-all">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              Export Grade Report PDF
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+      <!--
+        ════════════════════════════════════════════════════════
+        TAB 3: แนวโน้มเชิงกาลเวลา (Longitudinal Trends)
+        DATA SOURCE: DB Layer 1 — ต้องมีข้อมูลหลายปีในระบบ
+        ════════════════════════════════════════════════════════
+      -->
+      <div id="analytics-tab-trend" class="analytics-tab hidden space-y-4">
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase">� แนวโน้มคะแนนข้ามปีการศึกษา</p>
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">🗄️ DB ทันที</span>
+              <span class="text-xs text-gray-400" id="trend-subject-label">คณิตศาสตร์</span>
+            </div>
+          </div>
+          <div class="bg-gray-50 rounded-lg p-4 mb-4">
+            <p class="text-xs font-medium text-gray-600 mb-2">แนวโน้มคะแนนเฉลี่ยข้ามปี (2565-2567)</p>
+            <div style="position:relative;height:200px;"><canvas id="trend-line-chart"></canvas></div>
+          </div>
+
+          <!--
+            SECTION: Trend Line Chart
+            ──────────────────────────
+            DATA SOURCE: DB Layer 1 (multi-year)
+            Query:
+              SELECT lp.academic_year, AVG(sp.percentage) as avg_score
+              FROM student_performances sp
+              JOIN lesson_plans lp ON sp.lesson_plan_id = lp.id
+              WHERE [subject filter]
+              GROUP BY lp.academic_year ORDER BY lp.academic_year
+            Canvas id: trend-line-chart
+            Label: #trend-subject-label
+          -->
+          <!-- Hake's Gain Index Panel -->
+          <div class="border-t pt-4 mt-2">
+            <p class="text-xs font-semibold text-gray-500 uppercase mb-3">📐 Hake's Gain Index — วัดประสิทธิภาพการสอน Pre→Post</p>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead class="bg-gray-50">
+                  <tr>
+                    <th class="text-left py-2 px-3 font-medium text-gray-500">ห้องเรียน</th>
+                    <th class="text-center py-2 px-3 font-medium text-gray-500">Pre-test (%)</th>
+                    <th class="text-center py-2 px-3 font-medium text-gray-500">Post-test (%)</th>
+                    <th class="text-center py-2 px-3 font-medium text-gray-500">Gain Index (g)</th>
+                    <th class="text-center py-2 px-3 font-medium text-gray-500">ระดับ</th>
+                  </tr>
+                </thead>
+                <tbody id="hake-gain-body"></tbody>
+              </table>
+            </div>
+            <p class="text-xs text-gray-400 mt-2">* g = (Post - Pre) / (100 - Pre) · High ≥0.7 · Medium 0.3–0.69 · Low &lt;0.3</p>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Hake's Gain Index
+          ───────────────────────────
+          DATA SOURCE: DB Layer 1
+          Formula: g = (post - pre) / (100 - pre)
+          Query:
+            SELECT s.classroom,
+                   AVG(CASE WHEN ai.milestone_type='pre'  THEN sp.percentage END) as pre,
+                   AVG(CASE WHEN ai.milestone_type='post' THEN sp.percentage END) as post
+            FROM student_performances sp ...
+            GROUP BY s.classroom
+          Level: High ≥0.7 · Medium 0.3–0.69 · Low <0.3
+          Table body: #hake-gain-body
+        -->
+
+        <!--
+          SECTION: Cross-Subject Horizontal Bar Chart
+          ────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT ac.subject_area, AVG(sp.percentage) as mean,
+                   ROUND(AVG(CASE WHEN sp.percentage>=60 THEN 100 ELSE 0 END),1) as pass_rate
+            FROM student_performances sp
+            JOIN lesson_plans lp ON sp.lesson_plan_id = lp.id
+            JOIN academic_contexts ac ON lp.academic_context_id = ac.id
+            WHERE [year/term filters]
+            GROUP BY ac.subject_area
+          Canvas id: cross-subject-chart
+        -->
+        <!-- Cross-Subject Horizontal Bar Chart -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 เปรียบเทียบคะแนนเฉลี่ยข้ามกลุ่มสาระ</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:260px;">
+            <canvas id="cross-subject-chart"></canvas>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Workload Distribution Chart
+          ──────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lp.unit_title, lp.duration_minutes,
+                   COUNT(ai.id) as exam_count,
+                   AVG(sp.time_taken_minutes) as avg_time_spent
+            FROM lesson_plans lp
+            LEFT JOIN assessment_items ai ON ai.lesson_plan_id = lp.id
+            LEFT JOIN student_performances sp ON sp.assessment_item_id = ai.id
+            WHERE [filters]
+            GROUP BY lp.id ORDER BY lp.unit_number
+          Alert: ถ้า avg_time_spent > duration_minutes * 1.2 → แสดง overload alert
+          Canvas id: workload-chart
+          Alert container: #workload-alert
+        -->
+        <!-- Workload Distribution Chart -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">⏱️ การกระจายเวลาเรียนและภาระงานรายหน่วย (Workload Distribution)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:240px;">
+            <canvas id="workload-chart"></canvas>
+          </div>
+          <div id="workload-alert" class="hidden mt-3 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800"></div>
+        </div>
+
+        <!--
+          SECTION: Knowledge Map (Prerequisite Chain)
+          ──────────────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.id, lo.title, lo.bloom_taxonomy_level,
+                   lo.prerequisite_objectives,  -- JSONB array of lo.id
+                   AVG(sp.percentage) as avg_score
+            FROM learning_objectives lo
+            LEFT JOIN student_performances sp ON sp.learning_objective_id = lo.id
+            WHERE [filters]
+            GROUP BY lo.id
+          Render: SVG tree (แต่ละ node = LO, เส้น = prerequisite relation)
+          Node color: avg_score≥60=emerald · <60=red · no data=gray
+          SVG id: knowledge-map-svg
+        -->
+        <!-- Knowledge Map Tree (SVG) -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-semibold text-gray-500 uppercase">🗺️ แผนที่ความรู้ (Knowledge Map — Prerequisite Chain)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <svg id="knowledge-map-svg" width="600" height="280" class="w-full" style="min-width:560px;"></svg>
+          </div>
+          <div class="flex items-center gap-4 mt-2 text-xs text-gray-500">
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span> ผ่านแล้ว</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-red-500 inline-block"></span> ไม่ผ่าน</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-gray-300 inline-block"></span> ยังไม่ถึง</span>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Behavioral Scatter Plot
+          ──────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT sp.time_taken_minutes, sp.percentage,
+                   sp.student_id, ai.title as exam_title
+            FROM student_performances sp
+            JOIN assessment_items ai ON sp.assessment_item_id = ai.id
+            WHERE [filters]
+          Point classification:
+            time < 15min AND percentage > 80% → 'อาจเดา' (amber)
+            time > 35min AND percentage < 60% → 'สับสน' (red)
+            else                               → 'ปกติ'  (blue)
+          Canvas id: behavioral-scatter-chart
+          X-axis: time_taken_minutes · Y-axis: percentage
+        -->
+        <!-- Behavioral Scatter Plot -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+          <p class="text-xs font-semibold text-gray-500 uppercase">� พฤติกรรมการทำข้อสอบ — เวลา vs คะแนน (Behavioral Metadata)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div style="position:relative;height:260px;">
+            <canvas id="behavioral-scatter-chart"></canvas>
+          </div>
+          <div class="flex items-center gap-4 mt-2 text-xs text-gray-500">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400 inline-block"></span> อาจเดา (เวลาน้อย+ถูก)</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500 inline-block"></span> สับสน (เวลามาก+ผิด)</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-500 inline-block"></span> ปกติ</span>
+          </div>
+        </div>
+
+        <!--
+          SECTION: Cross-Class Mastery Table
+          ────────────────────────────────────
+          DATA SOURCE: DB Layer 1
+          Query:
+            SELECT lo.title, lo.bloom_taxonomy_level,
+                   AVG(CASE WHEN s.classroom='ม.1/1' THEN sp.percentage END) as c11,
+                   AVG(CASE WHEN s.classroom='ม.1/2' THEN sp.percentage END) as c12,
+                   ...
+                   AVG(CASE WHEN s.program_type='ปกติ' THEN sp.percentage END) as normal,
+                   AVG(CASE WHEN s.program_type='MEP'  THEN sp.percentage END) as mep,
+                   AVG(CASE WHEN s.program_type='EP'   THEN sp.percentage END) as ep
+            FROM student_performances sp
+            JOIN students s ON sp.student_id = s.id
+            JOIN learning_objectives lo ON sp.learning_objective_id = lo.id
+            WHERE [filters]
+            GROUP BY lo.id
+          Table body: #cross-class-mastery-body
+        -->
+        <!-- Cross-Class Mastery Table -->
+        <div class="bg-white border rounded-xl p-4">
+          <div class="flex items-center justify-between mb-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase">📊 ความเชี่ยวชาญข้ามห้องเรียน (Cross-Class Mastery)</p>
+            <span class="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium shrink-0">🗄️ DB ทันที</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="text-left py-2 px-3 font-medium text-gray-500">วัตถุประสงค์</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ม.1/1</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ม.1/2</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ม.1/3</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ม.2/1</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">ปกติ</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">MEP</th>
+                  <th class="text-center py-2 px-3 font-medium text-gray-500">EP</th>
+                </tr>
+              </thead>
+              <tbody id="cross-class-mastery-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!--
+        ════════════════════════════════════════════════════════
+        TAB 2: ศูนย์รายงานและวินิจฉัยอัจฉริยะ (AI Workspace)
+        DATA SOURCE: AI Layer 2 — ประมวลผลเพิ่ม, บันทึก cache
+        ════════════════════════════════════════════════════════
+      -->
+      <div id="main-tab-ai-workspace" class="main-tab-content hidden space-y-4 transition-all duration-300">
+        <!-- AI Classroom Summary Block -->
+        <div class="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <p class="text-xs font-semibold text-blue-700">🤖 AI สรุปภาพรวมประจำห้องเรียน</p>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="runAIClassroomAnalysis()" id="btn-ai-classroom" class="text-xs bg-purple-600 hover:bg-purple-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-1 transition-all shadow-sm hover:shadow-md">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                รัน AI วิเคราะห์
+              </button>
+              <button onclick="toggleAISummaryEdit()" class="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                แก้ไข
+              </button>
+            </div>
+          </div>
+          <div id="ai-classroom-summary-display" class="text-sm text-gray-700">
+            ห้องเรียน ม.1/1 มีคะแนนเฉลี่ย 87.5% ซึ่งอยู่ในระดับดีเยี่ยม นักเรียนส่วนใหญ่มีความเข้าใจในหัวข้อจำนวนเต็มเป็นอย่างดี แต่ยังต้องการเสริมทักษะในการแก้สมการที่ซับซ้อน
+          </div>
+          <textarea id="ai-classroom-summary-edit" class="hidden w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400 bg-white" rows="3">ห้องเรียน ม.1/1 มีคะแนนเฉลี่ย 87.5% ซึ่งอยู่ในระดับดีเยี่ยม นักเรียนส่วนใหญ่มีความเข้าใจในหัวข้อจำนวนเต็มเป็นอย่างดี แต่ยังต้องการเสริมทักษะในการแก้สมการที่ซับซ้อน</textarea>
+        </div>
+
+        <!-- AI Grade Analysis Block -->
+        <div class="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <p class="text-xs font-semibold text-emerald-700">🤖 AI วิเคราะห์จุดเด่น/จุดด้อยภาพรวมประจำสายชั้น</p>
+              <span class="inline-flex items-center gap-1 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">🤖 AI</span>
+              <span class="inline-flex items-center gap-1 text-xs bg-teal-100 text-teal-700 px-2 py-0.5 rounded-full font-medium">✍️ แก้ไขได้</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="runAIGradeAnalysis()" id="btn-ai-grade" class="text-xs bg-purple-600 hover:bg-purple-700 text-white px-3 py-1.5 rounded-lg flex items-center gap-1 transition-all shadow-sm hover:shadow-md">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                รัน AI วิเคราะห์
+              </button>
+              <button onclick="toggleAIGradeEdit()" class="text-xs text-emerald-600 hover:text-emerald-800 flex items-center gap-1">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+                แก้ไข
+              </button>
+            </div>
+          </div>
+          <div id="ai-grade-analysis-display" class="text-sm text-gray-700">
+            สายชั้น ม.1 มีห้องเรียนทั้งหมด 3 ห้อง โดยห้อง ม.1/1 มีคะแนนเฉลี่ยสูงสุดที่ 87.5% ตามมาด้วย ม.1/2 ที่ 85.2% และ ม.1/3 ที่ 82.8% ควรให้ความสนใจพิเศษกับห้อง ม.1/3 ซึ่งมีความแตกต่างของคะแนนสูง (SD = 12.3) แสดงถึงความไม่สม่ำเสมอของผลสัมฤทธิ์
+          </div>
+          <textarea id="ai-grade-analysis-edit" class="hidden w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-400 bg-white" rows="3">สายชั้น ม.1 มีห้องเรียนทั้งหมด 3 ห้อง โดยห้อง ม.1/1 มีคะแนนเฉลี่ยสูงสุดที่ 87.5% ตามมาด้วย ม.1/2 ที่ 85.2% และ ม.1/3 ที่ 82.8% ควรให้ความสนใจพิเศษกับห้อง ม.1/3 ซึ่งมีความแตกต่างของคะแนนสูง (SD = 12.3) แสดงถึงความไม่สม่ำเสมอของผลสัมฤทธิ์</textarea>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="flex gap-3">
+          <button onclick="saveAIReports()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-all">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            บันทึกลงฐานข้อมูล
+          </button>
+          <button onclick="exportAIPDF()" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-all">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            Export PDF
+          </button>
+        </div>
+      </div>
+
+      <!--
+        ════════════════════════════════════════════════════════
+        TAB 3: รายงานวิเคราะห์ผลสัมฤทธิ์รายบุคคล (AI SRO Report)
+        DATA SOURCE: AI Layer 2 — ประมวลผลเพิ่ม, บันทึก cache
+        ════════════════════════════════════════════════════════
+      -->
+      <div id="main-tab-ai-sro-report" class="main-tab-content hidden transition-all duration-300">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Left: Student List -->
+          <div class="bg-white border rounded-xl p-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase mb-3">📋 รายชื่อนักเรียน (เรียงตามความเสี่ยง)</p>
+            <div id="sro-student-list" class="space-y-2 max-h-[calc(100vh-400px)] overflow-y-auto">
+              <!-- Students will be rendered here -->
+            </div>
+          </div>
+          
+          <!-- Right: AI Form -->
+          <div class="bg-white border rounded-xl p-4">
+            <p class="text-xs font-semibold text-gray-500 uppercase mb-3">🤖 วินิจฉัยและรายงานรายบุคคล</p>
+            <div id="sro-student-form" class="space-y-4">
+              <p class="text-xs text-gray-500">เลือกนักเรียนเพื่อดูรายงาน AI</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="mockup.js"></script>
+<script>
+// ══════════════════════════════════════════════════════
+// MAIN TAB SWITCHING
+// ══════════════════════════════════════════════════════
+
+let currentMainTab = 'db-dashboard';
+
+function switchMainTab(tabId) {
+  // Hide all tab contents
+  document.querySelectorAll('.main-tab-content').forEach(el => {
+    el.classList.add('hidden');
+    el.classList.remove('opacity-100');
+    el.classList.add('opacity-0');
+  });
+  
+  // Reset all tab button styles
+  document.querySelectorAll('[id^="tab-"]').forEach(btn => {
+    btn.classList.remove('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'hover:from-blue-700', 'hover:to-indigo-700', 'text-white', 'shadow-md');
+    btn.classList.add('bg-gray-100', 'hover:bg-gray-200', 'text-gray-700');
+  });
+  
+  // Show selected tab content with animation
+  const selectedTab = document.getElementById('main-tab-' + tabId);
+  if (selectedTab) {
+    selectedTab.classList.remove('hidden');
+    setTimeout(() => {
+      selectedTab.classList.remove('opacity-0');
+      selectedTab.classList.add('opacity-100');
+    }, 10);
+  }
+  
+  // Update selected tab button style
+  const selectedBtn = document.getElementById('tab-' + tabId);
+  if (selectedBtn) {
+    selectedBtn.classList.remove('bg-gray-100', 'hover:bg-gray-200', 'text-gray-700');
+    selectedBtn.classList.add('bg-gradient-to-r', 'from-blue-600', 'to-indigo-600', 'hover:from-blue-700', 'hover:to-indigo-700', 'text-white', 'shadow-md');
+  }
+  
+  currentMainTab = tabId;
+  
+  // Initialize tab-specific content
+  if (tabId === 'ai-sro-report') {
+    renderSROStudentList();
+  }
+}
+
+// ══════════════════════════════════════════════════════
+// SRO REPORT FUNCTIONS
+// ══════════════════════════════════════════════════════
+
+let sroSelectedStudentId = null;
+
+function switchToSROReport(studentId) {
+  sroSelectedStudentId = studentId;
+  switchMainTab('ai-sro-report');
+  setTimeout(() => selectStudentInTab3(studentId), 100);
+}
+
+function renderSROStudentList() {
+  const container = document.getElementById('sro-student-list');
+  if (!container) return;
+  
+  const students = student_performances || [];
+  container.innerHTML = students.map(student => `
+    <div class="flex items-center justify-between p-2 bg-white border rounded-lg hover:border-blue-300 hover:shadow-sm transition-all cursor-pointer ${sroSelectedStudentId === student.id ? 'border-blue-500 bg-blue-50' : ''}" onclick="selectStudentInTab3('${student.id}')">
+      <div class="flex items-center gap-2">
+        <span class="font-mono text-xs font-medium text-gray-600">${student.anonymizedId}</span>
+        <span class="text-sm font-semibold text-gray-900">${student.percentage}%</span>
+      </div>
+      <span class="px-2 py-0.5 rounded text-xs font-medium ${getStudentGroupBadge(student.performance_level).className}">${getStudentGroupBadge(student.performance_level).text}</span>
+    </div>
+  `).join('');
+}
+
+function selectStudentInTab3(studentId) {
+  sroSelectedStudentId = studentId;
+  renderSROStudentList();
+  renderSROStudentForm(studentId);
+}
+
+function renderSROStudentForm(studentId) {
+  const container = document.getElementById('sro-student-form');
+  if (!container) return;
+  
+  const student = student_performances.find(s => s.id === studentId);
+  if (!student) {
+    container.innerHTML = '<p class="text-xs text-gray-500">ไม่พบข้อมูลนักเรียน</p>';
+    return;
+  }
+  
+  // Generate detailed AI narrative based on database schema
+  const aiNarrative = generateDetailedAINarrative(student);
+  const strengths = generateStudentStrengths(student);
+  const weaknesses = generateStudentWeaknesses(student);
+  const suggestions = generateImprovementSuggestions(student);
+  
+  container.innerHTML = `
+    <div class="space-y-4">
+      <div class="bg-gray-50 rounded-lg p-3">
+        <p class="text-xs font-medium text-gray-600 mb-1">นักเรียน: ${student.anonymizedId}</p>
+        <p class="text-sm font-bold text-gray-900">คะแนนรวม: ${student.percentage}%</p>
+        <p class="text-xs text-gray-500">ประเภทข้อสอบ: ${student.assessment_type || 'summative'}</p>
+        <p class="text-xs text-gray-500">ระดับ: ${getStudentGroupBadge(student.performance_level).text}</p>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">🤖 AI วินิจฉัยเชิงลึก (SRO Analysis)</label>
+        <div class="bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-200 rounded-lg p-4">
+          <p class="text-sm text-gray-700 leading-relaxed">${aiNarrative}</p>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">💪 จุดแข็ง (Strengths)</label>
+        <div class="bg-green-50 border border-green-200 rounded-lg p-3">
+          <ul class="text-xs text-gray-700 space-y-1">
+            ${strengths.map(s => `<li>• ${s}</li>`).join('')}
+          </ul>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">⚠️ จุดที่ต้องปรับปรุง (Weaknesses)</label>
+        <div class="bg-red-50 border border-red-200 rounded-lg p-3">
+          <ul class="text-xs text-gray-700 space-y-1">
+            ${weaknesses.map(w => `<li>• ${w}</li>`).join('')}
+          </ul>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">📊 ระดับเกณฑ์ Bloom's Taxonomy (SRO Breakdown)</label>
+        <div class="grid grid-cols-2 gap-2">
+          <div class="bg-gray-50 rounded p-2 text-center">
+            <p class="text-xs text-gray-500">Remember</p>
+            <p class="text-sm font-bold text-green-600">${student.bloom_scores?.remember || 95}%</p>
+          </div>
+          <div class="bg-gray-50 rounded p-2 text-center">
+            <p class="text-xs text-gray-500">Understand</p>
+            <p class="text-sm font-bold text-green-600">${student.bloom_scores?.understand || 88}%</p>
+          </div>
+          <div class="bg-gray-50 rounded p-2 text-center">
+            <p class="text-xs text-gray-500">Apply</p>
+            <p class="text-sm font-bold text-yellow-600">${student.bloom_scores?.apply || 72}%</p>
+          </div>
+          <div class="bg-gray-50 rounded p-2 text-center">
+            <p class="text-xs text-gray-500">Analyze</p>
+            <p class="text-sm font-bold text-red-600">${student.bloom_scores?.analyze || 68}%</p>
+          </div>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">💡 ข้อเสนอแนะแนวทางแก้แผนการเรียน (Improvement Suggestions)</label>
+        <div class="bg-blue-50 border border-blue-200 rounded-lg p-3">
+          <ul class="text-xs text-gray-700 space-y-1">
+            ${suggestions.map(s => `<li>• ${s}</li>`).join('')}
+          </ul>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">📋 รายละเอียดวัตถุประสงค์ที่ตกเกณฑ์</label>
+        <div class="bg-red-50 border border-red-200 rounded-lg p-3">
+          <p class="text-xs font-medium text-red-700 mb-1">วัตถุประสงค์ข้อที่ 2: เลขยกกำลัง</p>
+          <p class="text-xs text-gray-600">ระดับ Bloom: Analyze</p>
+          <p class="text-xs text-gray-600">แผนการสอนหน่วยที่ 1</p>
+          <p class="text-xs text-gray-600 mt-2">ข้อสอบข้อที่ 4: ทำผิด (ใช้เวลา ${student.time_taken_minutes || 25} นาที)</p>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">👥 เพื่อนที่เจอปัญหาเดียวกัน</label>
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-3">
+          <p class="text-xs text-gray-700">พบนักเรียนอีก 4 คนในห้อง ${student.classroom || 'ม.1/1'} ที่ตกเกณฑ์ในวัตถุประสงค์ระดับ Analyze เหมือนกัน</p>
+          <p class="text-xs text-amber-700 mt-1">💡 แนะนำให้จัดกลุ่มซ่อมเสริมร่วมกันทันที</p>
+        </div>
+      </div>
+      
+      <div>
+        <label class="text-xs font-semibold text-gray-700 mb-2 block">✍️ Teacher's Note (แก้ไขได้)</label>
+        <textarea id="sro-teacher-note" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400 bg-white" rows="3" placeholder="เขียนความเห็นเพิ่มเติม...">${student.teacher_comments || ''}</textarea>
+      </div>
+      
+      <div class="flex gap-2">
+        <button onclick="saveSROReport('${student.id}')" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold py-2 rounded-lg flex items-center justify-center gap-2 transition-all">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+          บันทึก
+        </button>
+        <button onclick="exportSROReport('${student.id}')" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold py-2 rounded-lg flex items-center justify-center gap-2 transition-all">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          ออกรายงาน
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function generateStudentStrengths(student) {
+  const rememberScore = student.bloom_scores?.remember || 95;
+  const understandScore = student.bloom_scores?.understand || 88;
+  
+  const strengths = [];
+  if (rememberScore >= 80) strengths.push('มีความจำดีในหัวข้อที่เรียน');
+  if (understandScore >= 80) strengths.push('เข้าใจแนวคิดหลักได้ดี');
+  if (student.percentage >= 85) strengths.push('คะแนนรวมอยู่ในระดับดีเยี่ยม');
+  if (student.time_taken_minutes && student.time_taken_minutes < 30) strengths.push('ทำข้อสอบได้รวดเร็ว');
+  
+  return strengths.length > 0 ? strengths : ['มีความพยายามในการเรียน'];
+}
+
+function generateStudentWeaknesses(student) {
+  const applyScore = student.bloom_scores?.apply || 72;
+  const analyzeScore = student.bloom_scores?.analyze || 68;
+  
+  const weaknesses = [];
+  if (applyScore < 70) weaknesses.push('ต้องเสริมทักษะในการนำความรู้ไปใช้');
+  if (analyzeScore < 70) weaknesses.push('ยังขาดทักษะในการวิเคราะห์ข้อสอบ');
+  if (student.percentage < 60) weaknesses.push('คะแนนรวมอยู่ในระดับต่ำ');
+  if (student.time_taken_minutes && student.time_taken_minutes > 35) weaknesses.push('ใช้เวลาทำข้อสอบนานเกินไป');
+  
+  return weaknesses.length > 0 ? weaknesses : ['ควรฝึกฝนทักษะเพิ่มเติม'];
+}
+
+function generateImprovementSuggestions(student) {
+  const analyzeScore = student.bloom_scores?.analyze || 68;
+  
+  const suggestions = [];
+  if (analyzeScore < 70) {
+    suggestions.push('ฝึกทำโจทย์ปัญหาประยุกต์เพิ่มขึ้น');
+    suggestions.push('ศึกษาตัวอย่างการวิเคราะห์โจทย์คณิตศาสตร์');
+  }
+  suggestions.push('เข้าร่วมกลุ่มซ่อมเสริมกับเพื่อนที่มีปัญหาเดียวกัน');
+  suggestions.push('ทบทวนบทเรียนก่อนสอบปลายภาค');
+  
+  return suggestions;
+}
+
+function generateDetailedAINarrative(student) {
+  const rememberScore = student.bloom_scores?.remember || 95;
+  const understandScore = student.bloom_scores?.understand || 88;
+  const applyScore = student.bloom_scores?.apply || 72;
+  const analyzeScore = student.bloom_scores?.analyze || 68;
+  const timeTaken = student.time_taken_minutes || 25;
+  const classroom = student.classroom || 'ม.1/1';
+  
+  return `ด.ช. ${student.anonymizedId} ได้คะแนนรวม ${student.percentage}% ในข้อสอบปลายภาค แต่เมื่อเจาะลึกดูความสัมพันธ์ SRO พบว่า ${student.anonymizedId} ผ่านเกณฑ์ระดับความจำและเข้าใจเต็ม ${rememberScore}% แต่ตกเกณฑ์ในวัตถุประสงค์ข้อที่ 2 เรื่องเลขยกกำลังในระดับการวิเคราะห์ (Analyze) ของแผนการสอนหน่วยที่ 1 เนื่องจากทำข้อสอบข้อที่ 4 ผิด และใช้เวลาคิดข้อนี้ไปถึง ${timeTaken} นาทีแต่ก็ยังทำไม่ได้ แนะนำให้ครูจัดกลุ่ม ${student.anonymizedId} ไปซ่อมเสริมร่วมกับเพื่อนอีก 4 คนในห้อง ${classroom} ที่เจอปัญหาระดับสติปัญญาเดียวกันตรงนี้ทันที`;
+}
+
+function saveSROReport(studentId) {
+  const note = document.getElementById('sro-teacher-note').value;
+  const student = student_performances.find(s => s.id === studentId);
+  if (student) {
+    student.teacher_comments = note;
+    alert('บันทึกข้อมูลเรียบร้อยแล้ว');
+  }
+}
+
+function exportSROReport(studentId) {
+  alert(`จำลองการออกรายงาน PDF สำหรับนักเรียน ${studentId}`);
+}
+
+function getStudentGroupBadge(performanceLevel) {
+  const badges = {
+    'excellent': { className: 'bg-green-100 text-green-700', text: 'ดีเยี่ยม' },
+    'proficient': { className: 'bg-blue-100 text-blue-700', text: 'ดี' },
+    'needs_improvement': { className: 'bg-yellow-100 text-yellow-700', text: 'ต้องปรับปรุง' },
+    'unsatisfactory': { className: 'bg-red-100 text-red-700', text: 'ไม่ผ่าน' }
+  };
+  return badges[performanceLevel] || badges['needs_improvement'];
+}
+
+// ══════════════════════════════════════════════════════
+// AI WORKSPACE FUNCTIONS
+// ══════════════════════════════════════════════════════
+
+function runAIClassroomAnalysis() {
+  const btn = document.getElementById('btn-ai-classroom');
+  const origHtml = btn.innerHTML;
+  btn.innerHTML = '<svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg> กำลังวิเคราะห์...';
+  btn.disabled = true;
+  
+  setTimeout(() => {
+    btn.innerHTML = origHtml;
+    btn.disabled = false;
+    alert('AI วิเคราะห์เสร็จสิ้น — บันทึกลงฐานข้อมูลแล้ว');
+  }, 1500);
+}
+
+function runAIGradeAnalysis() {
+  const btn = document.getElementById('btn-ai-grade');
+  const origHtml = btn.innerHTML;
+  btn.innerHTML = '<svg class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg> กำลังวิเคราะห์...';
+  btn.disabled = true;
+  
+  setTimeout(() => {
+    btn.innerHTML = origHtml;
+    btn.disabled = false;
+    alert('AI วิเคราะห์เสร็จสิ้น — บันทึกลงฐานข้อมูลแล้ว');
+  }, 1500);
+}
+
+function toggleAISummaryEdit() {
+  const display = document.getElementById('ai-classroom-summary-display');
+  const edit = document.getElementById('ai-classroom-summary-edit');
+  display.classList.toggle('hidden');
+  edit.classList.toggle('hidden');
+}
+
+function toggleAIGradeEdit() {
+  const display = document.getElementById('ai-grade-analysis-display');
+  const edit = document.getElementById('ai-grade-analysis-edit');
+  display.classList.toggle('hidden');
+  edit.classList.toggle('hidden');
+}
+
+function saveAIReports() {
+  alert('บันทึกรายงาน AI ลงฐานข้อมูลเรียบร้อยแล้ว');
+}
+
+function exportAIPDF() {
+  alert('จำลองการ Export PDF...');
+}
+
+// ══════════════════════════════════════════════════════
+// MOCKUP DATA RENDERING FUNCTIONS
+// ══════════════════════════════════════════════════════
+
+function renderBloomHeatmap() {
+  const tbody = document.getElementById('bloom-heatmap-body');
+  if (!tbody) return;
+  
+  const bloomData = [
+    { level: 'Remember', formative: 92, midterm: 88, final: 95 },
+    { level: 'Understand', formative: 85, midterm: 82, final: 88 },
+    { level: 'Apply', formative: 72, midterm: 68, final: 75 },
+    { level: 'Analyze', formative: 65, midterm: 58, final: 68 },
+    { level: 'Evaluate', formative: 58, midterm: 52, final: 62 },
+    { level: 'Create', formative: 45, midterm: 42, final: 55 }
+  ];
+  
+  tbody.innerHTML = bloomData.map(row => {
+    const getColor = (val) => val >= 80 ? 'bg-green-100 text-green-700' : val >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700';
+    return `
+      <tr class="border-b">
+        <td class="py-2 px-3 font-medium text-gray-700">${row.level}</td>
+        <td class="py-2 px-3 text-center ${getColor(row.formative)} font-semibold">${row.formative}%</td>
+        <td class="py-2 px-3 text-center ${getColor(row.midterm)} font-semibold">${row.midterm}%</td>
+        <td class="py-2 px-3 text-center ${getColor(row.final)} font-semibold">${row.final}%</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderAssessmentGap() {
+  const tbody = document.getElementById('assessment-gap-body');
+  const alertBox = document.getElementById('gap-alert-box');
+  const alertList = document.getElementById('gap-alert-list');
+  const alertCount = document.getElementById('gap-alert-count');
+  if (!tbody) return;
+  
+  const gapData = [
+    { title: 'การแก้สมการกำลังสอง', bloom: 'Analyze', examCount: 0, status: 'gap' },
+    { title: 'การแปลงสมการ', bloom: 'Apply', examCount: 1, status: 'partial' },
+    { title: 'การแยกตัวประกอบ', bloom: 'Understand', examCount: 3, status: 'covered' },
+    { title: 'การบวกลบเศษส่วน', bloom: 'Remember', examCount: 2, status: 'covered' },
+    { title: 'การคูณเศษส่วน', bloom: 'Apply', examCount: 0, status: 'gap' }
+  ];
+  
+  const gaps = gapData.filter(d => d.status === 'gap');
+  alertCount.textContent = gaps.length > 0 ? `${gaps.length} ช่องโหว่` : '';
+  
+  if (gaps.length > 0) {
+    alertBox.classList.remove('hidden');
+    alertList.innerHTML = gaps.map(g => `<p class="text-xs text-red-600">• ${g.title} (${g.bloom})</p>`).join('');
+  } else {
+    alertBox.classList.add('hidden');
+  }
+  
+  tbody.innerHTML = gapData.map(row => {
+    const statusBadge = row.status === 'gap' ? '<span class="bg-red-100 text-red-700 px-2 py-0.5 rounded-full text-xs font-medium">ไม่มีข้อสอบ</span>' :
+                        row.status === 'partial' ? '<span class="bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full text-xs font-medium">น้อย</span>' :
+                        '<span class="bg-green-100 text-green-700 px-2 py-0.5 rounded-full text-xs font-medium">ครบถ้วน</span>';
+    return `
+      <tr class="border-b">
+        <td class="py-2 px-3 text-gray-700">${row.title}</td>
+        <td class="py-2 px-3 text-center text-gray-600">${row.bloom}</td>
+        <td class="py-2 px-3 text-center text-gray-600">${row.examCount}</td>
+        <td class="py-2 px-3 text-center">${statusBadge}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderOverTestingAlert() {
+  const tbody = document.getElementById('over-testing-body');
+  if (!tbody) return;
+  
+  const overTestData = [
+    { title: 'ข้อที่ 5: การแก้สมการกำลังสอง', planned: 'Apply', actual: 'Analyze', status: 'over_scope' },
+    { title: 'ข้อที่ 12: การหาค่า x', planned: 'Remember', actual: 'Understand', status: 'over_scope' },
+    { title: 'ข้อที่ 8: การคูณเศษส่วน', planned: 'Apply', actual: 'Apply', status: 'ok' },
+    { title: 'ข้อที่ 3: การบวกเศษส่วน', planned: 'Remember', actual: 'Remember', status: 'ok' }
+  ];
+  
+  tbody.innerHTML = overTestData.map(row => {
+    const statusBadge = row.status === 'over_scope' ? '<span class="bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full text-xs font-medium">เกินกว่าแผน</span>' :
+                        '<span class="bg-green-100 text-green-700 px-2 py-0.5 rounded-full text-xs font-medium">สอดคล้อง</span>';
+    return `
+      <tr class="border-b">
+        <td class="py-2 px-3 text-gray-700">${row.title}</td>
+        <td class="py-2 px-3 text-center text-gray-600">${row.planned}</td>
+        <td class="py-2 px-3 text-center text-gray-600">${row.actual}</td>
+        <td class="py-2 px-3 text-center">${statusBadge}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderItemAnalysis() {
+  const tbody = document.getElementById('item-analysis-body');
+  if (!tbody) return;
+  
+  const itemData = [
+    { title: 'ข้อที่ 1: การบวกเศษส่วน', pValue: 0.92, rValue: 0.88 },
+    { title: 'ข้อที่ 2: การลบเศษส่วน', pValue: 0.85, rValue: 0.82 },
+    { title: 'ข้อที่ 3: การคูณเศษส่วน', pValue: 0.78, rValue: 0.75 },
+    { title: 'ข้อที่ 4: การแก้สมการ', pValue: 0.45, rValue: 0.52 },
+    { title: 'ข้อที่ 5: การแก้กำลังสอง', pValue: 0.25, rValue: 0.35 }
+  ];
+  
+  tbody.innerHTML = itemData.map(row => {
+    const pStatus = row.pValue < 0.3 ? '<span class="text-red-600 font-semibold">ยากเกินไป</span>' :
+                    row.pValue > 0.9 ? '<span class="text-amber-600 font-semibold">ง่ายเกินไป</span>' :
+                    '<span class="text-green-600">ปกติ</span>';
+    return `
+      <tr class="border-b">
+        <td class="py-2 px-3 text-gray-700">${row.title}</td>
+        <td class="py-2 px-3 text-center text-gray-600">${(row.pValue * 100).toFixed(0)}%</td>
+        <td class="py-2 px-3 text-center text-gray-600">${(row.rValue * 100).toFixed(0)}%</td>
+        <td class="py-2 px-3 text-center">${pStatus}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderDistractorAnalysis() {
+  const container = document.getElementById('distractor-analysis-list');
+  if (!container) return;
+  
+  const distractorData = [
+    { question: 'ข้อที่ 5: การแก้สมการกำลังสอง', options: ['A', 'B', 'C', 'D'], selections: [15, 8, 0, 12], correct: 'A' },
+    { question: 'ข้อที่ 8: การคูณเศษส่วน', options: ['A', 'B', 'C', 'D'], selections: [20, 5, 3, 7], correct: 'A' }
+  ];
+  
+  container.innerHTML = distractorData.map(item => {
+    const optionBars = item.options.map((opt, i) => {
+      const count = item.selections[i];
+      const isCorrect = opt === item.correct;
+      const isUnused = count === 0;
+      const barWidth = Math.max(count * 4, 5);
+      const barColor = isCorrect ? 'bg-green-500' : isUnused ? 'bg-red-300' : 'bg-blue-400';
+      return `
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-medium w-4">${opt}</span>
+          <div class="flex-1 bg-gray-200 rounded-full h-3">
+            <div class="${barColor} h-3 rounded-full" style="width: ${barWidth}%"></div>
+          </div>
+          <span class="text-xs text-gray-600 w-6 text-right">${count}</span>
+          ${isUnused ? '<span class="text-xs text-red-500">ไม่มีคนเลือก</span>' : ''}
+        </div>
+      `;
+    }).join('');
+    
+    return `
+      <div class="bg-gray-50 rounded-lg p-3">
+        <p class="text-xs font-medium text-gray-700 mb-2">${item.question}</p>
+        <div class="space-y-1">${optionBars}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderRemediationGroups() {
+  const container = document.getElementById('remediation-groups-list');
+  if (!container) return;
+  
+  const groups = [
+    { objective: 'การแก้สมการกำลังสอง', bloom: 'Analyze', studentCount: 5, students: ['STD-003', 'STD-007', 'STD-012', 'STD-015', 'STD-018'] },
+    { objective: 'การแปลงสมการ', bloom: 'Apply', studentCount: 3, students: ['STD-005', 'STD-009', 'STD-014'] },
+    { objective: 'การแยกตัวประกอบ', bloom: 'Analyze', studentCount: 4, students: ['STD-002', 'STD-008', 'STD-011', 'STD-016'] }
+  ];
+  
+  container.innerHTML = groups.map(group => `
+    <div class="bg-amber-50 border border-amber-200 rounded-lg p-3">
+      <div class="flex items-center justify-between mb-2">
+        <p class="text-xs font-semibold text-amber-800">${group.objective}</p>
+        <span class="bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full text-xs font-medium">${group.studentCount} คน</span>
+      </div>
+      <p class="text-xs text-gray-600 mb-2">ระดับ Bloom: ${group.bloom}</p>
+      <div class="flex flex-wrap gap-1">
+        ${group.students.map(s => `<span class="bg-white border border-amber-300 px-2 py-0.5 rounded text-xs text-gray-600">${s}</span>`).join('')}
+      </div>
+      <button class="mt-2 text-xs bg-amber-600 hover:bg-amber-700 text-white px-3 py-1 rounded-lg transition-all">
+        จัดกลุ่มซ่อมเสริม
+      </button>
+    </div>
+  `).join('');
+}
+
+function renderKnowledgeMap() {
+  const container = document.getElementById('knowledge-map-svg');
+  if (!container) return;
+  
+  container.innerHTML = `
+    <svg width="600" height="280" viewBox="0 0 600 280">
+      <!-- Connections -->
+      <line x1="100" y1="50" x2="200" y2="100" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="200" y1="100" x2="300" y2="150" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="300" y1="150" x2="400" y2="200" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="200" y1="100" x2="350" y2="80" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="350" y1="80" x2="450" y2="120" stroke="#94a3b8" stroke-width="2"/>
+      
+      <!-- Nodes -->
+      <g transform="translate(100, 50)">
+        <rect x="-60" y="-20" width="120" height="40" rx="8" fill="#10b981"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">จำนวนเต็ม</text>
+      </g>
+      
+      <g transform="translate(200, 100)">
+        <rect x="-60" y="-20" width="120" height="40" rx="8" fill="#10b981"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">เศษส่วน</text>
+      </g>
+      
+      <g transform="translate(300, 150)">
+        <rect x="-60" y="-20" width="120" height="40" rx="8" fill="#ef4444"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">สมการ</text>
+      </g>
+      
+      <g transform="translate(400, 200)">
+        <rect x="-65" y="-20" width="130" height="40" rx="8" fill="#ef4444"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">กำลังสอง</text>
+      </g>
+      
+      <g transform="translate(350, 80)">
+        <rect x="-60" y="-20" width="120" height="40" rx="8" fill="#10b981"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">การคูณ</text>
+      </g>
+      
+      <g transform="translate(450, 120)">
+        <rect x="-60" y="-20" width="120" height="40" rx="8" fill="#ef4444"/>
+        <text x="0" y="5" text-anchor="middle" fill="white" font-size="11">การแปลง</text>
+      </g>
+      
+      <!-- Legend -->
+      <g transform="translate(480, 250)">
+        <circle cx="0" cy="0" r="6" fill="#10b981"/>
+        <text x="12" y="4" font-size="10" fill="#64748b">ผ่าน</text>
+      </g>
+      <g transform="translate(530, 250)">
+        <circle cx="0" cy="0" r="6" fill="#ef4444"/>
+        <text x="12" y="4" font-size="10" fill="#64748b">ไม่ผ่าน</text>
+      </g>
+    </svg>
+  `;
+}
+
+// Initialize all mockup data on page load
+document.addEventListener('DOMContentLoaded', function() {
+  renderBloomHeatmap();
+  renderAssessmentGap();
+  renderOverTestingAlert();
+  renderItemAnalysis();
+  renderDistractorAnalysis();
+  renderRemediationGroups();
+  renderKnowledgeMap();
+});
+
+// ══════════════════════════════════════════════════════
+// ACCORDION & TAG MANAGEMENT
+// ══════════════════════════════════════════════════════
+
+let activeAccordion = null;
+
+function toggleAccordion(accordionId) {
+  const content = document.getElementById(accordionId + '-content');
+  const icon = document.getElementById(accordionId + '-icon');
+  
+  // Auto-collapse other accordions
+  if (activeAccordion && activeAccordion !== accordionId) {
+    document.getElementById(activeAccordion + '-content').classList.add('hidden');
+    document.getElementById(activeAccordion + '-icon').classList.remove('rotate-180');
+  }
+  
+  // Toggle current
+  content.classList.toggle('hidden');
+  icon.classList.toggle('rotate-180');
+  activeAccordion = content.classList.contains('hidden') ? null : accordionId;
+}
+
+function updateClassroomTags() {
+  const checkboxes = document.querySelectorAll('.analytics-filter-classroom:checked');
+  const tagsContainer = document.getElementById('classroom-selected-tags');
+  const countBadge = document.getElementById('classroom-count-badge');
+  
+  const classroomMap = {
+    'ม.1/1': 'ม.1/1',
+    'ม.1/2': 'ม.1/2',
+    'ม.1/3': 'ม.1/3',
+    'ม.2/1': 'ม.2/1'
+  };
+  
+  tagsContainer.innerHTML = Array.from(checkboxes).map(cb => 
+    `<span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+      ${classroomMap[cb.value]}
+      <button onclick="removeClassroom('${cb.value}')" class="hover:text-blue-900 transition-colors">×</button>
+    </span>`
+  ).join('');
+  
+  countBadge.textContent = checkboxes.length + ' เลือก';
+}
+
+function removeClassroom(value) {
+  const checkbox = document.querySelector(`.analytics-filter-classroom[value="${value}"]`);
+  if (checkbox) {
+    checkbox.checked = false;
+    updateClassroomTags();
+  }
+}
+
+function updateExamTags() {
+  const checkboxes = document.querySelectorAll('.analytics-filter-exam:checked');
+  const tagsContainer = document.getElementById('exam-selected-tags');
+  const countBadge = document.getElementById('exam-count-badge');
+  
+  const examMap = {
+    'ex1': 'จำนวนเต็ม',
+    'ex2': 'เศษส่วน',
+    'ex3': 'กลางภาค'
+  };
+  
+  tagsContainer.innerHTML = Array.from(checkboxes).map(cb => 
+    `<span class="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
+      ${examMap[cb.value]}
+      <button onclick="removeExam('${cb.value}')" class="hover:text-blue-900 transition-colors">×</button>
+    </span>`
+  ).join('');
+  
+  countBadge.textContent = checkboxes.length + ' เลือก';
+}
+
+function removeExam(value) {
+  const checkbox = document.querySelector(`.analytics-filter-exam[value="${value}"]`);
+  if (checkbox) {
+    checkbox.checked = false;
+    updateExamTags();
+  }
+}
+
+// ══════════════════════════════════════════════════════
+// INIT & FILTER VALIDATION
+// In real app: replace mock data calls with fetch() to API
+// ══════════════════════════════════════════════════════
+
+function validateAndApplyFilters() {
+  // Validate REQUIRED filters: year + term (now using select dropdowns)
+  const yearSelect = document.getElementById('system-filter-year');
+  const termSelect = document.getElementById('system-filter-term');
+  const alertEl = document.getElementById('filter-validation-alert');
+  const msgEl   = document.getElementById('filter-validation-msg');
+
+  if(!yearSelect.value || !termSelect.value){
+    msgEl.textContent='กรุณาเลือกปีการศึกษาและภาคเรียนก่อนประมวลผล';
+    alertEl.classList.remove('hidden'); return;
+  }
+
+  alertEl.classList.add('hidden');
+
+  // Show loading state on button
+  const btn = document.getElementById('btn-process');
+  const origHtml = btn.innerHTML;
+  btn.innerHTML = '<svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg> กำลังประมวลผล...';
+  btn.disabled = true;
+
+  // In real app: await API calls here
+  // fetch('/api/analytics/summary', {method:'POST', body: JSON.stringify({years,terms,subject,...})})
+  setTimeout(()=>{
+    // Re-render current tab with new filter context
+    setAnalyticsPerspective(window.currentAnalyticsPerspective || 'classroom');
+    btn.innerHTML = origHtml;
+    btn.disabled = false;
+  }, 600);
+}
+
+// Context Transfer & Navigation Functions
+function navigateToAIHub(level, studentId = null) {
+  // Get current filter values
+  const yearSelect = document.getElementById('filter-year');
+  const termSelect = document.getElementById('filter-term');
+  const subjectSelect = document.getElementById('filter-subject');
+  const dimensionSelect = document.getElementById('filter-dimension');
+  
+  const year = yearSelect ? yearSelect.value : '2567';
+  const term = termSelect ? termSelect.value : '1';
+  const subject = subjectSelect ? subjectSelect.value : 'mathematics';
+  const dimension = dimensionSelect ? dimensionSelect.value : 'classroom';
+  
+  // Get selected classrooms and exams from accordions
+  const selectedClassrooms = Array.from(document.querySelectorAll('.classroom-checkbox:checked')).map(cb => cb.value);
+  const selectedExams = Array.from(document.querySelectorAll('.exam-checkbox:checked')).map(cb => cb.value);
+  
+  const classroom = selectedClassrooms.length > 0 ? selectedClassrooms[0] : 'ม.1/1';
+  
+  // Save filter state to localStorage
+  const filterState = {
+    year,
+    term,
+    subject,
+    dimension,
+    classrooms: selectedClassrooms,
+    exams: selectedExams
+  };
+  localStorage.setItem('kru_analytics_filters', JSON.stringify(filterState));
+  
+  // Build URL parameters
+  const params = new URLSearchParams();
+  params.append('year', year);
+  params.append('term', term);
+  params.append('subject', subject);
+  params.append('classroom', classroom);
+  
+  if (studentId) {
+    params.append('student_id', studentId);
+  }
+  
+  if (level === 'grade') {
+    params.append('view', 'grade');
+  } else if (level === 'classroom') {
+    params.append('view', 'classroom');
+  } else if (level === 'individual') {
+    params.append('view', 'individual');
+  }
+  
+  // Navigate to AI Knowledge Hub
+  window.location.href = `ai-knowledge-hub.html?${params.toString()}`;
+}
+
+// Restore filter state from localStorage on page load
+function restoreFilterState() {
+  const savedState = localStorage.getItem('kru_analytics_filters');
+  if (savedState) {
+    try {
+      const filters = JSON.parse(savedState);
+      
+      // Restore dropdowns
+      const yearSelect = document.getElementById('filter-year');
+      const termSelect = document.getElementById('filter-term');
+      const subjectSelect = document.getElementById('filter-subject');
+      const dimensionSelect = document.getElementById('filter-dimension');
+      
+      if (yearSelect && filters.year) yearSelect.value = filters.year;
+      if (termSelect && filters.term) termSelect.value = filters.term;
+      if (subjectSelect && filters.subject) subjectSelect.value = filters.subject;
+      if (dimensionSelect && filters.dimension) dimensionSelect.value = filters.dimension;
+      
+      // Restore classroom checkboxes
+      if (filters.classrooms) {
+        filters.classrooms.forEach(val => {
+          const cb = document.querySelector(`.classroom-checkbox[value="${val}"]`);
+          if (cb) cb.checked = true;
+        });
+      }
+      
+      // Restore exam checkboxes
+      if (filters.exams) {
+        filters.exams.forEach(val => {
+          const cb = document.querySelector(`.exam-checkbox[value="${val}"]`);
+          if (cb) cb.checked = true;
+        });
+      }
+      
+      // Update tag badges
+      updateClassroomTags();
+      updateExamTags();
+      
+    } catch (e) {
+      console.error('Error restoring filter state:', e);
+    }
+  }
+}
+
+// AI Analysis Functions (deprecated - replaced by navigateToAIHub)
+function runAIClassroomAnalysis() {
+  navigateToAIHub('classroom');
+}
+
+function runAIGradeAnalysis() {
+  navigateToAIHub('grade');
+}
+
+function toggleAISummaryEdit() {
+  const display = document.getElementById('ai-classroom-summary-display');
+  const edit = document.getElementById('ai-classroom-summary-edit');
+  display.classList.toggle('hidden');
+  edit.classList.toggle('hidden');
+}
+
+function toggleAIGradeEdit() {
+  const display = document.getElementById('ai-grade-analysis-display');
+  const edit = document.getElementById('ai-grade-analysis-edit');
+  display.classList.toggle('hidden');
+  edit.classList.toggle('hidden');
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  // Restore filter state from localStorage
+  restoreFilterState();
+  
+  // setAnalyticsPerspective triggers the full render chain:
+  // → renderAnalyticsContent('classroom')
+  // → renderClassroomCharts() + renderAnalyticsStudentList()
+  // (mockup.js DOMContentLoaded also fires renderBloomHeatmap etc.)
+  setAnalyticsPerspective('classroom');
+});
+</script>
+
+</body>
+</html>

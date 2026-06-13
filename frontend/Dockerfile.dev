@@ -1,0 +1,24 @@
+# Development Dockerfile for Next.js Frontend
+# Optimized for hot reload - minimal image, no code copying, no build step
+FROM node:18-alpine
+
+# Install system dependencies
+RUN apk add --no-cache libc6-compat postgresql-client
+
+# Set working directory
+WORKDIR /app
+
+# Copy package files only
+COPY package.json package-lock.json* ./
+
+# Install dependencies
+RUN npm install
+
+# Set environment for development
+ENV NODE_ENV=development
+
+# Expose port
+EXPOSE 3000
+
+# Run Next.js in development mode with hot reload
+CMD ["npm", "run", "dev"]

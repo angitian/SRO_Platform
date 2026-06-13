@@ -1,0 +1,101 @@
+# System Configuration for Phase 3 - Intelligent Request Queue System
+# Reference: AI_DEBATE_SYSTEM_ARCHITECTURE.md - Configuration Management
+# Reference: PHASE_3_COMMANDS.md - คำสั่งที่ 3.1.3: สร้าง Configuration Management
+
+# TPM Configuration
+tpm:
+  target_percentage: 0.8  # 80% of 4M TPM limit
+  max_tpm: 4000000  # 4M tokens per minute
+  target_tpm: 3200000  # 80% of 4M
+  sliding_window_seconds: 60  # 60-second sliding window
+  predictive_throttling_enabled: true
+  trend_analysis_window: 10  # Number of windows for trend analysis
+
+# Sliding Window Parameters
+sliding_window:
+  window_size_seconds: 60
+  max_windows_tracked: 60  # Track last 60 minutes
+  cleanup_interval_seconds: 300  # Clean up old windows every 5 minutes
+
+# Circuit Breaker Configuration
+circuit_breaker:
+  failure_threshold: 5  # Number of failures before opening
+  recovery_timeout_seconds: 60  # Seconds before attempting recovery
+  success_threshold: 2  # Number of successes to close circuit in HALF_OPEN
+  timeout_seconds: 10.0  # Request timeout
+  fallback_strategy: "QUEUE"  # REJECT, QUEUE, CACHE, DEFAULT
+  half_open_max_calls: 3  # Max calls in HALF_OPEN state
+
+# Priority Scheduling Rules
+priority_scheduling:
+  max_concurrent_tasks: 10
+  deadline_boost_threshold_seconds: 30  # Boost priority if deadline < 30s
+  deadline_warning_threshold_seconds: 60  # Warn if deadline < 60s
+  resource_check_interval_seconds: 5
+  cpu_threshold_percent: 80  # Don't start tasks if CPU > 80%
+  memory_threshold_percent: 80  # Don't start tasks if memory > 80%
+  
+  priority_weights:
+    CRITICAL: 0
+    HIGH: 1
+    MEDIUM: 2
+    LOW: 3
+    BACKGROUND: 4
+
+# Queue Configuration
+queue:
+  max_queue_size: 100  # Maximum requests in queue
+  overflow_strategy: "reject"  # reject, oldest, lowest_priority
+  enable_analytics: true
+  analytics_window_seconds: 60
+  enable_monitoring: true
+  monitoring_interval_seconds: 5
+
+# Request Queue Configuration
+request_queue:
+  max_retries: 3
+  retry_backoff_base_seconds: 2  # Exponential backoff base
+  max_backoff_seconds: 30  # Maximum backoff time
+  timeout_seconds: 30  # Request timeout
+
+# Environment-specific Settings
+environments:
+  development:
+    tpm_target_percentage: 0.9  # Allow higher TPM in dev
+    circuit_breaker_failure_threshold: 10  # More lenient in dev
+    max_queue_size: 50  # Smaller queue in dev
+    enable_debug_logging: true
+  
+  testing:
+    tpm_target_percentage: 0.95  # Allow higher TPM in tests
+    circuit_breaker_failure_threshold: 20  # More lenient in tests
+    max_queue_size: 30  # Smaller queue in tests
+    enable_debug_logging: true
+  
+  production:
+    tpm_target_percentage: 0.8  # Conservative in production
+    circuit_breaker_failure_threshold: 5  # Strict in production
+    max_queue_size: 100  # Full queue in production
+    enable_debug_logging: false
+
+# Hot-reload Configuration
+hot_reload:
+  enabled: true
+  check_interval_seconds: 30
+  reload_on_change: true
+  notify_on_reload: true
+
+# Monitoring and Analytics
+monitoring:
+  enabled: true
+  metrics_export_interval_seconds: 10
+  log_analytics: true
+  export_prometheus: false
+  prometheus_port: 9090
+
+# Performance Optimization
+optimization:
+  auto_tune_enabled: false  # Disabled by default
+  tuning_interval_seconds: 300  # Check every 5 minutes
+  ab_testing_enabled: false
+  recommendation_system_enabled: false

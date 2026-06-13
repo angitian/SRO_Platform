@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<!--
+  PAGE: courses.html — จัดการวิชาเรียน (Course Management Hub)
+  ══════════════════════════════════════════════════
+  PURPOSE:
+    หน้าแรกสำหรับครู — เลือกวิชา, ดูภาพรวม, และเข้าไปครัด workspace
+
+  DATA SOURCES (DB Layer 1):
+    • academic_contexts   → รายวิชา, ปี, ภาค
+    • courses             → ชื่อวิชา, subject_area, grade_level
+    • students            → จำนวนนักเรียนต่อวิชา
+    • assessment_items    → จำนวนข้อสอบ, processing_status
+    • student_performances→ AVG(percentage) เป็นค่าเป็น course card
+
+  API (real app):
+    GET /api/courses?teacher_id=?&year=?&term=?   → รายการวิชา
+    POST /api/courses                             → สร้างวิชาใหม่
+    GET /api/courses/{id}/stats                   → สถิติพื้นฐาน
+
+  NAVIGATION:
+    → workspace.html?course={id}  (เข้าครัด workspace)
+    → analytics.html              (วิเคราะห์ผลสัมฤทธิ์)
+    → executive.html              (ทัศนะผู้บริหาร)
+    ← index.html                  (หน้าแรก)
+-->
+<html lang="th">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>จัดการวิชาเรียน - KRU Plugin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="mockup.css">
+</head>
+<body class="bg-slate-50 min-h-screen">
+
+<!-- Header Navigation -->
+<div class="max-w-7xl mx-auto px-5 py-6">
+  <div class="bg-white rounded-2xl border shadow-sm p-2 mb-6">
+    <div class="flex gap-2">
+      <a href="courses.html" class="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-all">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+        🚪 พื้นที่คลังข้อมูลและจัดการรายวิชา (Teacher Workspace V7)
+      </a>
+      <a href="executive.html" class="flex-1 flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-sm font-semibold px-5 py-3 rounded-xl transition-all">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
+        📊 ศูนย์วิเคราะห์ภาพรวมระบบ (Executive Dashboard)
+      </a>
+    </div>
+  </div>
+
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-bold text-gray-900">จัดการวิชาเรียน</h1>
+      <p class="text-sm text-gray-500 mt-1">เลือกวิชาเรียนเพื่อจัดการข้อมูลแผนการสอน ข้อสอบ และคะแนน</p>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-2xl border shadow-sm p-4 mb-5">
+    <div class="flex gap-3">
+      <div class="relative flex-1">
+        <svg class="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        <input id="q" type="text" placeholder="ค้นหาวิชา, กลุ่มสาระ, ชั้น, ปีการศึกษา…" oninput="renderCards()"
+          class="w-full pl-10 pr-4 py-2.5 border rounded-xl text-sm bg-gray-50 focus:bg-white focus:ring-2 focus:ring-blue-400 transition-all"/>
+      </div>
+      <button onclick="openM('m-new')" class="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/></svg>
+        เปิดวิชาเรียนใหม่
+      </button>
+    </div>
+  </div>
+
+  <div id="grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+</div>
+
+<!-- Modals -->
+<div id="m-new" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 hidden">
+  <div id="modal-card" class="bg-white rounded-2xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+    <div class="p-6">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-lg font-bold text-gray-900">เปิดวิชาเรียนใหม่</h2>
+        <button onclick="closeM('m-new')" class="text-gray-400 hover:text-gray-600">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      
+      <div class="space-y-4">
+        <div>
+          <label class="text-xs font-medium text-gray-600 mb-1 block">ชื่อวิชาเรียน</label>
+          <input id="nw-name" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400" placeholder="เช่น คณิตศาสตร์ ม.1"/>
+        </div>
+        
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="text-xs font-medium text-gray-600 mb-1 block">กลุ่มสาระ</label>
+            <select id="nw-subj" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400">
+              <option value="mathematics">คณิตศาสตร์</option>
+              <option value="science">วิทยาศาสตร์</option>
+              <option value="language_arts">ภาษาไทย</option>
+              <option value="social_studies">สังคมศึกษา</option>
+              <option value="physical_education">พลศึกษา</option>
+              <option value="arts">ศิลปะ</option>
+              <option value="technology">เทคโนโลยี</option>
+              <option value="foreign_language">ภาษาต่างประเทศ</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs font-medium text-gray-600 mb-1 block">ชั้น</label>
+            <select id="nw-gr" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400">
+              <option value="ม.1">ม.1</option>
+              <option value="ม.2">ม.2</option>
+              <option value="ม.3">ม.3</option>
+              <option value="ม.4">ม.4</option>
+              <option value="ม.5">ม.5</option>
+              <option value="ม.6">ม.6</option>
+            </select>
+          </div>
+        </div>
+        
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
+            <select id="nw-yr" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400">
+              <option value="2567">2567</option>
+              <option value="2566">2566</option>
+              <option value="2565">2565</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
+            <select id="nw-sem" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400">
+              <option value="1">ภาคเรียนที่ 1</option>
+              <option value="2">ภาคเรียนที่ 2</option>
+            </select>
+          </div>
+        </div>
+        
+        <div>
+          <label class="text-xs font-medium text-gray-600 mb-1 block">ประเภทหลักสูตร</label>
+          <select id="nw-program" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400">
+            <option value="ปกติ">ปกติ</option>
+            <option value="MEP">MEP</option>
+            <option value="EP">EP</option>
+          </select>
+        </div>
+        
+        <div>
+          <label class="text-xs font-medium text-gray-600 mb-1 block">ห้องเรียน (กด Enter หรือ , เพื่อเพิ่ม)</label>
+          <input id="nw-classroom-input" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400" placeholder="เช่น ม.1/1"/>
+          <div id="nw-classroom-tags" class="flex flex-wrap gap-2 mt-2"></div>
+        </div>
+      </div>
+      
+      <div class="flex gap-3 mt-6">
+        <button onclick="closeM('m-new')" class="flex-1 px-4 py-2 text-sm font-medium text-gray-600 hover:text-gray-800 transition-colors">ยกเลิก</button>
+        <button onclick="createCourse()" class="flex-1 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors">สร้างวิชาเรียน</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="mockup.js"></script>
+<script>
+// Initialize page
+document.addEventListener('DOMContentLoaded', function() {
+  renderCards();
+});
+</script>
+
+</body>
+</html>

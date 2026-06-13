@@ -1,0 +1,8 @@
+body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.pg{display:none}.pg.on{display:block;animation:fi .22s ease-out}
+.acc-body{max-height:0;overflow:hidden;transition:max-height .35s cubic-bezier(0.4,0,0.2,1)}.acc-body.open{max-height:2800px}
+#modal-card{animation:modalIn .22s cubic-bezier(0.4,0,0.2,1)}@keyframes modalIn{from{opacity:0;transform:scale(0.95) translateY(8px)}to{opacity:1;transform:none}}
+@keyframes fi{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+input,select,textarea{outline:none}
+input:focus,select:focus,textarea:focus{box-shadow:0 0 0 2px #60a5fa}
+.popup-card{animation:popupIn .22s cubic-bezier(0.4,0,0.2,1)}@keyframes popupIn{from{opacity:0;transform:scale(0.95)}to{opacity:1;transform:none}}
