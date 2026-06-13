@@ -76,3 +76,6 @@ run_*.py
 *.test.txt
 pytest.ini
 test-results/
+
+# Documentation files
+*.md
