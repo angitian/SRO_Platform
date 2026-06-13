@@ -59,3 +59,20 @@ temp/
 ข้อมูลทดสอบ/
 backend_logs.txt
 .venv/
+venv/
+
+# Test files and directories
+tests/
+__tests__/
+e2e/
+test-reports/
+test*.py
+test*.md
+debug_*.py
+check_*.py
+setup_*.py
+run_*.py
+*.test.db
+*.test.txt
+pytest.ini
+test-results/
