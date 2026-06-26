@@ -625,3 +625,39 @@ class KeyMigrationLog(Base):
     migrated_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
     reason = Column(Text)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class Classroom(Base):
+    """Classroom model — subject-agnostic, purely structural"""
+    __tablename__ = "classrooms"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=False)
+    name = Column(String(100), nullable=False)  # e.g. "ป.4/1", "ม.1/3"
+    grade_level = Column(Integer, nullable=False)  # 1-12
+    semester = Column(String(20), nullable=False)  # "1", "2", "3"
+    academic_year = Column(String(10), nullable=False)
+    class_size = Column(Integer, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    # Relationships
+    school = relationship("School")
+    teacher = relationship("Teacher")
+    subjects = relationship("ClassroomSubject", back_populates="classroom", cascade="all, delete-orphan")
+
+
+class ClassroomSubject(Base):
+    """Bridge table linking a classroom to one or more subject areas & curriculum years"""
+    __tablename__ = "classroom_subjects"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    classroom_id = Column(UUID(as_uuid=True), ForeignKey("classrooms.id", ondelete="CASCADE"), nullable=False)
+    subject_area = Column(String(100), nullable=False)  # "mathematics", "science", …
+    curriculum_year = Column(Integer, nullable=True)  # 2551, 2560, …
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    # Relationships
+    classroom = relationship("Classroom", back_populates="subjects")

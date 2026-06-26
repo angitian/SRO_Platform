@@ -1,5 +1,61 @@
 import { postgresApi } from "./api";
 
+export interface BulkStudentItem {
+  anonymized_id: string;
+  encrypted_name: string;
+  encrypted_student_id: string;
+  classroom_id: string;
+  encryption_key_version: number;
+}
+
+export interface CurriculumAlignmentItem {
+  strand: string | null;
+  standard_code: string | null;
+  standard_title: string | null;
+  indicator_ids: string[];
+  indicator_texts: string[];
+}
+
+export interface ScannedObjective {
+  objective_text: string;
+  bloom_level: string;
+  confidence_score: number;
+}
+
+export interface ScannedAssessment {
+  assessment_name: string;
+  assessment_type: string;
+  tool_type: string;
+  max_score: number;
+}
+
+export interface FullScanMetadata {
+  subject_area: string | null;
+  grade_label: string | null;
+  grade_level: number | null;
+  academic_level: string | null;
+  academic_year: string | null;
+  semester: string | null;
+  unit_number: number | null;
+  lesson_number: number | null;
+  unit_title: string | null;
+  lesson_title: string | null;
+  suggested_standard_codes: string[];
+  suggested_indicator_numbers: string[];
+  wave_used: number;
+  confidence: Record<string, number>;
+  overall_confidence: number;
+  missing_fields: string[];
+  message: string;
+  curriculum_alignment: CurriculumAlignmentItem | null;
+  learning_objectives: ScannedObjective[];
+  assessments: ScannedAssessment[];
+  teaching_methods: string[];
+  activities: string[];
+  resources_needed: string[];
+  duration_minutes: number | null;
+}
+
 export const kruApi = {
   // ── Analytics endpoints ──
   getHardStats: (courseId: string) =>
@@ -21,9 +77,6 @@ export const kruApi = {
     postgresApi.get(`/analytics/behavioral-scatter/${assessmentId}`),
 
   // ── KRU data endpoints ──
-  getClassrooms: () =>
-    postgresApi.get('kru/classrooms'),
-
   getAssessments: (courseId?: string) =>
     postgresApi.get('kru/assessments', {
       params: courseId ? { course_id: courseId } : undefined,
@@ -63,6 +116,15 @@ export const kruApi = {
     obec_standard_codes?: string[];
     obec_indicator_ids?: string[];
     obec_curriculum_year?: number;
+    pre_scanned_objectives?: ScannedObjective[];
+    pre_scanned_assessments?: ScannedAssessment[];
+    pre_scanned_teaching_methods?: string[];
+    pre_scanned_activities?: string[];
+    pre_scanned_resources_needed?: string[];
+    pre_scanned_duration_minutes?: number;
+    unit_title?: string;
+    unit_number?: number;
+    lesson_number?: number;
   }) =>
     postgresApi.post('kru/extract', payload),
 
@@ -71,6 +133,16 @@ export const kruApi = {
     postgresApi.post('documents/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
+
+  // ── Smart metadata scan (2-Wave Adaptive Chunking) ──
+  scanMetadata: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return postgresApi.post('kru/scan-metadata', fd, {
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
 
   // ── Academic context ──
   getAcademicContexts: (params?: {
@@ -112,6 +184,46 @@ export const kruApi = {
   deleteAcademicContext: (id: string) =>
     postgresApi.delete(`kru/academic-contexts/${id}`),
 
+  // ── Students (encrypted) ──
+  getStudentsByClassroom: (classroomId: string) =>
+    postgresApi.get('kru/students', {
+      params: { classroom_id: classroomId },
+    }),
+
+  updateStudent: (id: string, payload: { encrypted_name?: string; encrypted_student_id?: string }) =>
+    postgresApi.patch(`kru/students/${id}`, payload),
+
+  deleteStudent: (id: string) =>
+    postgresApi.delete(`kru/students/${id}`),
+
+  bulkCreateStudents: (payload: { items: BulkStudentItem[] }) =>
+    postgresApi.post('kru/students/bulk', payload),
+
+  // ── Classrooms (V2.8) ──
+  createClassroom: (payload: {
+    name: string;
+    grade_level: number;
+    semester: string;
+    academic_year: string;
+    class_size?: number;
+  }) =>
+    postgresApi.post('kru/classrooms', payload),
+
+  getClassrooms: (params?: { academic_year?: string; semester?: string }) =>
+    postgresApi.get('kru/classrooms', { params }),
+
+  updateClassroom: (id: string, payload: {
+    name?: string;
+    grade_level?: number;
+    semester?: string;
+    academic_year?: string;
+    class_size?: number;
+  }) =>
+    postgresApi.patch(`kru/classrooms/${id}`, payload),
+
+  deleteClassroom: (id: string) =>
+    postgresApi.delete(`kru/classrooms/${id}`),
+
   // ── Lesson plans ──
   getLessonPlans: (academicContextId?: string) =>
     postgresApi.get('kru/lesson-plans', {
@@ -135,4 +247,16 @@ export const kruApi = {
     postgresApi.get('documents', {
       params: projectId ? { project_id: projectId } : undefined,
     }),
+
+  deleteDocument: (id: string) =>
+    postgresApi.delete(`documents/${id}`),
+
+  verifyLessonPlan: (id: string) =>
+    postgresApi.put(`kru/lesson-plans/${id}/verify`, {}),
+
+  reExtractLessonPlan: (id: string) =>
+    postgresApi.post(`kru/lesson-plans/${id}/re-extract`, {}),
+
+  deleteLessonPlan: (id: string) =>
+    postgresApi.delete(`kru/lesson-plans/${id}`),
 };

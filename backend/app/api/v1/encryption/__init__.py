@@ -3,6 +3,7 @@ Encryption API Router for Key Management
 """
 import base64
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
@@ -34,7 +35,17 @@ async def generate_teacher_key(
     result = await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
     teacher = result.scalar_one_or_none()
     if not teacher:
-        raise HTTPException(404, "Teacher profile not found")
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "error": "Teacher profile not found",
+                "message": "คุณต้องสร้าง Teacher Profile ก่อนจึงจะสามารถสร้าง Teacher Key ได้",
+                "action": "สร้าง Teacher Profile ก่อน",
+                "link": "/plugins/kru/profile",
+                "requires_profile": True
+            }
+        )
 
     key = encryption_service.generate_key()
     key_hash = encryption_service.hash_key(key)
@@ -68,20 +79,25 @@ async def generate_teacher_key(
 
 
 class VerifyKeyRequest(BaseModel):
-    teacher_id: UUID
     key_b64: str
 
 
 @router.post("/teacher-key/verify")
 async def verify_teacher_key(
     body: VerifyKeyRequest,
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Verify if key is valid for teacher"""
+    """Verify if key is valid for current teacher"""
+    result = await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
+    teacher = result.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(404, "Teacher profile not found")
+
     key = base64.b64decode(body.key_b64)
     result = await db.execute(
         select(TeacherEncryptionKey).where(
-            TeacherEncryptionKey.teacher_id == body.teacher_id,
+            TeacherEncryptionKey.teacher_id == teacher.id,
             TeacherEncryptionKey.is_active == True
         )
     )

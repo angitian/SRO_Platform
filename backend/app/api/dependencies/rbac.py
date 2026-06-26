@@ -7,13 +7,23 @@ from sqlalchemy import select, text
 from typing import Optional
 
 from app.config.database import get_db
+from app.config.settings import settings
 from app.api.deps import get_current_active_user
 from app.models.user import User
 from plugins.kru.models import Teacher, School, TeacherClassroomAssignment
 
 
 async def _inject_user_context(db: AsyncSession, user_id: str):
-    """ตั้งค่า PostgreSQL session variable สำหรับ RLS"""
+    """ตั้งค่า PostgreSQL session variable สำหรับ RLS (no-op on non-PostgreSQL)"""
+    try:
+        conn = await db.connection()
+        if getattr(conn, "dialect", None) and conn.dialect.name != "postgresql":
+            return
+        elif "postgresql" not in settings.database_url:
+            return
+    except Exception:
+        if "postgresql" not in settings.database_url:
+            return
     await db.execute(
         text("SELECT set_config('app.current_user_id', :uid, true)"),
         {"uid": str(user_id)}

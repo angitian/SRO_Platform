@@ -1,0 +1,289 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import { kruApi } from "@/lib/kru-api";
+import { SUBJECT_TH } from "@/lib/constants/kru-education";
+
+// ── Types ───────────────────────────────────────────────────────────────────
+export interface OBECSelection {
+  strandName: string;
+  curriculumYear: number;
+  standardCode: string;
+  indicatorIds: string[];
+}
+
+export interface OBECSelectorProps {
+  subject: string;
+  grade: string;
+  value: OBECSelection;
+  onChange: (selection: OBECSelection) => void;
+  disabled?: boolean;
+  suggestedStandardCode?: string;
+  suggestedIndicatorNumbers?: string[];
+}
+
+// ── Component ───────────────────────────────────────────────────────────────
+export default function OBECSelector({
+  subject,
+  grade,
+  value,
+  onChange,
+  disabled = false,
+  suggestedStandardCode,
+  suggestedIndicatorNumbers,
+}: OBECSelectorProps) {
+  const [availableStrands, setAvailableStrands] = useState<{ name: string; year: number }[]>([]);
+  const [loadingStrands, setLoadingStrands] = useState(false);
+
+  const [availableStandards, setAvailableStandards] = useState<{ code: string; name: string }[]>([]);
+  const [availableIndicators, setAvailableIndicators] = useState<{
+    id: string;
+    number: string;
+    desc: string;
+    standardCode: string;
+  }[]>([]);
+
+  // Load strands whenever subject / grade change
+  useEffect(() => {
+    let cancelled = false;
+    async function loadStrands() {
+      setLoadingStrands(true);
+      onChange({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
+      setAvailableStandards([]);
+      setAvailableIndicators([]);
+      try {
+        const subjectTh = SUBJECT_TH[subject] || subject;
+        const res = await kruApi.getOBECIndicators(subjectTh, grade);
+        const items: any[] = res.data?.items || [];
+        const strandMap = new Map<string, number>();
+        for (const it of items) {
+          if (it.strand_name && !strandMap.has(it.strand_name)) {
+            strandMap.set(it.strand_name, it.curriculum_year);
+          }
+        }
+        if (!cancelled) {
+          const strands = [...strandMap.entries()].map(([name, year]) => ({ name, year }));
+          setAvailableStrands(strands);
+
+          // Auto-select strand from suggested standard code
+          if (suggestedStandardCode && !value.strandName && items.length > 0) {
+            const norm = suggestedStandardCode.replace(/\s+/g, '').trim();
+            const match = items.find((it: any) =>
+              it.standard_code && it.standard_code.replace(/\s+/g, '').trim() === norm
+            );
+            if (match && match.strand_name) {
+              onChange({
+                strandName: match.strand_name,
+                curriculumYear: match.curriculum_year || 2560,
+                standardCode: "",
+                indicatorIds: [],
+              });
+            }
+          }
+        }
+      } catch {
+        if (!cancelled) setAvailableStrands([]);
+      } finally {
+        if (!cancelled) setLoadingStrands(false);
+      }
+    }
+    loadStrands();
+    return () => { cancelled = true; };
+  }, [subject, grade, suggestedStandardCode]);
+
+  // Load indicators (and derive standards) when strand changes
+  useEffect(() => {
+    let cancelled = false;
+    async function loadIndicators() {
+      onChange({ ...value, standardCode: "", indicatorIds: [] });
+      setAvailableStandards([]);
+      setAvailableIndicators([]);
+      if (!value.strandName) return;
+      try {
+        const subjectTh = SUBJECT_TH[subject] || subject;
+        const res = await kruApi.getOBECIndicators(subjectTh, grade, undefined, undefined, value.strandName);
+        const items: any[] = res.data?.items || [];
+        if (!cancelled) {
+          const stdMap = new Map<string, string>();
+          const indList: { id: string; number: string; desc: string; standardCode: string }[] = [];
+          const seenIds = new Set<string>();
+          for (const it of items) {
+            stdMap.set(it.standard_code, it.strand_name || it.standard_code);
+            if (!seenIds.has(it.indicator_group_id)) {
+              seenIds.add(it.indicator_group_id);
+              indList.push({
+                id: it.indicator_group_id,
+                number: it.indicator_number,
+                desc: it.indicator_description,
+                standardCode: it.standard_code,
+              });
+            }
+          }
+          const standards = Array.from(stdMap.entries()).map(([code, name]) => ({ code, name }));
+          setAvailableStandards(standards);
+          setAvailableIndicators(indList);
+
+          // Auto-select standard and indicators from suggestions
+          let autoStandard = "";
+          let autoIndicators: string[] = [];
+
+          if (suggestedStandardCode && !value.standardCode) {
+            const norm = suggestedStandardCode.replace(/\s+/g, '').trim();
+            const stdMatch = standards.find(s => s.code.replace(/\s+/g, '').trim() === norm);
+            if (stdMatch) autoStandard = stdMatch.code;
+          }
+
+          if (suggestedIndicatorNumbers?.length && !value.indicatorIds.length && autoStandard) {
+            autoIndicators = indList
+              .filter((ind: any) => 
+                suggestedIndicatorNumbers.includes(ind.number) && 
+                ind.standardCode === autoStandard
+              )
+              .map((ind: any) => ind.id);
+          }
+
+          if (autoStandard || autoIndicators.length) {
+            onChange({
+              ...value,
+              standardCode: autoStandard || value.standardCode,
+              indicatorIds: autoIndicators.length ? autoIndicators : value.indicatorIds,
+            });
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setAvailableStandards([]);
+          setAvailableIndicators([]);
+        }
+      }
+    }
+    loadIndicators();
+    return () => { cancelled = true; };
+  }, [value.strandName, subject, grade, suggestedStandardCode]);
+
+  // Determine curriculumYear from selected strand
+  const curriculumYear = availableStrands.find(s => s.name === value.strandName)?.year || 2560;
+
+  // Sync curriculumYear back to parent when strand changes
+  useEffect(() => {
+    if (value.strandName && value.curriculumYear !== curriculumYear) {
+      onChange({ ...value, curriculumYear });
+    }
+  }, [curriculumYear, value.strandName]);
+
+  const visibleIndicators = availableIndicators.filter(
+    ind => !value.standardCode || ind.standardCode === value.standardCode
+  );
+
+  const allVisibleSelected = visibleIndicators.length > 0 && visibleIndicators.every(ind =>
+    value.indicatorIds.includes(ind.id)
+  );
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      onChange({
+        ...value,
+        indicatorIds: value.indicatorIds.filter(id => !visibleIndicators.some(v => v.id === id)),
+      });
+    } else {
+      onChange({
+        ...value,
+        indicatorIds: [...new Set([...value.indicatorIds, ...visibleIndicators.map(v => v.id)])],
+      });
+    }
+  };
+
+  const toggleIndicator = (id: string) => {
+    const checked = value.indicatorIds.includes(id);
+    onChange({
+      ...value,
+      indicatorIds: checked
+        ? value.indicatorIds.filter(x => x !== id)
+        : [...value.indicatorIds, id],
+    });
+  };
+
+  const hasSuggestions = Boolean(suggestedStandardCode || suggestedIndicatorNumbers?.length);
+
+  return (
+    <div className="pt-2 border-t border-gray-100">
+      <div className="flex items-center gap-2 mb-2">
+        <p className="text-xs font-semibold text-purple-700">📋 ผูกตัวชี้วัดหลักสูตร OBEC</p>
+        {hasSuggestions && (
+          <span className="text-[10px] bg-purple-100 text-purple-600 px-1.5 py-0.5 rounded-full">🤖 สกัดอัตโนมัติ</span>
+        )}
+      </div>
+      <div className="space-y-2">
+        {/* Strand */}
+        <div>
+          <label className="block text-xs font-medium text-gray-500 mb-1">สาระ</label>
+          <select
+            value={value.strandName}
+            onChange={e => onChange({ ...value, strandName: e.target.value, standardCode: "", indicatorIds: [] })}
+            disabled={disabled || loadingStrands || availableStrands.length === 0}
+            className="w-full border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <option value="">{loadingStrands ? "กำลังโหลด…" : "— เลือกสาระ —"}</option>
+            {availableStrands.map(s => (
+              <option key={s.name} value={s.name}>{s.name} ({s.year})</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Standard */}
+        <div>
+          <label className="block text-xs font-medium text-gray-500 mb-1">มาตรฐาน</label>
+          <select
+            value={value.standardCode}
+            onChange={e => onChange({ ...value, standardCode: e.target.value, indicatorIds: [] })}
+            disabled={disabled || !value.strandName || availableStandards.length === 0}
+            className="w-full border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <option value="">— เลือกมาตรฐาน —</option>
+            {availableStandards.map(std => (
+              <option key={std.code} value={std.code}>{std.code} — {std.name}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Indicators */}
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-xs font-medium text-gray-500">ตัวชี้วัด (เลือกได้หลายข้อ)</label>
+            {visibleIndicators.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                className="text-[11px] text-purple-600 hover:text-purple-800 font-medium"
+              >
+                {allVisibleSelected ? "ยกเลิกทั้งหมด" : "เลือกทั้งหมด"}
+              </button>
+            )}
+          </div>
+          <div className="border rounded-lg p-2 max-h-32 overflow-y-auto space-y-1 bg-gray-50">
+            {visibleIndicators.map(ind => {
+              const checked = value.indicatorIds.includes(ind.id);
+              return (
+                <label key={ind.id} className="flex items-start gap-2 cursor-pointer hover:bg-white rounded px-1 py-0.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleIndicator(ind.id)}
+                    className="mt-0.5 w-3.5 h-3.5 text-purple-600 rounded border-gray-300"
+                  />
+                  <span className="text-xs text-gray-700 leading-tight">{ind.number}: {ind.desc}</span>
+                </label>
+              );
+            })}
+            {visibleIndicators.length === 0 && (
+              <p className="text-xs text-gray-400 px-1">เลือกสาระและมาตรฐานก่อน</p>
+            )}
+          </div>
+          {value.indicatorIds.length > 0 && (
+            <p className="text-xs text-purple-600 mt-1">เลือกแล้ว {value.indicatorIds.length} ตัวชี้วัด</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

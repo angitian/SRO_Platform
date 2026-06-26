@@ -122,7 +122,7 @@ class GeminiProvider(LLMProvider):
                 "generationConfig": {
                     "temperature": 0.7,
                     "maxOutputTokens": 2000,
-                    "responseMimeType": "text/plain"
+                    "responseMimeType": "application/json"
                 }
             }
             

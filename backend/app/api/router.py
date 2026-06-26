@@ -144,13 +144,11 @@ async def rate_limit_middleware(request: Request, call_next):
 
 def configure_middleware(app):
     """Configure all middleware"""
-    # Configure CORS
-    configure_cors(app)
-    
-    # Add middleware in correct order
-    app.middleware("http")(log_requests)
-    app.middleware("http")(add_security_headers)
+    # CORS is now configured in main.py at app level
+    # Add inner middleware first (they run last in request, first in response)
     app.middleware("http")(rate_limit_middleware)
+    app.middleware("http")(add_security_headers)
+    app.middleware("http")(log_requests)
 
 
 # Exception handlers
@@ -158,14 +156,30 @@ def configure_middleware(app):
 
 async def http_exception_handler(request: Request, exc: HTTPException):
     """Handle HTTP exceptions"""
+    origin = request.headers.get("origin", "")
+    allowed_origins = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3005",
+        "http://127.0.0.1:3005",
+        "http://localhost:51097",
+        "http://127.0.0.1:51097",
+    ]
+    cors_headers = {}
+    if origin in allowed_origins:
+        cors_headers["Access-Control-Allow-Origin"] = origin
+        cors_headers["Access-Control-Allow-Credentials"] = "true"
+
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "success": False,
             "error": exc.detail,
+            "detail": exc.detail,
             "status_code": exc.status_code,
             "path": str(request.url.path)
-        }
+        },
+        headers=cors_headers,
     )
 
 
@@ -193,15 +207,31 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 async def general_exception_handler(request: Request, exc: Exception):
     """Handle general exceptions"""
     logger.error(f"Unhandled exception: {exc}", exc_info=True)
-    
+
+    origin = request.headers.get("origin", "")
+    cors_headers = {}
+    allowed_origins = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3005",
+        "http://127.0.0.1:3005",
+        "http://localhost:51097",
+        "http://127.0.0.1:51097",
+    ]
+    if origin in allowed_origins:
+        cors_headers["Access-Control-Allow-Origin"] = origin
+        cors_headers["Access-Control-Allow-Credentials"] = "true"
+
     return JSONResponse(
         status_code=500,
         content={
             "success": False,
             "error": "Internal server error",
+            "detail": "Internal server error",
             "status_code": 500,
             "path": str(request.url.path)
-        }
+        },
+        headers=cors_headers,
     )
 
 

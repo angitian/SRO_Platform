@@ -4,6 +4,7 @@ FastAPI Application for SRO App V2
 """
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.config.settings import settings
@@ -48,9 +49,27 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Configure middleware and exception handlers
+# Configure middleware and exception handlers FIRST (they become inner layers)
 configure_middleware(app)
 configure_exception_handlers(app)
+
+# CORS must be added LAST via add_middleware so it becomes the outermost layer.
+# Starlette reverses the middleware list when building the stack, so the LAST
+# add_middleware call = FIRST to process requests = OUTERMOST.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3005",
+        "http://127.0.0.1:3005",
+        "http://127.0.0.1:51097",
+        "http://localhost:51097"
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 # Include API router
 app.include_router(api_router)

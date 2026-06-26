@@ -10,7 +10,7 @@ export default defineConfig({
     ["html"],
     ["json", { outputFile: "test-results/results.json" }],
     ["junit", { outputFile: "test-results/junit.xml" }],
-    ["./e2e/reporters/markdown-reporter.js"],
+    ["list"],
   ],
   timeout: 45_000,
   use: {

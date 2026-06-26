@@ -7,6 +7,7 @@ Reference: docs/API_DOCUMENTATION.md#authentication-endpoints
 Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
 
+import io
 import logging
 from typing import Dict, List, Optional, Any, Tuple, Union
 from datetime import datetime, timezone
@@ -17,6 +18,53 @@ import mimetypes
 from .schemas import validate_lesson_plan_content
 
 logger = logging.getLogger(__name__)
+
+
+def extract_text_from_bytes(content: bytes, filename: str) -> str:
+    """Synchronous text extraction from file bytes (PDF/DOCX/TXT)."""
+    fname = (filename or "").lower()
+
+    if fname.endswith(".pdf"):
+        try:
+            import fitz  # pymupdf
+            doc = fitz.open(stream=content, filetype="pdf")
+            text = "\n".join(page.get_text() for page in doc)
+            doc.close()
+            return text
+        except ImportError:
+            logger.warning("PyMuPDF not installed; cannot read PDF")
+            return ""
+        except Exception as e:
+            logger.warning("extract_text_from_bytes PDF failed: %s", e)
+            return ""
+
+    if fname.endswith(".docx"):
+        try:
+            from docx import Document
+            doc = Document(io.BytesIO(content))
+            return "\n".join(p.text for p in doc.paragraphs)
+        except ImportError:
+            logger.warning("python-docx not installed; cannot read DOCX")
+            return ""
+        except Exception as e:
+            logger.warning("extract_text_from_bytes DOCX failed: %s", e)
+            return ""
+
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        return content.decode("utf-8", errors="ignore")
+
+
+def extract_text_from_path(file_path: Union[str, Path]) -> str:
+    """Synchronous text extraction from a file path."""
+    path = Path(file_path)
+    try:
+        content = path.read_bytes()
+    except Exception as e:
+        logger.warning("extract_text_from_path failed to read %s: %s", path, e)
+        return ""
+    return extract_text_from_bytes(content, path.name)
 
 
 @dataclass
@@ -310,39 +358,25 @@ class KRUDocumentProcessor:
             return "", {"error": str(e)}
     
     async def _process_pdf(self, file_path: Union[str, Path]) -> Tuple[str, Dict[str, Any]]:
-        """Process PDF file"""
+        """Process PDF file using PyMuPDF (fitz)."""
         try:
-            # Placeholder for PDF processing
-            # In real implementation, would use libraries like PyPDF2, pdfplumber, or pdfminer
-            
-            content = f"""
-            Sample PDF content from {file_path}
-            
-            แผนการสอนวิชาคณิตศาสตร์
-            ชั้นประถมศึกษาปีที่ 4
-            
-            วัตถุประสงค์การเรียนรู้:
-            1. นักเรียนสามารถบอกค่าประจำตัวของรูปสี่เหลี่ยมจัตุรัสได้
-            2. นักเรียนสามารถคำนวณพื้นที่ของรูปสี่เหลี่ยมจัตุรัสได้
-            
-            กิจกรรมการเรียนรู้:
-            1. นำเสนอตัวอย่างรูปสี่เหลี่ยมจัตุรัสในชีวิตประจำวัน
-            2. ฝึกปฏิบัติการคำนวณพื้นที่
-            
-            การประเมินผล:
-            - การสังเกตพฤติกรรมการเรียนรู้
-            - การทำแบบฝึกหัด
-            """
-            
+            import fitz  # pymupdf
+            doc = fitz.open(str(file_path))
+            pages = []
+            for page in doc:
+                pages.append(page.get_text())
+            doc.close()
+            content = "\n".join(pages)
             metadata = {
                 "file_type": "pdf",
-                "pages": 1,
+                "pages": len(pages),
                 "has_images": False,
                 "extracted_at": datetime.now(timezone.utc).isoformat()
             }
-            
             return content, metadata
-        
+        except ImportError:
+            logger.error("PyMuPDF (fitz) not installed. Install with: pip install pymupdf")
+            return "", {"error": "PyMuPDF not installed"}
         except Exception as e:
             logger.error(f"Failed to process PDF: {e}")
             return "", {"error": str(e)}
@@ -385,33 +419,21 @@ class KRUDocumentProcessor:
             return "", {"error": str(e)}
     
     async def _process_docx(self, file_path: Union[str, Path]) -> Tuple[str, Dict[str, Any]]:
-        """Process DOCX file"""
+        """Process DOCX file using python-docx."""
         try:
-            # Placeholder for DOCX processing
-            # In real implementation, would use python-docx library
-            
-            content = f"""
-            Sample DOCX content from {file_path}
-            
-            แผนการสอนวิชาภาษาไทย
-            ชั้นประถมศึกษาปีที่ 3
-            
-            วัตถุประสงค์:
-            1. นักเรียนอ่านคำศัพท์คำว่า "สัตว์" และคำที่เกี่ยวข้องได้
-            2. นักเรียนเขียนคำศัพท์ที่เกี่ยวกับสัตว์ได้อย่างถูกต้อง
-            
-            กิจกรรม:
-            1. การอ่านเรื่องเกี่ยวกับสัตว์
-            2. การฝึกเขียนคำศัพท์
-            """
-            
+            from docx import Document
+            doc = Document(str(file_path))
+            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            content = "\n".join(paragraphs)
             metadata = {
                 "file_type": "docx",
+                "paragraphs": len(paragraphs),
                 "extracted_at": datetime.now(timezone.utc).isoformat()
             }
-            
             return content, metadata
-        
+        except ImportError:
+            logger.error("python-docx not installed. Install with: pip install python-docx")
+            return "", {"error": "python-docx not installed"}
         except Exception as e:
             logger.error(f"Failed to process DOCX: {e}")
             return "", {"error": str(e)}
@@ -571,10 +593,93 @@ class KRUDocumentProcessor:
             logger.error(f"Failed to calculate confidence score: {e}")
             return 0.0
     
+    # ── Selective page extraction for Adaptive Chunking Pipeline ──
+
+    async def extract_pages(
+        self,
+        file_path: Union[str, Path],
+        start_page: int = 0,
+        end_page: int = 2
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        Extract text from a specific page range of a document.
+        Supports PDF (via PyMuPDF) and DOCX (via python-docx).
+        Returns (text, metadata).
+        """
+        path = Path(file_path)
+        suffix = path.suffix.lower()
+
+        if suffix == ".pdf":
+            return await self._extract_pdf_pages(file_path, start_page, end_page)
+        elif suffix in (".docx", ".doc"):
+            return await self._extract_docx_pages(file_path, start_page, end_page)
+        elif suffix == ".txt":
+            return await self._process_text(file_path)
+        else:
+            return "", {"error": f"Unsupported format for page extraction: {suffix}"}
+
+    async def _extract_pdf_pages(
+        self,
+        file_path: Union[str, Path],
+        start_page: int,
+        end_page: int
+    ) -> Tuple[str, Dict[str, Any]]:
+        """Extract text from specific PDF page range using PyMuPDF."""
+        try:
+            import fitz
+            doc = fitz.open(str(file_path))
+            total_pages = len(doc)
+            actual_end = min(end_page, total_pages)
+            pages_text = []
+            for i in range(start_page, actual_end):
+                page = doc.load_page(i)
+                pages_text.append(page.get_text())
+            doc.close()
+            return "\n".join(pages_text), {
+                "file_type": "pdf",
+                "total_pages": total_pages,
+                "extracted_pages": f"{start_page}-{actual_end - 1}",
+                "extracted_at": datetime.now(timezone.utc).isoformat()
+            }
+        except ImportError:
+            return "", {"error": "PyMuPDF not installed"}
+        except Exception as e:
+            return "", {"error": str(e)}
+
+    async def _extract_docx_pages(
+        self,
+        file_path: Union[str, Path],
+        start_page: int,
+        end_page: int
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        Approximate page extraction for DOCX.
+        DOCX has no true pagination; we estimate ~40 paragraphs ≈ 2 pages.
+        """
+        try:
+            from docx import Document
+            doc = Document(str(file_path))
+            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            # Rough approximation: ~20 paragraphs per page
+            approx_chars_per_page = 2000
+            start_idx = start_page * 20
+            end_idx = end_page * 20
+            selected = paragraphs[start_idx:end_idx]
+            return "\n".join(selected), {
+                "file_type": "docx",
+                "total_paragraphs": len(paragraphs),
+                "extracted_paragraphs": f"{start_idx}-{end_idx}",
+                "extracted_at": datetime.now(timezone.utc).isoformat()
+            }
+        except ImportError:
+            return "", {"error": "python-docx not installed"}
+        except Exception as e:
+            return "", {"error": str(e)}
+
     def get_supported_formats(self) -> List[str]:
         """Get list of supported file formats"""
         return list(self.supported_formats.keys())
-    
+
     def is_format_supported(self, file_path: Union[str, Path]) -> bool:
         """Check if file format is supported"""
         file_type = mimetypes.guess_type(str(file_path))[0]

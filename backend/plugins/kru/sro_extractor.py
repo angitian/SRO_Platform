@@ -9,7 +9,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 
 import logging
 import re
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from enum import Enum
@@ -579,85 +579,71 @@ class KRUSROExtractor:
         else:
             return "unsatisfactory"
     
-    def _calculate_objective_confidence(self, text: str, bloom_level: Optional[LearningOutcomeLevel]) -> float:
-        """Calculate confidence score for learning objective"""
+    def _calculate_confidence(
+        self,
+        text: str,
+        length_range: Tuple[int, int],
+        keywords: List[str],
+        keyword_boost: float = 0.2,
+        bloom_level: Optional[LearningOutcomeLevel] = None,
+    ) -> float:
+        """Generic confidence score based on length, keywords, and optional Bloom level."""
         confidence = 0.5
-        
-        # Length factor
-        if 20 <= len(text) <= 200:
+
+        min_len, max_len = length_range
+        if min_len <= len(text) <= max_len:
             confidence += 0.2
-        
-        # Bloom's level factor
+
         if bloom_level:
             confidence += 0.2
-        
-        # Action verb presence
-        action_verbs = ['จะ', 'สามารถ', 'ควร', 'ต้อง', 'should', 'will', 'can', 'be able to']
-        if any(verb in text.lower() for verb in action_verbs):
-            confidence += 0.1
-        
+
+        if any(kw in text.lower() for kw in keywords):
+            confidence += keyword_boost
+
         return min(1.0, confidence)
-    
+
+    def _calculate_objective_confidence(self, text: str, bloom_level: Optional[LearningOutcomeLevel]) -> float:
+        """Calculate confidence score for learning objective"""
+        return self._calculate_confidence(
+            text,
+            (20, 200),
+            ['จะ', 'สามารถ', 'ควร', 'ต้อง', 'should', 'will', 'can', 'be able to'],
+            keyword_boost=0.1,
+            bloom_level=bloom_level,
+        )
+
     def _calculate_assessment_confidence(self, text: str) -> float:
         """Calculate confidence score for assessment item"""
-        confidence = 0.5
-        
-        # Length factor
-        if 15 <= len(text) <= 150:
-            confidence += 0.2
-        
-        # Question indicators
-        question_indicators = ['?', 'ทำไม', 'อะไร', 'what', 'why', 'how', 'explain', 'describe']
-        if any(indicator in text.lower() for indicator in question_indicators):
-            confidence += 0.2
-        
-        return min(1.0, confidence)
-    
+        return self._calculate_confidence(
+            text,
+            (15, 150),
+            ['?', 'ทำไม', 'อะไร', 'what', 'why', 'how', 'explain', 'describe'],
+        )
+
     def _calculate_activity_confidence(self, text: str) -> float:
         """Calculate confidence score for teaching activity"""
-        confidence = 0.5
-        
-        # Length factor
-        if 10 <= len(text) <= 100:
-            confidence += 0.2
-        
-        # Action verb presence
-        action_verbs = ['ทำ', 'ดำเนินการ', 'ให้', 'do', 'conduct', 'provide', 'facilitate']
-        if any(verb in text.lower() for verb in action_verbs):
-            confidence += 0.2
-        
-        return min(1.0, confidence)
-    
+        return self._calculate_confidence(
+            text,
+            (10, 100),
+            ['ทำ', 'ดำเนินการ', 'ให้', 'do', 'conduct', 'provide', 'facilitate'],
+        )
+
     def _calculate_resource_confidence(self, text: str) -> float:
         """Calculate confidence score for learning resource"""
-        confidence = 0.5
-        
-        # Length factor
-        if 5 <= len(text) <= 50:
-            confidence += 0.2
-        
-        # Specific resource indicators
-        resource_indicators = ['หนังสือ', 'คอม', 'กระดาษ', 'จอ', 'book', 'computer', 'paper', 'screen']
-        if any(indicator in text.lower() for indicator in resource_indicators):
-            confidence += 0.2
-        
-        return min(1.0, confidence)
-    
+        return self._calculate_confidence(
+            text,
+            (5, 50),
+            ['หนังสือ', 'คอม', 'กระดาษ', 'จอ', 'book', 'computer', 'paper', 'screen'],
+        )
+
     def _calculate_performance_confidence(self, text: str) -> float:
         """Calculate confidence score for student performance"""
-        confidence = 0.5
-        
-        # Length factor
-        if 5 <= len(text) <= 30:
-            confidence += 0.2
-        
-        # Performance level indicators
-        level_indicators = ['ดี', 'พอใช้', 'ปรับปรุง', 'good', 'satisfactory', 'improvement']
-        if any(indicator in text.lower() for indicator in level_indicators):
-            confidence += 0.2
-        
-        return min(1.0, confidence)
-    
+        return self._calculate_confidence(
+            text,
+            (5, 30),
+            ['ดี', 'พอใช้', 'ปรับปรุง', 'good', 'satisfactory', 'improvement'],
+        )
+
     def _calculate_relationship_confidence(self, match, source_sro: ExtractedSRO, target_sro: ExtractedSRO) -> float:
         """Calculate confidence score for relationship"""
         confidence = 0.5

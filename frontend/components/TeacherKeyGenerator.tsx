@@ -1,17 +1,28 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { postgresApi } from "@/lib/api";
 import { keyStorage } from "@/lib/keyStorage";
 
+interface TeacherKeyError {
+  message?: string;
+  action?: string;
+  link?: string;
+  requires_profile?: boolean;
+}
+
 export function TeacherKeyGenerator() {
+  const router = useRouter();
   const [key, setKey] = useState<string | null>(null);
   const [keyVersion, setKeyVersion] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [errorData, setErrorData] = useState<TeacherKeyError | null>(null);
 
   const handleGenerate = async () => {
     setError("");
+    setErrorData(null);
     setLoading(true);
     try {
       const response = await postgresApi.post("/encryption/teacher-key/generate");
@@ -20,11 +31,18 @@ export function TeacherKeyGenerator() {
       setKeyVersion(data.key_version);
 
       // Save to localStorage
-      // We store with a generic "current_teacher" key since we don't have teacherId here
       keyStorage.storeTeacherKey("current", data.key, data.key_version);
     } catch (err: any) {
       console.error("Failed to generate key:", err);
-      setError(err.response?.data?.detail || "ไม่สามารถสร้าง key ได้");
+      const data = err.response?.data;
+      const errorInfo: TeacherKeyError = {
+        message: data?.message || data?.detail || "ไม่สามารถสร้าง key ได้",
+        action: data?.action,
+        link: data?.link,
+        requires_profile: data?.requires_profile
+      };
+      setError(errorInfo.message || "ไม่สามารถสร้าง key ได้");
+      setErrorData(errorInfo);
     } finally {
       setLoading(false);
     }
@@ -49,8 +67,25 @@ export function TeacherKeyGenerator() {
       </p>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm">
-          {error}
+        <div className={`border rounded-lg p-3 text-sm ${errorData?.requires_profile === false ? "bg-blue-50 border-blue-200 text-blue-700" : "bg-red-50 border-red-200 text-red-700"}`}>
+          <p className="mb-2">{error}</p>
+          {errorData?.link && (
+            <button
+              onClick={() => errorData.link && router.push(errorData.link)}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-sm py-2 rounded-lg transition-colors"
+            >
+              {errorData.action || "สร้าง Teacher Profile"}
+            </button>
+          )}
+          {errorData?.link === undefined && errorData?.action && (
+            <button
+              onClick={handleGenerate}
+              disabled={loading}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium text-sm py-2 rounded-lg transition-colors"
+            >
+              {errorData.action}
+            </button>
+          )}
         </div>
       )}
 

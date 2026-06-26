@@ -20,6 +20,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { kruApi } from "@/lib/kru-api";
+import { SUBJECT_TH, SUBJECT_ICON, GRADE_MAP, THIS_YEAR_BE, YEAR_OPTIONS } from "@/lib/constants/kru-education";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface Course {
@@ -38,51 +39,13 @@ interface Course {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-const SUBJECT_TH: Record<string, string> = {
-  mathematics: "คณิตศาสตร์",
-  science: "วิทยาศาสตร์",
-  language_arts: "ภาษาไทย",
-  social_studies: "สังคมศึกษา",
-  physical_education: "พลศึกษา",
-  arts: "ศิลปะ",
-  music: "ดนตรี",
-  technology: "เทคโนโลยี",
-  foreign_language: "ภาษาต่างประเทศ",
-};
 
-const SUBJECT_ICON: Record<string, string> = {
-  mathematics: "📘",
-  science: "🔬",
-  language_arts: "📕",
-  social_studies: "🌍",
-  physical_education: "⚽",
-  arts: "🎨",
-  music: "🎵",
-  technology: "💻",
-  foreign_language: "🌐",
-};
-
-const THIS_YEAR_BE = (new Date().getFullYear() + 543).toString();
-const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) =>
-  (parseInt(THIS_YEAR_BE) - i).toString()
-);
-
-const GRADE_MAP: Record<string, { academic_level: string; grade_level: number }> = {
-  "อ.1": { academic_level: "kindergarten", grade_level: 1 },
-  "อ.2": { academic_level: "kindergarten", grade_level: 2 },
-  "อ.3": { academic_level: "kindergarten", grade_level: 3 },
-  "ป.1": { academic_level: "primary", grade_level: 1 },
-  "ป.2": { academic_level: "primary", grade_level: 2 },
-  "ป.3": { academic_level: "primary", grade_level: 3 },
-  "ป.4": { academic_level: "primary", grade_level: 4 },
-  "ป.5": { academic_level: "primary", grade_level: 5 },
-  "ป.6": { academic_level: "primary", grade_level: 6 },
-  "ม.1": { academic_level: "lower_secondary", grade_level: 7 },
-  "ม.2": { academic_level: "lower_secondary", grade_level: 8 },
-  "ม.3": { academic_level: "lower_secondary", grade_level: 9 },
-  "ม.4": { academic_level: "upper_secondary", grade_level: 10 },
-  "ม.5": { academic_level: "upper_secondary", grade_level: 11 },
-  "ม.6": { academic_level: "upper_secondary", grade_level: 12 },
+const gradeLabel = (gl: number | null, al: string | null): string => {
+  if (!gl) return "ป.1";
+  if (al === "kindergarten") return `อ.${gl}`;
+  if (al === "primary") return `ป.${gl}`;
+  if (al === "lower_secondary" || al === "upper_secondary") return `ม.${gl - 6}`;
+  return `ป.${gl}`;
 };
 
 function getCourseStatus(course: Course): { label: string; color: string; bg: string } {
@@ -142,12 +105,12 @@ export default function CourseLibraryPage() {
           id: item.id,
           name: item.name,
           subject: item.subject_area,
-          grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+          grade: gradeLabel(item.grade_level, item.academic_level),
           year: item.academic_year || THIS_YEAR_BE,
           semester: item.semester || "1",
           studentCount: item.class_size || 0,
-          plans: 0,
-          verifiedPlans: 0,
+          plans: item.lesson_plans_count || 0,
+          verifiedPlans: item.verified_lesson_plans_count || 0,
           exams: 0,
           scores: 0,
           color: colors[idx % colors.length],
@@ -192,7 +155,7 @@ export default function CourseLibraryPage() {
         id: item.id,
         name: item.name,
         subject: item.subject_area,
-        grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+        grade: gradeLabel(item.grade_level, item.academic_level),
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
@@ -259,7 +222,7 @@ export default function CourseLibraryPage() {
         id: item.id,
         name: item.name,
         subject: item.subject_area,
-        grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+        grade: gradeLabel(item.grade_level, item.academic_level),
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,

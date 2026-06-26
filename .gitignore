@@ -48,8 +48,22 @@ logs/
 
 # Database
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+*.db.bak.*
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Python virtual environment
+backend/venv/
+venv/
+.venv/
 
 # Temporary files
 tmp/
@@ -58,16 +72,31 @@ temp/
 # Sensitive project files
 ข้อมูลทดสอบ/
 backend_logs.txt
-.venv/
-venv/
+
+# Uploads
+backend/uploads/
+
+# Test/Playwright reports
+frontend/playwright-report/
+frontend/test-results/
+
+# Benchmarks
+.benchmarks/
+
+# Temp files
+temp_b64.txt
+backend/test_lesson.txt
+backend/test_output.txt
+
+# OBEC backups
+obec/backup/
 
 # Test files and directories
-tests/
+#tests/
 __tests__/
-e2e/
 test-reports/
-test*.py
-test*.md
+#test*.py
+#test*.md
 debug_*.py
 check_*.py
 setup_*.py
@@ -78,4 +107,4 @@ pytest.ini
 test-results/
 
 # Documentation files
-*.md
+#*.md

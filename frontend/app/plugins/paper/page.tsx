@@ -23,6 +23,9 @@ import {
 import { useUIStore } from "@/lib/store/ui-store";
 import { apiFetch } from "@/lib/api/client";
 import { getUser } from "@/lib/auth";
+// Shared KRU constants & components — reused for future Paper curriculum alignment
+import { SUBJECT_TH, SUBJECT_ICON, GRADE_MAP } from "@/lib/constants/kru-education";
+import OBECSelector from "@/components/kru/upload/OBECSelector";
 
 interface UserStats {
   projects_count: number;
@@ -81,6 +84,12 @@ export default function PaperDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [recentActivity, setRecentActivity] = useState<ActivityItem[]>([]);
   const [activityLoading, setActivityLoading] = useState(true);
+
+  // Compile-time verification: shared constants & components are importable
+  // OBECSelector is available for future Paper curriculum alignment feature
+  const _subjectLabel = SUBJECT_TH["mathematics"];
+  const _subjectEmoji = SUBJECT_ICON["mathematics"];
+  const _gradeInfo = GRADE_MAP["ป.4"];
 
   useEffect(() => {
     setActivePlugin("paper");

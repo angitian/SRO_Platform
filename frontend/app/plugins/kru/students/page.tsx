@@ -14,16 +14,22 @@ import {
   AlertTriangle,
   Pencil,
   Trash2,
+  Upload,
+  FileSpreadsheet,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { kruApi } from "@/lib/kru-api";
+import { hasTeacherEncryptionKey, keyStorage } from "@/lib/keyStorage";
+import { importAesKey, aesGcmEncrypt } from "@/lib/aes-gcm";
+import { generateMasterToken, generateCompositeToken } from "@/lib/token-generator";
+import { saveMappings, StudentMapping } from "@/lib/lookup-matrix";
+import type { BulkStudentItem } from "@/lib/kru-api";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface Course {
   id: string;
   name: string;
-  subject: string;
   grade: string;
   year: string;
   semester: string;
@@ -32,52 +38,52 @@ interface Course {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-const SUBJECT_TH: Record<string, string> = {
-  mathematics: "คณิตศาสตร์",
-  science: "วิทยาศาสตร์",
-  language_arts: "ภาษาไทย",
-  social_studies: "สังคมศึกษา",
-  physical_education: "พลศึกษา",
-  arts: "ศิลปะ",
-  music: "ดนตรี",
-  technology: "เทคโนโลยี",
-  foreign_language: "ภาษาต่างประเทศ",
-};
-
-const SUBJECT_ICON: Record<string, string> = {
-  mathematics: "📘",
-  science: "🔬",
-  language_arts: "📕",
-  social_studies: "🌍",
-  physical_education: "⚽",
-  arts: "🎨",
-  music: "🎵",
-  technology: "💻",
-  foreign_language: "🌐",
-};
-
 const THIS_YEAR_BE = (new Date().getFullYear() + 543).toString();
 const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) =>
   (parseInt(THIS_YEAR_BE) - i).toString()
 );
 
-const GRADE_MAP: Record<string, { academic_level: string; grade_level: number }> = {
-  "อ.1": { academic_level: "kindergarten", grade_level: 1 },
-  "อ.2": { academic_level: "kindergarten", grade_level: 2 },
-  "อ.3": { academic_level: "kindergarten", grade_level: 3 },
-  "ป.1": { academic_level: "primary", grade_level: 1 },
-  "ป.2": { academic_level: "primary", grade_level: 2 },
-  "ป.3": { academic_level: "primary", grade_level: 3 },
-  "ป.4": { academic_level: "primary", grade_level: 4 },
-  "ป.5": { academic_level: "primary", grade_level: 5 },
-  "ป.6": { academic_level: "primary", grade_level: 6 },
-  "ม.1": { academic_level: "lower_secondary", grade_level: 7 },
-  "ม.2": { academic_level: "lower_secondary", grade_level: 8 },
-  "ม.3": { academic_level: "lower_secondary", grade_level: 9 },
-  "ม.4": { academic_level: "upper_secondary", grade_level: 10 },
-  "ม.5": { academic_level: "upper_secondary", grade_level: 11 },
-  "ม.6": { academic_level: "upper_secondary", grade_level: 12 },
+// Thai grade label → unified level integer (1–15)
+const GRADE_TO_LEVEL: Record<string, number> = {
+  "อ.1": 1, "อ.2": 2, "อ.3": 3,
+  "ป.1": 4, "ป.2": 5, "ป.3": 6, "ป.4": 7, "ป.5": 8, "ป.6": 9,
+  "ม.1": 10, "ม.2": 11, "ม.3": 12, "ม.4": 13, "ม.5": 14, "ม.6": 15,
 };
+
+// Unified level integer → Thai grade label
+const LEVEL_TO_GRADE: Record<number, string> = {
+  1: "อ.1", 2: "อ.2", 3: "อ.3",
+  4: "ป.1", 5: "ป.2", 6: "ป.3", 7: "ป.4", 8: "ป.5", 9: "ป.6",
+  10: "ม.1", 11: "ม.2", 12: "ม.3", 13: "ม.4", 14: "ม.5", 15: "ม.6",
+};
+
+/** Parse Thai grade + room number + year from filename */
+function parseFilename(filename: string) {
+  const base = filename.replace(/\.[^/.]+$/, "");
+  const gradeMatch = base.match(/([อปม]\.\d+)(?:[\/_](\d+))?/);
+  const yearMatch = base.match(/(25\d{2})/);
+  return {
+    grade: gradeMatch ? gradeMatch[1] : null,
+    room: gradeMatch ? gradeMatch[2] : null,
+    year: yearMatch ? yearMatch[1] : null,
+  };
+}
+
+/** Count data rows in a CSV string, filtering blank lines and optional header */
+function countCSVRows(content: string): { count: number; hasHeader: boolean } {
+  const lines = content.split("\n").filter((l) => l.trim() !== "");
+  if (lines.length === 0) return { count: 0, hasHeader: false };
+  const first = lines[0]?.trim().toLowerCase() || "";
+  const hasHeader =
+    first.includes("student_id") ||
+    first.includes("รหัส") ||
+    first.includes("เลขที่") ||
+    first.includes("name") ||
+    first.includes("ชื่อ");
+  const count = hasHeader ? Math.max(0, lines.length - 1) : lines.length;
+  return { count, hasHeader };
+}
+
 
 // ── Main Page ──────────────────────────────────────────────────────────────
 export default function StudentClassroomPickerPage() {
@@ -90,12 +96,35 @@ export default function StudentClassroomPickerPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [newClassroom, setNewClassroom] = useState({
     name: "",
-    subject: "mathematics",
     grade: "ม.1",
     year: THIS_YEAR_BE,
     semester: "1",
     studentCount: 35,
   });
+
+  // CSV state
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvParsedCount, setCsvParsedCount] = useState(0);
+  const [csvDragging, setCsvDragging] = useState(false);
+
+  // Bulk mode state
+  const [isBulkMode, setIsBulkMode] = useState(false);
+  const [bulkRooms, setBulkRooms] = useState<Array<{
+    name: string;
+    grade: string;
+    studentCount: number;
+    students: Array<{ studentId: string; nationalId: string; fullName: string }>;
+  }>>([]);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
+
+  // Encryption key state
+  const [hasKey, setHasKey] = useState(false);
+
+  // Post-create nudge banner
+  const [postCreateBanner, setPostCreateBanner] = useState<{
+    name: string;
+    needsKey: boolean;
+  } | null>(null);
 
   // Edit / Delete state
   const [showEditModal, setShowEditModal] = useState(false);
@@ -104,7 +133,6 @@ export default function StudentClassroomPickerPage() {
   const [editForm, setEditForm] = useState({
     id: "",
     name: "",
-    subject: "mathematics",
     grade: "ม.1",
     year: THIS_YEAR_BE,
     semester: "1",
@@ -115,19 +143,32 @@ export default function StudentClassroomPickerPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Course | null>(null);
 
-  // Load classrooms from API
+  // Load classrooms (fallback to academic contexts for cards)
   useEffect(() => {
     async function load() {
       try {
         setClassroomsLoading(true);
-        const res = await kruApi.getAcademicContexts();
-        const items = (res as any)?.data?.items || [];
+        let items: any[] = [];
+        try {
+          const res = await kruApi.getClassrooms();
+          items = (res as any)?.data?.items || [];
+        } catch {
+          // ignore — will fallback to academic contexts
+        }
+
+        // Fallback to academic contexts if no Classroom records exist
+        if (items.length === 0) {
+          const acRes = await kruApi.getAcademicContexts();
+          items = (acRes as any)?.data?.items || [];
+        }
+
         const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
         const mapped: Course[] = items.map((item: any, idx: number) => ({
           id: item.id,
           name: item.name,
-          subject: item.subject_area,
-          grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+          grade: item.grade_level
+            ? LEVEL_TO_GRADE[item.grade_level] || `ม.${item.grade_level - 6}`
+            : (item.grade ? item.grade : "ม.1"),
           year: item.academic_year || THIS_YEAR_BE,
           semester: item.semester || "1",
           studentCount: item.class_size || 0,
@@ -143,37 +184,264 @@ export default function StudentClassroomPickerPage() {
     load();
   }, []);
 
+  useEffect(() => {
+    if (showNewClassroomModal) {
+      setHasKey(hasTeacherEncryptionKey());
+    }
+  }, [showNewClassroomModal]);
+
   const handleSelectCourse = (course: Course) => {
     router.push(`/plugins/kru/workspace/${course.id}/${course.year}/students`);
   };
 
+  // ── CSV handling ───────────────────────────────────────────────────────────
+  const handleCSVSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) processCSVFile(file);
+  };
+
+  const handleCSVDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setCsvDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && (file.type === "text/csv" || file.name.endsWith(".csv"))) {
+      processCSVFile(file);
+    }
+  };
+
+  const downloadTemplate = (type: "single" | "multi" = "single") => {
+    const header = type === "multi"
+      ? "classroom,student_id,national_id,full_name"
+      : "student_id,national_id,full_name";
+    const rows = type === "multi"
+      ? "\nม.1/1,10001,1234567890101,สมชาย ใจดี\nม.1/1,10002,1234567890102,สมหญิง รักเรียน\nม.1/2,10003,1234567890103,ประเสริฐ มั่นคง"
+      : "\n10001,1234567890101,สมชาย ใจดี\n10002,1234567890102,สมหญิง รักเรียน";
+    const blob = new Blob(["\uFEFF" + header + rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = type === "multi" ? "student-template-multi.csv" : "student-template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const processCSVFile = async (file: File) => {
+    setCsvFile(file);
+    setCreateError(null);
+    const content = await file.text();
+    const { count } = countCSVRows(content);
+    setCsvParsedCount(count);
+
+    const lines = content.split("\n").filter((l) => l.trim() !== "");
+    if (lines.length === 0) return;
+
+    // Parse header
+    const header = (lines[0] || "").toLowerCase().split(",").map((h) => h.trim());
+    const hasClassroomCol = header.includes("classroom") || header.includes("ห้อง") || header.includes("room");
+
+    if (hasClassroomCol) {
+      // ── Bulk mode ──
+      const roomIdx = header.findIndex((h) => h.includes("classroom") || h.includes("ห้อง") || h.includes("room"));
+      const sidIdx = header.findIndex((h) => h.includes("student_id") || h.includes("รหัส"));
+      const nidIdx = header.findIndex((h) => h.includes("national") || h.includes("เลข"));
+      const nameIdx = header.findIndex((h) => h.includes("full_name") || h.includes("ชื่อ") || h.includes("name"));
+
+      const groups: Record<string, Array<{ studentId: string; nationalId: string; fullName: string }>> = {};
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i] || "";
+        const parts = line.split(",");
+        if (parts.length < 3) continue;
+        const roomName = roomIdx >= 0 ? (parts[roomIdx] || "").trim() || "ไม่ระบุห้อง" : "ไม่ระบุห้อง";
+        const sId = sidIdx >= 0 ? (parts[sidIdx] || "").trim() : (parts[0] || "").trim();
+        const nId = nidIdx >= 0 ? (parts[nidIdx] || "").trim() : ((parts[1] || "0").trim() || "0");
+        const name = nameIdx >= 0 ? (parts[nameIdx] || "").trim() : ((parts[2] || "").trim() || "");
+        if (sId && name) {
+          if (!groups[roomName]) groups[roomName] = [];
+          groups[roomName].push({ studentId: sId, nationalId: nId, fullName: name });
+        }
+      }
+
+      // Extract grade hint from first room name (e.g. "ม.1/1" → "ม.1")
+      const firstRoom = Object.keys(groups)[0] || "";
+      const gradeHint = firstRoom.match(/^([อปม]\.\d+)/)?.[1] || null;
+
+      const rooms = Object.entries(groups).map(([name, students]) => ({
+        name,
+        grade: gradeHint || "ม.1",
+        studentCount: students.length,
+        students,
+      }));
+
+      setIsBulkMode(true);
+      setBulkRooms(rooms);
+      setNewClassroom((prev) => ({
+        ...prev,
+        year: parseFilename(file.name).year || prev.year,
+        grade: (gradeHint && GRADE_TO_LEVEL[gradeHint]) ? gradeHint : prev.grade,
+      }));
+    } else {
+      // ── Single mode ──
+      setIsBulkMode(false);
+      setBulkRooms([]);
+      setNewClassroom((prev) => ({ ...prev, studentCount: count }));
+      const hints = parseFilename(file.name);
+      setNewClassroom((prev) => ({
+        ...prev,
+        grade: hints.grade && GRADE_TO_LEVEL[hints.grade] ? hints.grade : prev.grade,
+        year: hints.year || prev.year,
+      }));
+    }
+  };
+
+  // ── Helper: encrypt + dual-save for one room ───────────────────────────────
+  async function encryptAndSaveStudents(
+    classroomId: string,
+    students: Array<{ studentId: string; nationalId: string; fullName: string }>,
+    gradeLevel: number,
+    classroomName: string,
+    academicYear: string
+  ) {
+    const stored = keyStorage.getTeacherKey("current");
+    if (!stored) throw new Error("Teacher key not found");
+    const cryptoKey = await importAesKey(stored.key);
+
+    const mappings: StudentMapping[] = [];
+    const bulkItems: BulkStudentItem[] = [];
+
+    for (const s of students) {
+      const masterToken = generateMasterToken(s.studentId, s.nationalId);
+      const compositeToken = generateCompositeToken(
+        masterToken, gradeLevel, classroomName, academicYear, "GEN"
+      );
+      const encName = await aesGcmEncrypt(s.fullName, cryptoKey);
+      const encId = await aesGcmEncrypt(s.studentId, cryptoKey);
+
+      mappings.push({
+        compositeToken, realName: s.fullName, masterToken,
+        gradeLevel, classroom: classroomName, academicYear,
+        subjectCode: "GEN", timestamp: Date.now(),
+      });
+      bulkItems.push({
+        anonymized_id: compositeToken,
+        encrypted_name: encName,
+        encrypted_student_id: encId,
+        classroom_id: classroomId,
+        encryption_key_version: stored.keyVersion,
+      });
+    }
+
+    await Promise.all([
+      saveMappings(mappings),
+      kruApi.bulkCreateStudents({ items: bulkItems }),
+    ]);
+  }
+
+  // ── Create classroom (single or bulk) ──────────────────────────────────────
   const handleCreateClassroom = async () => {
     setCreateError(null);
-    if (!newClassroom.name.trim()) {
-      setCreateError("กรุณาระบุชื่อวิชาเรียน");
+    if (isBulkMode) {
+      if (bulkRooms.length === 0) {
+        setCreateError("ไม่พบข้อมูลห้องเรียนในไฟล์ CSV");
+        return;
+      }
+    } else if (!newClassroom.name.trim()) {
+      setCreateError("กรุณาระบุชื่อห้องเรียน");
       return;
     }
+
     setCreating(true);
+    setBulkProgress(null);
     try {
-      const gradeInfo = GRADE_MAP[newClassroom.grade] ?? { academic_level: "lower_secondary", grade_level: 7 };
-      await kruApi.createAcademicContext({
-        name: newClassroom.name,
-        academic_level: gradeInfo.academic_level,
-        subject_area: newClassroom.subject,
-        grade_level: gradeInfo.grade_level,
-        semester: newClassroom.semester,
-        academic_year: newClassroom.year,
-        class_size: newClassroom.studentCount,
-      });
-      // Refetch after create
-      const res = await kruApi.getAcademicContexts();
+      if (isBulkMode && bulkRooms.length > 0) {
+        // ── Bulk mode: create each room + encrypt students ──
+        const academicYear = newClassroom.year;
+        const semester = newClassroom.semester;
+
+        for (let i = 0; i < bulkRooms.length; i++) {
+          const room = bulkRooms[i];
+          if (!room) continue;
+          setBulkProgress(`กำลังสร้าง ${i + 1}/${bulkRooms.length} — ${room.name}…`);
+
+          const gradeLevel = GRADE_TO_LEVEL[room.grade] || 10;
+          const created = await kruApi.createClassroom({
+            name: room.name,
+            grade_level: gradeLevel,
+            semester,
+            academic_year: academicYear,
+            class_size: room.studentCount,
+          });
+          const classroomId = (created as any)?.data?.id;
+
+          if (classroomId && hasTeacherEncryptionKey()) {
+            try {
+              await encryptAndSaveStudents(
+                classroomId,
+                room.students,
+                gradeLevel,
+                room.name,
+                academicYear
+              );
+            } catch (err: any) {
+              console.error(`Student import failed for ${room.name}:`, err);
+            }
+          }
+        }
+
+        setBulkProgress(null);
+        setPostCreateBanner({
+          name: `${bulkRooms.length} ห้องเรียน`,
+          needsKey: !hasTeacherEncryptionKey(),
+        });
+      } else {
+        // ── Single mode ──
+        const gradeLevel = GRADE_TO_LEVEL[newClassroom.grade] || 10;
+        const created = await kruApi.createClassroom({
+          name: newClassroom.name,
+          grade_level: gradeLevel,
+          semester: newClassroom.semester,
+          academic_year: newClassroom.year,
+          class_size: newClassroom.studentCount,
+        });
+        const classroomId = (created as any)?.data?.id;
+
+        if (csvFile && classroomId && hasTeacherEncryptionKey()) {
+          const content = await csvFile.text();
+          const lines = content.split("\n").filter((l) => l.trim() !== "");
+          const startIdx =
+            lines[0]?.includes("student_id") || lines[0]?.includes("รหัส") ? 1 : 0;
+          const students: Array<{ studentId: string; nationalId: string; fullName: string }> = [];
+          for (let i = startIdx; i < lines.length; i++) {
+            const parts = lines[i]?.split(",");
+            if (parts && parts.length >= 3) {
+              const sId = parts[0]?.trim();
+              const nId = parts[1]?.trim();
+              const name = parts[2]?.trim();
+              if (sId && nId && name) students.push({ studentId: sId, nationalId: nId, fullName: name });
+            }
+          }
+          await encryptAndSaveStudents(
+            classroomId,
+            students,
+            gradeLevel,
+            newClassroom.name,
+            newClassroom.year
+          );
+        }
+
+        setPostCreateBanner({
+          name: newClassroom.name || "ห้องเรียนใหม่",
+          needsKey: !hasTeacherEncryptionKey(),
+        });
+      }
+
+      // Refetch list
+      const res = await kruApi.getClassrooms();
       const items = (res as any)?.data?.items || [];
       const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
       const mapped: Course[] = items.map((item: any, idx: number) => ({
         id: item.id,
         name: item.name,
-        subject: item.subject_area,
-        grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+        grade: LEVEL_TO_GRADE[item.grade_level] || "ม.1",
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
@@ -181,9 +449,13 @@ export default function StudentClassroomPickerPage() {
       }));
       setClassrooms(mapped);
       setShowNewClassroomModal(false);
+      setCsvFile(null);
+      setCsvParsedCount(0);
+      setIsBulkMode(false);
+      setBulkRooms([]);
+      setBulkProgress(null);
       setNewClassroom({
         name: "",
-        subject: "mathematics",
         grade: "ม.1",
         year: THIS_YEAR_BE,
         semester: "1",
@@ -196,11 +468,18 @@ export default function StudentClassroomPickerPage() {
     }
   };
 
+  const handleCreateEmptyClassroom = async () => {
+    setCsvFile(null);
+    setCsvParsedCount(0);
+    setIsBulkMode(false);
+    setBulkRooms([]);
+    await handleCreateClassroom();
+  };
+
   const handleOpenEdit = (course: Course) => {
     setEditForm({
       id: course.id,
       name: course.name,
-      subject: course.subject,
       grade: course.grade,
       year: course.year,
       semester: course.semester,
@@ -213,30 +492,27 @@ export default function StudentClassroomPickerPage() {
   const handleUpdateClassroom = async () => {
     setEditError(null);
     if (!editForm.name.trim()) {
-      setEditError("กรุณาระบุชื่อวิชาเรียน");
+      setEditError("กรุณาระบุชื่อห้องเรียน");
       return;
     }
     setEditing(true);
     try {
-      const gradeInfo = GRADE_MAP[editForm.grade] ?? { academic_level: "lower_secondary", grade_level: 7 };
-      await kruApi.updateAcademicContext(editForm.id, {
+      const gradeLevel = GRADE_TO_LEVEL[editForm.grade] || 10;
+      await kruApi.updateClassroom(editForm.id, {
         name: editForm.name,
-        academic_level: gradeInfo.academic_level,
-        subject_area: editForm.subject,
-        grade_level: gradeInfo.grade_level,
+        grade_level: gradeLevel,
         semester: editForm.semester,
         academic_year: editForm.year,
         class_size: editForm.studentCount,
       });
       // Refetch
-      const res = await kruApi.getAcademicContexts();
+      const res = await kruApi.getClassrooms();
       const items = (res as any)?.data?.items || [];
       const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
       const mapped: Course[] = items.map((item: any, idx: number) => ({
         id: item.id,
         name: item.name,
-        subject: item.subject_area,
-        grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+        grade: LEVEL_TO_GRADE[item.grade_level] || "ม.1",
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
@@ -260,7 +536,7 @@ export default function StudentClassroomPickerPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await kruApi.deleteAcademicContext(deleteTarget.id);
+      await kruApi.deleteClassroom(deleteTarget.id);
       setClassrooms((prev) => prev.filter((c) => c.id !== deleteTarget.id));
       setShowDeleteConfirm(false);
       setDeleteTarget(null);
@@ -295,6 +571,35 @@ export default function StudentClassroomPickerPage() {
             กลับสู่หน้าจัดการวิชา
           </button>
         </div>
+
+        {/* Post-create nudge banner */}
+        {postCreateBanner && (
+          <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+            <div className="flex items-center gap-2 mb-1">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <p className="text-sm font-medium text-emerald-800">
+                สร้างห้องเรียน "{postCreateBanner.name}" สำเร็จ!
+              </p>
+            </div>
+            {postCreateBanner.needsKey && (
+              <div className="mt-2 flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <p className="text-sm text-amber-800">
+                    ยังไม่มี Teacher Key — อัปโหลดรายชื่อนักเรียนยังไม่ได้
+                  </p>
+                </div>
+                <a
+                  href="/admin/key-management"
+                  onClick={() => setPostCreateBanner(null)}
+                  className="shrink-0 text-xs font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 whitespace-nowrap"
+                >
+                  ไปสร้าง Key →
+                </a>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Course Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -344,15 +649,13 @@ export default function StudentClassroomPickerPage() {
                       className="w-10 h-10 rounded-xl flex items-center justify-center text-lg"
                       style={{ backgroundColor: `${course.color}15` }}
                     >
-                      {SUBJECT_ICON[course.subject] || "📚"}
+                      📚
                     </div>
                     <div>
                       <h3 className="font-bold text-gray-900 group-hover:text-indigo-600 transition-colors">
                         {course.name}
                       </h3>
-                      <p className="text-xs text-gray-500">
-                        {SUBJECT_TH[course.subject]} · {course.grade}
-                      </p>
+                      <p className="text-xs text-gray-500">{course.grade}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -391,12 +694,13 @@ export default function StudentClassroomPickerPage() {
         </div>
       </div>
 
-      {/* New Classroom Modal */}
+      {/* New Classroom Modal — Two-Column Split V2.8 */}
       {showNewClassroomModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <Card className="w-full max-w-lg">
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-start justify-center p-4 pt-8 overflow-y-auto">
+          <Card className="w-full max-w-5xl mb-8">
             <div className="p-6">
-              <div className="flex items-center justify-between mb-6">
+              {/* Header */}
+              <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-bold text-gray-900">สร้างห้องเรียนใหม่</h2>
                 <button
                   onClick={() => setShowNewClassroomModal(false)}
@@ -406,31 +710,203 @@ export default function StudentClassroomPickerPage() {
                 </button>
               </div>
 
-              <div className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อวิชาเรียน</label>
-                  <input
-                    type="text"
-                    value={newClassroom.name}
-                    onChange={(e) => setNewClassroom({ ...newClassroom, name: e.target.value })}
-                    placeholder="เช่น คณิตศาสตร์ ม.1"
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                  />
+              {/* Key Banner */}
+              {!hasKey && (
+                <div className="mb-5 flex items-center justify-between gap-3 bg-amber-50 border border-amber-300 rounded-xl px-4 py-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <p className="text-sm text-amber-800">
+                      ยังไม่มีคีย์เข้ารหัส — สร้างห้องเรียนเปล่าได้ แต่ยังนำเข้า CSV ไม่ได้
+                    </p>
+                  </div>
+                  <a
+                    href="/admin/key-management"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-xs font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 whitespace-nowrap"
+                  >
+                    ไปสร้างคีย์ →
+                  </a>
+                </div>
+              )}
+
+              {/* Two-Column Body */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-0">
+
+                {/* ── Left Column: Smart Import ── */}
+                <div className="md:border-r md:border-gray-100 md:pr-6 space-y-4">
+                  <p className="text-sm font-semibold text-gray-700 flex items-center gap-1.5">
+                    <FileSpreadsheet className="w-4 h-4 text-indigo-500" />
+                    นำเข้ารายชื่อจาก CSV
+                  </p>
+
+                  {/* CSV Dropzone */}
+                  <div
+                    onDragOver={(e) => { e.preventDefault(); setCsvDragging(true); }}
+                    onDragLeave={() => setCsvDragging(false)}
+                    onDrop={handleCSVDrop}
+                    className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors cursor-pointer min-h-[140px] flex items-center justify-center ${
+                      csvDragging
+                        ? "border-indigo-400 bg-indigo-50"
+                        : csvFile
+                        ? "border-emerald-300 bg-emerald-50"
+                        : "border-gray-300 hover:border-indigo-300 hover:bg-gray-50"
+                    }`}
+                    onClick={() => document.getElementById("csv-upload")?.click()}
+                  >
+                    <input
+                      id="csv-upload"
+                      type="file"
+                      accept=".csv"
+                      className="hidden"
+                      onChange={handleCSVSelect}
+                    />
+                    {csvFile ? (
+                      <div className="flex flex-col items-center gap-1">
+                        <FileSpreadsheet className="w-8 h-8 text-emerald-500" />
+                        <p className="text-sm font-medium text-emerald-700">{csvFile.name}</p>
+                        <button
+                          className="text-xs text-gray-400 hover:text-red-500 mt-1"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCsvFile(null);
+                            setCsvParsedCount(0);
+                          }}
+                        >
+                          ลบไฟล์
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center gap-1">
+                        <Upload className="w-8 h-8 text-gray-400" />
+                        <p className="text-sm font-medium text-gray-600">ลากวางหรือคลิกอัปโหลดไฟล์ CSV</p>
+                        <p className="text-xs text-gray-400">รองรับไฟล์ .csv (รหัส, ชื่อ, นามสกุล)</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Download Template Button */}
+                  <button
+                    type="button"
+                    onClick={() => downloadTemplate("multi")}
+                    className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-600 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg px-3 py-2 transition-colors"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    ดาวน์โหลด Template CSV (รองรับหลายห้อง)
+                  </button>
+
+                  {/* Preview: single or bulk */}
+                  {csvFile && (
+                    isBulkMode ? (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                        <p className="text-xs font-semibold text-emerald-700 mb-2">
+                          📊 พบ {bulkRooms.length} ห้องเรียน รวม {csvParsedCount} นักเรียน
+                        </p>
+                        <div className="bg-white rounded-lg overflow-hidden">
+                          <table className="w-full text-xs">
+                            <thead className="bg-emerald-100 text-emerald-800">
+                              <tr>
+                                <th className="px-2 py-1.5 text-left">ชื่อห้อง</th>
+                                <th className="px-2 py-1.5 text-center">ชั้น</th>
+                                <th className="px-2 py-1.5 text-right">นักเรียน</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {bulkRooms.map((room, idx) => (
+                                <tr key={idx} className="border-b last:border-b-0">
+                                  <td className="px-2 py-1.5 text-gray-700">{room.name}</td>
+                                  <td className="px-2 py-1.5 text-center text-gray-500">{room.grade}</td>
+                                  <td className="px-2 py-1.5 text-right text-gray-500">{room.studentCount} คน</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                        <p className="text-xs font-semibold text-emerald-700 mb-2">📊 ข้อมูลจากไฟล์</p>
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div className="bg-white rounded-lg p-2">
+                            <p className="text-lg font-bold text-emerald-700">{csvParsedCount}</p>
+                            <p className="text-xs text-gray-500">นักเรียน</p>
+                          </div>
+                          <div className="bg-white rounded-lg p-2">
+                            <p className="text-sm font-bold text-emerald-700">{newClassroom.grade}</p>
+                            <p className="text-xs text-gray-500">ชั้นเรียน</p>
+                          </div>
+                          <div className="bg-white rounded-lg p-2">
+                            <p className="text-sm font-bold text-emerald-700">{newClassroom.year}</p>
+                            <p className="text-xs text-gray-500">ปีการศึกษา</p>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  )}
+
+                  {/* Classroom Name — hide in bulk mode */}
+                  {!isBulkMode && (
+                    <div>
+                      <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน (แก้ไขได้)</label>
+                      <input
+                        type="text"
+                        value={newClassroom.name}
+                        onChange={(e) => setNewClassroom({ ...newClassroom, name: e.target.value })}
+                        placeholder="เช่น ป.4/1, ม.1/3"
+                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      />
+                    </div>
+                  )}
+
+                  {/* Progress text for bulk mode */}
+                  {bulkProgress && (
+                    <p className="text-xs text-indigo-600 font-medium text-center animate-pulse">
+                      {bulkProgress}
+                    </p>
+                  )}
+
+                  {/* Left Submit */}
+                  <div>
+                    <Button
+                      className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60"
+                      onClick={handleCreateClassroom}
+                      disabled={creating}
+                    >
+                      {creating ? (
+                        <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> {bulkProgress || "กำลังสร้าง…"}</>
+                      ) : isBulkMode ? (
+                        <><CheckCircle2 className="w-4 h-4 mr-2" /> สร้าง {bulkRooms.length} ห้องเรียน ({csvParsedCount} คน)</>
+                      ) : (
+                        <><CheckCircle2 className="w-4 h-4 mr-2" /> ยืนยันสร้างห้องพร้อมรายชื่อ</>
+                      )}
+                    </Button>
+                    <p className="text-xs text-gray-400 text-center mt-1.5">
+                      {hasKey ? "จะนำเข้า CSV หลังสร้างห้องเรียน" : "ไม่มีคีย์ — CSV จะถูกข้ามไป"}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                {/* Mobile divider */}
+                <div className="border-t border-gray-100 my-5 md:hidden" />
+
+                {/* ── Right Column: Manual Setup ── */}
+                <div className="md:pl-6 space-y-4">
+                  <p className="text-sm font-semibold text-gray-700 flex items-center gap-1.5">
+                    <Pencil className="w-4 h-4 text-slate-500" />
+                    กรอกข้อมูลด้วยตนเอง
+                  </p>
+
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">กลุ่มสาระ</label>
-                    <select
-                      value={newClassroom.subject}
-                      onChange={(e) => setNewClassroom({ ...newClassroom, subject: e.target.value })}
+                    <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน</label>
+                    <input
+                      type="text"
+                      value={newClassroom.name}
+                      onChange={(e) => setNewClassroom({ ...newClassroom, name: e.target.value })}
+                      placeholder="เช่น ป.4/1, ม.1/3"
                       className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                    >
-                      {Object.entries(SUBJECT_TH).map(([key, value]) => (
-                        <option key={key} value={key}>{value}</option>
-                      ))}
-                    </select>
+                    />
                   </div>
+
                   <div>
                     <label className="text-xs font-medium text-gray-600 mb-1 block">ชั้น</label>
                     <select
@@ -463,72 +939,78 @@ export default function StudentClassroomPickerPage() {
                       </optgroup>
                     </select>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
+                      <select
+                        value={newClassroom.year}
+                        onChange={(e) => setNewClassroom({ ...newClassroom, year: e.target.value })}
+                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      >
+                        {YEAR_OPTIONS.map((y) => (
+                          <option key={y} value={y}>{y}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
+                      <select
+                        value={newClassroom.semester}
+                        onChange={(e) => setNewClassroom({ ...newClassroom, semester: e.target.value })}
+                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <option value="1">ภาคเรียนที่ 1</option>
+                        <option value="2">ภาคเรียนที่ 2</option>
+                        <option value="3">ภาคฤดูร้อน</option>
+                      </select>
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
-                    <select
-                      value={newClassroom.year}
-                      onChange={(e) => setNewClassroom({ ...newClassroom, year: e.target.value })}
+                    <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน (ประมาณ)</label>
+                    <input
+                      type="number"
+                      value={newClassroom.studentCount}
+                      onChange={(e) => setNewClassroom({ ...newClassroom, studentCount: parseInt(e.target.value) || 0 })}
                       className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                    >
-                      {YEAR_OPTIONS.map((y) => (
-                        <option key={y} value={y}>{y}</option>
-                      ))}
-                    </select>
+                    />
                   </div>
-                  <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
-                    <select
-                      value={newClassroom.semester}
-                      onChange={(e) => setNewClassroom({ ...newClassroom, semester: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+
+                  {/* Right Submit */}
+                  <div className="pt-1">
+                    <Button
+                      className="w-full bg-slate-700 hover:bg-slate-800 disabled:opacity-60"
+                      onClick={handleCreateEmptyClassroom}
+                      disabled={creating}
                     >
-                      <option value="1">ภาคเรียนที่ 1</option>
-                      <option value="2">ภาคเรียนที่ 2</option>
-                      <option value="3">ภาคฤดูร้อน</option>
-                    </select>
+                      {creating ? (
+                        <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> กำลังสร้าง…</>
+                      ) : (
+                        <><CheckCircle2 className="w-4 h-4 mr-2" /> สร้างห้องเรียนเปล่า</>
+                      )}
+                    </Button>
+                    <p className="text-xs text-gray-400 text-center mt-1.5">เพิ่มรายชื่อนักเรียนได้ภายหลัง</p>
                   </div>
                 </div>
-
-                <div>
-                  <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน</label>
-                  <input
-                    type="number"
-                    value={newClassroom.studentCount}
-                    onChange={(e) => setNewClassroom({ ...newClassroom, studentCount: parseInt(e.target.value) })}
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                  />
-                </div>
-
-                {createError && (
-                  <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                    <p className="text-xs text-red-700">{createError}</p>
-                  </div>
-                )}
               </div>
 
-              <div className="flex gap-3 mt-6">
+              {/* Error */}
+              {createError && (
+                <div className="mt-4 bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <p className="text-xs text-red-700">{createError}</p>
+                </div>
+              )}
+
+              {/* Footer Cancel */}
+              <div className="mt-5 flex justify-end">
                 <Button
                   variant="outline"
-                  className="flex-1"
                   onClick={() => setShowNewClassroomModal(false)}
                   disabled={creating}
                 >
                   ยกเลิก
-                </Button>
-                <Button
-                  className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60"
-                  onClick={handleCreateClassroom}
-                  disabled={creating}
-                >
-                  {creating ? (
-                    <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> กำลังสร้าง…</>
-                  ) : (
-                    <><CheckCircle2 className="w-4 h-4 mr-2" /> สร้างห้องเรียน</>
-                  )}
                 </Button>
               </div>
             </div>
@@ -553,29 +1035,17 @@ export default function StudentClassroomPickerPage() {
 
               <div className="space-y-4">
                 <div>
-                  <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อวิชาเรียน</label>
+                  <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน</label>
                   <input
                     type="text"
                     value={editForm.name}
                     onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                    placeholder="เช่น คณิตศาสตร์ ม.1"
+                    placeholder="เช่น ป.4/1, ม.1/3"
                     className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">กลุ่มสาระ</label>
-                    <select
-                      value={editForm.subject}
-                      onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                    >
-                      {Object.entries(SUBJECT_TH).map(([key, value]) => (
-                        <option key={key} value={key}>{value}</option>
-                      ))}
-                    </select>
-                  </div>
                   <div>
                     <label className="text-xs font-medium text-gray-600 mb-1 block">ชั้น</label>
                     <select
@@ -608,9 +1078,6 @@ export default function StudentClassroomPickerPage() {
                       </optgroup>
                     </select>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
                     <select
@@ -623,6 +1090,9 @@ export default function StudentClassroomPickerPage() {
                       ))}
                     </select>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
                     <select
@@ -635,16 +1105,15 @@ export default function StudentClassroomPickerPage() {
                       <option value="3">ภาคฤดูร้อน</option>
                     </select>
                   </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน</label>
-                  <input
-                    type="number"
-                    value={editForm.studentCount}
-                    onChange={(e) => setEditForm({ ...editForm, studentCount: parseInt(e.target.value) })}
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
-                  />
+                  <div>
+                    <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน</label>
+                    <input
+                      type="number"
+                      value={editForm.studentCount}
+                      onChange={(e) => setEditForm({ ...editForm, studentCount: parseInt(e.target.value) })}
+                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                    />
+                  </div>
                 </div>
 
                 {editError && (

@@ -100,10 +100,11 @@ def get_indicators(
                    i.standard_code, i.strand_name,
                    i.indicator_number, i.indicator_description,
                    i.indicator_group_id,
-                   c.main_topic AS main_topics,
-                   c.core_content AS core_content_all,
-                   c.technical_keywords, c.math_equations,
-                   CASE WHEN c.core_content IS NOT NULL AND c.core_content != '' THEN 1 ELSE 0 END AS has_content
+                   MIN(c.main_topic) AS main_topics,
+                   MIN(c.core_content) AS core_content_all,
+                   MIN(c.technical_keywords) AS technical_keywords,
+                   MIN(c.math_equations) AS math_equations,
+                   CASE WHEN MIN(c.core_content) IS NOT NULL AND MIN(c.core_content) != '' THEN 1 ELSE 0 END AS has_content
             FROM indicators i
             LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
                 AND i.subject_area = c.subject_area
@@ -112,6 +113,7 @@ def get_indicators(
         """
         if where_clauses:
             sql += " WHERE " + " AND ".join(where_clauses)
+        sql += " GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year, i.standard_code, i.strand_name, i.indicator_number, i.indicator_description"
         sql += " ORDER BY i.standard_code, i.indicator_number"
 
         rows = conn.execute(sql, params).fetchall()

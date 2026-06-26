@@ -62,28 +62,38 @@ class KRUPromptTemplates:
             prompt_type=PromptType.LEARNING_OBJECTIVE_EXTRACTION,
             language=PromptLanguage.THAI,
             template="""
-คุณเป็นผู้เชี่ยวชาญด้านการศึกษาและการออกแบบการสอน กรุณาวิเคราะห์เนื้อหาแผนการสอนต่อไปนี้และดึงวัตถุประสงค์การเรียนรู้ออกมา
+คุณเป็นผู้เชี่ยวชาญด้านการศึกษาหลักสูตรแกนกลาง สพฐ. กรุณาวิเคราะห์เนื้อหาเอกสารแผนการสอนที่อัปโหลดเข้ามา เพื่อทำการสแกนหาข้อมูลบริบท (Metadata) และวัตถุประสงค์การเรียนรู้
 
-เนื้อหา:
+เนื้อหาเอกสาร:
 {content}
 
-บริบทการศึกษา:
+บริบทแวดล้อม:
 {academic_context}
 
-กรุณาดึงวัตถุประสงค์การเรียนรู้ทั้งหมดออกมา โดยพิจารณา:
-1. วัตถุประสงค์ที่ชัดเจนและวัดผลได้
-2. ระดับความคิดตามทฤษฎีบลูม (Remember, Understand, Apply, Analyze, Evaluate, Create)
-3. ทักษะที่นักเรียนควรได้รับ (ทักษะความรู้ ทักษะกระบวนการ ทักษะความคิด ทักษะความสัมพันธ์และการสื่อสาร ทักษะการใช้เทคโนโลยี)
-4. คำศัพท์สำคัญที่เกี่ยวข้อง
+คำสั่ง: จงอ่านเนื้อหาอย่างละเอียด โดยเฉพาะ 2 หน้าแรกเพื่อระบุข้อมูลบริบท และพ่นผลลัพธ์กลับมาในรูปแบบ **Strict JSON Object เท่านั้น** ห้ามมีข้อความเกริ่นนำหรือปิดท้ายเด็ดขาด
 
-ผลลัพธ์ที่ต้องการ:
-- รายการวัตถุประสงค์การเรียนรู้ (ไม่เกิน 10 ข้อ)
-- ระดับความคิดตามทฤษฎีบลูมสำหรับแต่ละวัตถุประสงค์
-- คะแนนความมั่นใจ (0-1) สำหรับแต่ละวัตถุประสงค์
+[โครงสร้าง JSON ที่บังคับส่งกลับ]:
+{{
+  "metadata": {{
+    "subject_area": "กลุ่มสาระการเรียนรู้ (เช่น ภาษาต่างประเทศ, คณิตศาสตร์)",
+    "grade_level": "ระดับชั้นเป็นตัวเลข Integer เท่านั้น เช่น ป.2 ให้ใส่ 2, ม.1 ให้ใส่ 7",
+    "semester": "ภาคเรียน เช่น '1' หรือ '2'",
+    "academic_year": "ปีการศึกษาเป็นตัวเลข 4 หลัก เช่น '2560'",
+    "unit_title": "ชื่อหน่วยการเรียนรู้ใหญ่ (ถ้ามี)",
+    "lesson_title": "ชื่อเรื่อง/หัวข้อแผนการจัดการเรียนรู้"
+  }},
+  "learning_objectives": [
+    {{
+      "objective_text": "ข้อความวัตถุประสงค์การเรียนรู้ที่ชัดเจนและวัดผลได้",
+      "bloom_level": "ระดับความคิดตามบลูม (Remember, Understand, Apply, Analyze, Evaluate, Create)",
+      "confidence_score": 0.95
+    }}
+  ]
+}}
 """,
             variables=["content", "academic_context"],
             examples=[
-                "วัตถุประสงค์: นักเรียนสามารถคำนวณพื้นที่สี่เหลี่ยมจัตุรัสได้อย่างถูกต้อง (ระดับ Apply, ความมั่นใจ: 0.9)"
+                '{"metadata": {"subject_area": "คณิตศาสตร์", "grade_level": 4, "semester": "1", "academic_year": "2569", "unit_title": "เศษส่วน", "lesson_title": "การบวกเศษส่วน"}, "learning_objectives": [{"objective_text": "นักเรียนสามารถบวกเศษส่วนได้", "bloom_level": "Apply", "confidence_score": 0.95}]}'
             ]
         )
         
@@ -92,28 +102,38 @@ class KRUPromptTemplates:
             prompt_type=PromptType.LEARNING_OBJECTIVE_EXTRACTION,
             language=PromptLanguage.ENGLISH,
             template="""
-You are an expert in education and instructional design. Please analyze the following lesson plan content and extract learning objectives.
+You are an expert in Thai Core Curriculum (MOE) education. Please analyze the uploaded lesson plan document to scan for academic context (Metadata) and learning objectives.
 
-Content:
+Document Content:
 {content}
 
 Academic Context:
 {academic_context}
 
-Please extract all learning objectives, considering:
-1. Clear and measurable objectives
-2. Bloom's taxonomy levels (Remember, Understand, Apply, Analyze, Evaluate, Create)
-3. Skills students should acquire (Knowledge, Process, Thinking, Communication, Technology skills)
-4. Key vocabulary related to objectives
+Instruction: Read the content carefully, especially the first 2 pages, to identify context information. Output the result strictly as a **Strict JSON Object only**. No introductory or concluding text allowed.
 
-Required output:
-- List of learning objectives (maximum 10)
-- Bloom's taxonomy level for each objective
-- Confidence score (0-1) for each objective
+[Required JSON Structure]:
+{{
+  "metadata": {{
+    "subject_area": "Subject area / Learning strand (e.g. Foreign Languages, Mathematics)",
+    "grade_level": "Grade level as Integer only. e.g. Prathom 2 = 2, Mathayom 1 = 7",
+    "semester": "Semester, e.g. '1' or '2'",
+    "academic_year": "Academic year as 4-digit number, e.g. '2023'",
+    "unit_title": "Unit/Learning unit title (if available)",
+    "lesson_title": "Lesson topic title"
+  }},
+  "learning_objectives": [
+    {{
+      "objective_text": "Clear and measurable learning objective statement",
+      "bloom_level": "Bloom's taxonomy level (Remember, Understand, Apply, Analyze, Evaluate, Create)",
+      "confidence_score": 0.95
+    }}
+  ]
+}}
 """,
             variables=["content", "academic_context"],
             examples=[
-                "Objective: Students can calculate the area of a square correctly (Apply level, confidence: 0.9)"
+                '{"metadata": {"subject_area": "Mathematics", "grade_level": 4, "semester": "1", "academic_year": "2023", "unit_title": "Fractions", "lesson_title": "Adding Fractions"}, "learning_objectives": [{"objective_text": "Students can add fractions correctly", "bloom_level": "Apply", "confidence_score": 0.95}]}'
             ]
         )
         
@@ -684,3 +704,74 @@ def generate_content_validation_prompt(
         "content": content,
         "validation_criteria": validation_criteria
     })
+
+
+# ---------------------------------------------------------------------------
+# Router extraction pipeline prompts (moved from app/api/v1/kru/router.py)
+# ---------------------------------------------------------------------------
+
+def build_objectives_prompt(academic_context: str, content: str) -> str:
+    """Build the LLM prompt for extracting learning objectives."""
+    return (
+        "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของวัตถุประสงค์การเรียนรู้\n\n"
+        "คำสั่งที่สำคัญ:\n"
+        "1. ค้นหาหัวข้อ 'จุดประสงค์การเรียนรู้', 'วัตถุประสงค์', 'เป้าหมายการเรียนรู้' ในเอกสารโดยตรง\n"
+        "2. ถ้ามีหัวข้อนี้ ให้ควักทุกข้อความภายใต้หัวข้อมาทั้งหมด ห้ามข้าม\n"
+        "3. ถ้าไม่พบหัวข้อชัดเจน ให้อนุมานวัตถุประสงค์จากเนื้อหาการสอน\n"
+        "4. ห้ามส่งคืน array ว่าง ([]). ต้องมีอย่างน้อย 1 objective เสมอ\n\n"
+        "แต่ละรายการประกอบด้วย:\n"
+        "- title (str): ชื่อวัตถุประสงค์สั้นๆ\n"
+        "- description (str): ข้อความวัตถุประสงค์เต็ม\n"
+        "- bloom_level (remember|understand|apply|analyze|evaluate|create)\n"
+        "- cognitive_domain (str): ด้านความรู้/ทักษะ/คุณลักษณะ\n"
+        "- difficulty_level (1-5): ระดับความลึก\n"
+        "- confidence (0-1): คะแนนความมั่นใจ\n\n"
+        f"บริบท: {academic_context}\n\nเนื้อหา:\n{content[:8000]}\n\n"
+        "ตอบเป็น JSON array เท่านั้น ไม่มีข้อความอื่น"
+    )
+
+
+def build_assessments_prompt(content: str) -> str:
+    """Build the LLM prompt for extracting assessment items."""
+    return (
+        "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของรายการประเมิน\n"
+        "แต่ละรายการประกอบด้วย: title (str), question_text (str), "
+        "assessment_type (formative|summative|diagnostic), "
+        "question_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), "
+        "difficulty_level (1-5), max_points (float), confidence (0-1)\n"
+        "หมายเหตุ: observation_rubric = แบบสังเกตทักษะ, assignment = ใบงาน/ชิ้นงาน, observation = สังเกตพฤติกรรม\n\n"
+        f"เนื้อหา:\n{content[:8000]}\n\nตอบเป็น JSON array เท่านั้น"
+    )
+
+
+def build_lesson_details_prompt(content: str) -> str:
+    """Build the LLM prompt for extracting teaching methods/materials/resources/homework."""
+    return (
+        "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON object เท่านั้น\n\n"
+        "กฎ Deep Extraction:\n"
+        "1. ห้ามสรุปย่อหรือตัดคำสั้น — ถ้าเอกสารมีชื่อเต็มภาษาไทยและอังกฤษ ให้พิมพ์คู่กันเสมอ (Bilingual)\n"
+        "2. ถ้าเอกสารมีชื่อวิชาการเฉพาะ เช่น 'Communicative Language Teaching' หรือ 'Total Physical Response (TPR)' ให้พิมพ์ชื่อเต็มพร้อมคำแปล ไม่ใช่แค่ 'CLT' หรือ 'TPR'\n"
+        "3. ถ้ามีรายละเอียดระบบอุปกรณ์ เช่น 'คอมพิวเตอร์ หรืออุปกรณ์ฉายภาพและเสียง' ให้ควักออกมาทั้งประโยค ไม่ใช่แค่ 'คอมพิวเตอร์'\n"
+        "4. ห้ามละเว้นข้อมูลเพียงเพราะดูเหมือนซ้ำ ถ้าเอกสารบอกว่ามี ให้รายการนั้นต้องปรากฏในผลลัพธ์\n\n"
+        "ฟิลด์ที่ต้องส่งคืน:\n"
+        "- teaching_methods (array of strings): วิธีการสอน เช่น 'การสอนภาษาเพื่อการสื่อสาร (Communicative Language Teaching)', 'การสอนแบบตอบสนองด้วยท่าทาง (Total Physical Response - TPR)', 'การสาธิตและฝึกปฏิบัติ (Demonstration and Practice)', 'การเรียนรู้แบบร่วมมือ (Cooperative Learning)', 'การทำกิจกรรมกลุ่ม (Group Work)'\n"
+        "- teaching_materials (array of strings): กิจกรรมการเรียนรู้/สื่อการสอน เช่น 'สื่อวิดีโอเพลง (The Greetings song จาก YouTube)', 'ป้ายชื่อกระดาษขนาด 4 x 4 นิ้ว', 'ใบงานที่ 1 เรื่อง What’s your name?', 'กระดานและปากกาเขียนกระดาน'\n"
+        "- resources_needed (array of strings): แหล่งเรียนรู้/อุปกรณ์ที่ต้องการ เช่น 'คอมพิวเตอร์ หรืออุปกรณ์ฉายภาพและเสียง', 'ลำโพง/เครื่องเสียง', 'การเชื่อมต่ออินเทอร์เน็ต', 'กระดาษเขียนป้ายชื่อ', 'ดินสอและสีสำหรับวาดภาพ', 'เอกสารใบงานสำหรับนักเรียน'\n"
+        "- duration_minutes (integer): ระยะเวลาการสอนเป็นนาที ต้องตรงกับค่าในเอกสาร ห้ามปัดเศษหรือเปลี่ยนค่าเอง\n"
+        "- homework_assignment (string|null): การบ้านที่มอบหมาย ถ้าไม่มีให้เป็น null\n\n"
+        f"เนื้อหา:\n{content}\n\n"
+        "ตอบเป็น JSON object เท่านั้น ไม่มีข้อความอื่น"
+    )
+
+
+def build_relationships_prompt(content: str) -> str:
+    """Build the LLM prompt for extracting SRO relationships."""
+    return (
+        "วิเคราะห์ความสัมพันธ์ระหว่างองค์ประกอบในแผนการสอนต่อไปนี้\n"
+        "ส่งคืน JSON array ของความสัมพันธ์ แต่ละรายการประกอบด้วย: "
+        "source_type (lesson_plan|objective|assessment), "
+        "target_type (objective|assessment|student), "
+        "relationship_type (teaches|assesses|requires|builds_on|supports), "
+        "evidence (str), confidence (0-1)\n\n"
+        f"เนื้อหา:\n{content[:2000]}\n\nตอบเป็น JSON array เท่านั้น"
+    )

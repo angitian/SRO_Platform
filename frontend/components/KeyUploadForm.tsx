@@ -44,7 +44,6 @@ export function KeyUploadForm() {
 
       // Verify key with backend
       const response = await postgresApi.post("/encryption/teacher-key/verify", {
-        teacher_id: "current",
         key_b64: keyText,
       });
 

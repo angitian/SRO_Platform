@@ -678,3 +678,152 @@ def validate_assessment_item(item: Dict[str, Any]) -> Tuple[bool, List[str]]:
         errors.append("Max points must be greater than 0")
     
     return len(errors) == 0, errors
+
+
+# ---------------------------------------------------------------------------
+# API Router Schemas (moved from app/api/v1/kru/router.py)
+# ---------------------------------------------------------------------------
+
+class ExtractRequest(BaseModel):
+    document_id: str
+    academic_context_id: str
+    lesson_title: Optional[str] = None
+    subject_area: Optional[str] = SubjectArea.MATHEMATICS.value
+    academic_level: Optional[str] = AcademicLevel.PRIMARY.value
+    duration_minutes: Optional[int] = 50
+    # OBEC curriculum binding
+    obec_strand_name: Optional[str] = None
+    obec_standard_codes: Optional[List[str]] = None
+    obec_indicator_ids: Optional[List[str]] = None
+    obec_curriculum_year: Optional[int] = 2560
+    # Reuse scan results to avoid context drift and duplicate LLM work
+    pre_scanned_objectives: Optional[List[Dict[str, Any]]] = None
+    pre_scanned_assessments: Optional[List[Dict[str, Any]]] = None
+    pre_scanned_teaching_methods: Optional[List[str]] = None
+    pre_scanned_activities: Optional[List[str]] = None
+    pre_scanned_resources_needed: Optional[List[str]] = None
+    pre_scanned_duration_minutes: Optional[int] = None
+    # Metadata from scan
+    unit_title: Optional[str] = None
+    unit_number: Optional[int] = None
+    lesson_number: Optional[int] = None
+
+
+class CurriculumAlignmentItem(BaseModel):
+    strand: Optional[str] = None
+    standard_code: Optional[str] = None
+    standard_title: Optional[str] = None
+    indicator_ids: List[str] = []
+    indicator_texts: List[str] = []
+
+
+class ScannedObjective(BaseModel):
+    objective_text: str
+    bloom_level: str = "understand"
+    confidence_score: float = 0.75
+
+
+class ScannedAssessment(BaseModel):
+    assessment_name: str
+    assessment_type: str = "formative"
+    tool_type: str = "essay"
+    max_score: float = 1.0
+
+
+class ScanMetadataResponse(BaseModel):
+    """Response from POST /kru/scan-metadata (2-Wave Adaptive Chunking)"""
+    subject_area: Optional[str] = None
+    grade_label: Optional[str] = None
+    grade_level: Optional[int] = None
+    academic_level: Optional[str] = None
+    academic_year: Optional[str] = None
+    semester: Optional[str] = None
+    unit_number: Optional[int] = None
+    lesson_number: Optional[int] = None
+    unit_title: Optional[str] = None
+    lesson_title: Optional[str] = None
+    suggested_standard_codes: List[str] = []
+    suggested_indicator_numbers: List[str] = []
+    wave_used: int = 1
+    confidence: Dict[str, float] = {}
+    overall_confidence: float = 0.0
+    missing_fields: List[str] = []
+    message: str = ""
+    curriculum_alignment: Optional[CurriculumAlignmentItem] = None
+    learning_objectives: List[ScannedObjective] = []
+    assessments: List[ScannedAssessment] = []
+    teaching_methods: List[str] = []
+    activities: List[str] = []
+    resources_needed: List[str] = []
+    duration_minutes: Optional[int] = None
+
+
+class AcademicContextCreate(BaseModel):
+    name: str
+    academic_level: str
+    subject_area: str
+    grade_level: Optional[int] = None
+    semester: Optional[str] = None
+    academic_year: Optional[str] = None
+    class_size: Optional[int] = None
+    curriculum_standards: Optional[List[str]] = None
+    language_of_instruction: Optional[str] = "Thai"
+
+
+class AcademicContextUpdate(BaseModel):
+    name: Optional[str] = None
+    academic_level: Optional[str] = None
+    subject_area: Optional[str] = None
+    grade_level: Optional[int] = None
+    semester: Optional[str] = None
+    academic_year: Optional[str] = None
+    class_size: Optional[int] = None
+    curriculum_standards: Optional[List[str]] = None
+    language_of_instruction: Optional[str] = None
+
+
+class ClassroomCreate(BaseModel):
+    name: str
+    grade_level: int
+    semester: str
+    academic_year: str
+    class_size: Optional[int] = None
+
+
+class ClassroomUpdate(BaseModel):
+    name: Optional[str] = None
+    grade_level: Optional[int] = None
+    semester: Optional[str] = None
+    academic_year: Optional[str] = None
+    class_size: Optional[int] = None
+
+
+class BulkStudentItem(BaseModel):
+    anonymized_id: str
+    encrypted_name: str
+    encrypted_student_id: str
+    classroom_id: UUID
+    encryption_key_version: int
+
+
+class BulkStudentCreate(BaseModel):
+    items: List[BulkStudentItem]
+
+
+class VerifyLessonPlanRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    learning_objectives_text: Optional[str] = None
+    teaching_materials: Optional[List[str]] = None
+    teaching_methods: Optional[List[str]] = None
+    assessment_methods: Optional[List[str]] = None
+    homework_assignment: Optional[str] = None
+    vocabulary_terms: Optional[List[str]] = None
+    prerequisite_knowledge: Optional[List[str]] = None
+    curriculum_standards: Optional[List[str]] = None
+    duration_minutes: Optional[int] = None
+
+
+class StudentUpdate(BaseModel):
+    encrypted_name: Optional[str] = None
+    encrypted_student_id: Optional[str] = None

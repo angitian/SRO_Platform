@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,8 @@ import { saveMappings, StudentMapping } from "@/lib/lookup-matrix";
 import { performSmartMapping, MappingResult } from "@/lib/smart-mapping";
 import { detectDataAsymmetry } from "@/lib/data-asymmetry-detector";
 import { apiFetch } from "@/lib/api/client";
-import { Upload, FileSpreadsheet, AlertCircle } from "lucide-react";
+import { Upload, FileSpreadsheet, AlertCircle, AlertTriangle, Shield } from "lucide-react";
+import { hasTeacherEncryptionKey } from "@/lib/keyStorage";
 
 interface StudentUploadProps {
   classroom: string;
@@ -29,6 +30,9 @@ interface ParsedStudent {
 }
 
 export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode, onUploadComplete }: StudentUploadProps) {
+  const [hasKey, setHasKey] = useState(false);
+  useEffect(() => { setHasKey(hasTeacherEncryptionKey()); }, []);
+
   const [showConsent, setShowConsent] = useState(false);
   const [showAsymmetryBanner, setShowAsymmetryBanner] = useState(false);
   const [showSmartMapping, setShowSmartMapping] = useState(false);
@@ -87,6 +91,7 @@ export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode
   };
 
   const handleUpload = async () => {
+    if (!hasKey) return;
     const fileToUse = file ?? fileInputRef.current?.files?.[0] ?? null;
     if (!fileToUse) return;
     if (file !== fileToUse) setFile(fileToUse);
@@ -187,6 +192,30 @@ export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode
 
   return (
     <div className="space-y-4">
+      {!hasKey && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <Shield className="w-5 h-5 text-amber-600 shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-amber-800">
+                ต้องสร้าง Teacher Key ก่อนจึงจะอัปโหลดรายชื่อนักเรียนได้
+              </p>
+              <p className="text-xs text-amber-700 mt-0.5">
+                ข้อมูลชื่อนักเรียนต้องถูกเข้ารหัสก่อนบันทึก
+              </p>
+            </div>
+            <a
+              href="/admin/key-management"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 text-xs font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2"
+            >
+              ไปสร้าง Key →
+            </a>
+          </div>
+        </div>
+      )}
+
       {showAsymmetryBanner && (
         <DataAsymmetryBanner
           classroom={classroom}
@@ -217,7 +246,7 @@ export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode
             />
             <Button
               onClick={handleUpload}
-              disabled={!file && !fileInputRef.current?.files?.length}
+              disabled={!hasKey || (!file && !fileInputRef.current?.files?.length)}
               data-testid="upload-submit-btn"
               className="flex items-center gap-2"
             >

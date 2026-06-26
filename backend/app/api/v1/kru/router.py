@@ -14,21 +14,24 @@ Endpoints:
   PUT  /kru/lesson-plans/{id}/verify     – human-in-the-loop verify & patch
 """
 
+import asyncio
 import uuid
 import json
+import re
 import logging
-import io
 import tempfile
 import os
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status, UploadFile, File, Form
-from pydantic import BaseModel
-from sqlalchemy import and_, distinct, func, select
+from sqlalchemy import and_, delete, distinct, func, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
+from app.config.settings import settings as app_settings
 from app.utils.encryption import decrypt_api_key
 from app.api.dependencies.rbac import (
     require_role,
@@ -47,6 +50,8 @@ from plugins.kru.models import (
     AcademicLevel,
     AssessmentItem,
     AssessmentType,
+    Classroom,
+    ClassroomSubject,
     KRUSRORelationship,
     LearningObjective,
     LearningOutcomeLevel,
@@ -59,70 +64,343 @@ from plugins.kru.models import (
     Teacher,
 )
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
+from plugins.kru.lesson_plan_parser import MetadataExtractor, MetadataResult
+from plugins.kru.prompts import (
+    build_objectives_prompt,
+    build_assessments_prompt,
+    build_lesson_details_prompt,
+    build_relationships_prompt,
+)
+from plugins.kru.document_processor import (
+    KRUDocumentProcessor,
+    extract_text_from_bytes,
+    extract_text_from_path,
+)
+from plugins.kru.schemas import (
+    ExtractRequest,
+    CurriculumAlignmentItem,
+    ScannedObjective,
+    ScannedAssessment,
+    ScanMetadataResponse,
+    AcademicContextCreate,
+    AcademicContextUpdate,
+    ClassroomCreate,
+    ClassroomUpdate,
+    BulkStudentItem,
+    BulkStudentCreate,
+    VerifyLessonPlanRequest,
+    StudentUpdate,
+)
 
 router = APIRouter(prefix="/kru", tags=["kru"])
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Request / Response Models
+# Helpers
 # ---------------------------------------------------------------------------
 
-class ExtractRequest(BaseModel):
-    document_id: str
-    academic_context_id: str
-    lesson_title: Optional[str] = None
-    subject_area: Optional[str] = SubjectArea.MATHEMATICS.value
-    academic_level: Optional[str] = AcademicLevel.PRIMARY.value
-    duration_minutes: Optional[int] = 50
-    # OBEC curriculum binding
-    obec_strand_name:     Optional[str]       = None
-    obec_standard_codes:  Optional[List[str]] = None
-    obec_indicator_ids:   Optional[List[str]] = None
-    obec_curriculum_year: Optional[int]       = 2560
+def _parse_llm_json(raw: str) -> Any:
+    """Strip markdown code fences and parse LLM JSON responses.
+    Tries multiple strategies to extract valid JSON even when LLM adds extra text."""
+    text = raw.strip()
+
+    # Strip markdown code fences (```json ... ``` or ``` ... ```)
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+        text = re.sub(r"\n?```\s*$", "", text)
+        text = text.strip()
+
+    # Strategy 1: direct parse
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # Strategy 2: regex-extract the first JSON object or array (handles trailing text)
+    for pattern in (r'\{.*\}', r'\[.*\]'):
+        m = re.search(pattern, text, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group())
+            except json.JSONDecodeError:
+                pass
+
+    # Strategy 3: raw_decode from the first { or [ (handles leading text / thinking)
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in ('{', '['):
+            try:
+                value, _ = decoder.raw_decode(text[i:])
+                return value
+            except json.JSONDecodeError:
+                continue
+
+    # All strategies failed – propagate a clear error
+    raise json.JSONDecodeError(f"Could not extract JSON from LLM response (len={len(raw)})", text, 0)
 
 
-class AcademicContextCreate(BaseModel):
-    name: str
-    academic_level: str
-    subject_area: str
-    grade_level: Optional[int] = None
-    semester: Optional[str] = None
-    academic_year: Optional[str] = None
-    class_size: Optional[int] = None
-    curriculum_standards: Optional[List[str]] = None
-    language_of_instruction: Optional[str] = "Thai"
+def _safe_enum(enum_cls, value: str, default: str):
+    """Validate enum value with safe fallback to default."""
+    try:
+        return enum_cls(str(value).lower().strip())
+    except (ValueError, KeyError):
+        logger.warning(
+            "Unknown enum value '%s' for %s, fallback to '%s'",
+            value, enum_cls.__name__, default,
+        )
+        return enum_cls(default)
 
 
-class AcademicContextUpdate(BaseModel):
-    name: Optional[str] = None
-    academic_level: Optional[str] = None
-    subject_area: Optional[str] = None
-    grade_level: Optional[int] = None
-    semester: Optional[str] = None
-    academic_year: Optional[str] = None
-    class_size: Optional[int] = None
-    curriculum_standards: Optional[List[str]] = None
-    language_of_instruction: Optional[str] = None
+def _enum_val(value: Any) -> Any:
+    """Return enum value if the object is an enum, otherwise return as-is."""
+    if value is None:
+        return None
+    return value.value if hasattr(value, "value") else value
 
 
-class VerifyLessonPlanRequest(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
-    learning_objectives_text: Optional[str] = None
-    teaching_materials: Optional[List[str]] = None
-    teaching_methods: Optional[List[str]] = None
-    assessment_methods: Optional[List[str]] = None
-    homework_assignment: Optional[str] = None
-    vocabulary_terms: Optional[List[str]] = None
-    prerequisite_knowledge: Optional[List[str]] = None
-    curriculum_standards: Optional[List[str]] = None
-    duration_minutes: Optional[int] = None
+def _extract_duration_regex(text: str) -> Optional[int]:
+    """Extract exact total duration in minutes from Thai lesson plan text.
+    Uses 3-tier logic: specific header labels → summary totals → fallback to largest value.
+    Returns None if no match."""
+    try:
+        import re as _re
+        # 1. Specific header labels that mean "total lesson duration" only
+        # Use findall + max to handle multiple occurrences
+        header_patterns = [
+            # Specific lesson plan patterns (highest priority)
+            r"แผนการจัดการเรียนรู้ที่[^\d]{0,50}?เวลา[^\d]{0,10}?(\d+)\s*ชั่วโมง",
+            r"แผนการจัดการเรียนรู้ที่[^\d]{0,50}?เวลา[^\d]{0,10}?(\d+)\s*นาที",
+            r"เรื่อง[^\d]{0,50}?เวลา[^\d]{0,10}?(\d+)\s*ชั่วโมง",
+            r"เรื่อง[^\d]{0,50}?เวลา[^\d]{0,10}?(\d+)\s*นาที",
+            # General header patterns
+            r"ระยะเวลาการสอน[^\d]{0,30}?(\d+)\s*นาที",
+            r"ระยะเวลาเรียนรู้[^\d]{0,30}?(\d+)\s*นาที",
+            r"เวลาเรียน[^\d]{0,30}?(\d+)\s*นาที",
+            r"ใช้เวลา[^\d]{0,30}?(\d+)\s*นาที",
+            r"duration[^\d]{0,30}?(\d+)\s*นาที",
+            r"จำนวนชั่วโมง[^\d]{0,30}?(\d+)\s*นาที",
+            # Hour patterns (convert to minutes) - lower priority
+            r"ระยะเวลาการสอน[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+            r"ระยะเวลาเรียนรู้[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+            r"เวลาเรียน[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+            r"ใช้เวลา[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+            r"duration[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+            r"เวลา[^\d]{0,30}?(\d+)\s*ชั่วโมง",
+        ]
+        for pat in header_patterns:
+            matches = list(_re.finditer(pat, text, _re.IGNORECASE))
+            if matches:
+                values = [int(m.group(1)) for m in matches]
+                # Convert hours to minutes if pattern contains "ชั่วโมง"
+                if "ชั่วโมง" in pat:
+                    values = [v * 60 for v in values]
+                # Use min() for "เรื่อง" patterns to pick lesson duration (not unit duration)
+                if "เรื่อง" in pat:
+                    selected = min(values)
+                    logger.info("KRU: regex header (min) pattern=%s values=%s selected=%d", pat, values, selected)
+                else:
+                    selected = max(values)
+                    logger.info("KRU: regex header (max) pattern=%s values=%s selected=%d", pat, values, selected)
+                return selected
+
+        # 2. Summary totals (รวม, สรุป)
+        summary_patterns = [
+            r"รวม[^\d]{0,10}?(\d+)\s*นาที",
+            r"สรุป[^\d]{0,10}?(\d+)\s*นาที",
+        ]
+        for pat in summary_patterns:
+            matches = list(_re.finditer(pat, text, _re.IGNORECASE))
+            if matches:
+                values = [int(m.group(1)) for m in matches]
+                logger.info("KRU: regex summary pattern=%s values=%s selected=%d", pat, values, max(values))
+                return max(values)
+
+        # 3. Fallback: all standalone '<number> นาที' values
+        matches = list(_re.finditer(r"(\d+)\s*นาที", text, _re.IGNORECASE))
+        if matches:
+            all_values = [int(m.group(1)) for m in matches]
+            logger.info("KRU: regex fallback all_values=%s", all_values)
+            # Prefer values >= 30 min (total lesson duration)
+            candidates = [int(m.group(1)) for m in matches if int(m.group(1)) >= 30]
+            if candidates:
+                result = max(candidates)
+                logger.info("KRU: regex fallback >=30 candidates=%s selected=%d", candidates, result)
+                return result
+            # Then try values >= 10 min
+            candidates = [int(m.group(1)) for m in matches if int(m.group(1)) >= 10]
+            if candidates:
+                result = candidates[-1]
+                logger.info("KRU: regex fallback >=10 candidates=%s selected=%d", candidates, result)
+                return result
+            result = int(matches[-1].group(1))
+            logger.info("KRU: regex fallback last_match selected=%d", result)
+            return result
+        logger.info("KRU: regex no matches found")
+    except Exception as e:
+        logger.warning("_extract_duration_regex failed: %s", e)
+        logger.warning("KRU: regex exception: %s", e)
+    return None
+
+
+def _extract_teaching_details_regex(text: str) -> Dict[str, Any]:
+    """Extract teaching methods, materials, resources using regex as fallback when LLM fails.
+    Handles Thai lesson plan section headers followed by multi-line numbered/bulleted items.
+    """
+    try:
+        import re as _re
+
+        def _extract_section_items(text: str, header_pattern: str, max_items: int = 6) -> List[str]:
+            """Find a section header then extract bullet/numbered items following it until next header."""
+            m = _re.search(header_pattern, text, _re.IGNORECASE)
+            if not m:
+                return []
+            # Extract text from header to next major section (header-like line or end)
+            start = m.end()
+            next_header = _re.search(
+                r"\n[^\n]{1,30}(?:วิธีการสอน|สื่อการสอน|อุปกรณ์|แหล่งเรียนรู้|กิจกรรม|การประเมิน|วัตถุประสงค์|จุดประสงค์)",
+                text[start:], _re.IGNORECASE
+            )
+            block = text[start: start + next_header.start()] if next_header else text[start: start + 2000]
+            # Extract lines that look like list items (numbered "1. text" or bulleted "- text" or just non-empty lines)
+            items = []
+            for line in block.splitlines():
+                line = line.strip()
+                # Skip empty, very short, or lines that look like sub-headers
+                if not line or len(line) < 4:
+                    continue
+                # Remove leading numbers/bullets: "1.", "-", "•", "–"
+                cleaned = _re.sub(r"^[\d]+[.)]\s*|^[-•–]\s*", "", line).strip()
+                if cleaned and len(cleaned) > 4 and not _re.match(r"^\d+$", cleaned):
+                    items.append(cleaned)
+                if len(items) >= max_items:
+                    break
+            return items
+
+        result = {
+            "teaching_methods": _extract_section_items(
+                text, r"วิธีการสอน[^\n]*\n"
+            ),
+            "teaching_materials": _extract_section_items(
+                text, r"(?:สื่อการสอน|กิจกรรมการเรียนรู้|สื่อและอุปกรณ์)[^\n]*\n"
+            ),
+            "resources_needed": _extract_section_items(
+                text, r"(?:แหล่งเรียนรู้|อุปกรณ์การสอน|วัสดุอุปกรณ์)[^\n]*\n"
+            ),
+        }
+
+        # Remove duplicates
+        for k in result:
+            result[k] = list(dict.fromkeys(result[k]))
+
+        logger.info("KRU: regex teaching details methods=%d materials=%d resources=%d",
+            len(result["teaching_methods"]), len(result["teaching_materials"]), len(result["resources_needed"]))
+        return result
+    except Exception as e:
+        logger.warning("_extract_teaching_details_regex failed: %s", e)
+        return {"teaching_methods": [], "teaching_materials": [], "resources_needed": []}
+
+
+def _sync_detect_sections(text: str) -> dict:
+    """
+    Detect objectives/assessment sections synchronously (runs in thread pool).
+    Returns dict with keys: objectives_section, assessment_section.
+    Extracts from first occurrence to end of document (no cap).
+    """
+    try:
+        import re as _re
+        sections: dict = {"objectives_section": None, "assessment_section": None}
+        patterns = {
+            "objectives_section": [
+                r"(จุดประสงค์การเรียนรู้|วัตถุประสงค์|objectives|learning outcomes|เป้าหมายการเรียนรู้|ผลการเรียนรู้)",
+            ],
+            "assessment_section": [
+                r"(การประเมิน|assessment|evaluation|การวัดผล|การสอบ|แบบทดสอบ)",
+            ],
+        }
+        for key, pats in patterns.items():
+            for pat in pats:
+                m = _re.search(pat, text, _re.IGNORECASE)
+                if m:
+                    start = m.start()
+                    sections[key] = text[start:]  # No cap - extract to end
+                    break
+        return sections
+    except Exception as e:
+        logger.warning("_sync_detect_sections failed: %s", e)
+        return {"objectives_section": None, "assessment_section": None}
+
+
+async def _mark_extraction_failed(
+    run_id: str,
+    lesson_plan_id: str,
+    document_id: str,
+    error_message: str,
+) -> None:
+    """Mark the extraction run, lesson plan, and document as failed (idempotent)."""
+    from app.config.database import AsyncSessionLocal
+    try:
+        async with AsyncSessionLocal() as db:
+            run_res = await db.execute(
+                select(ExtractionRun).where(ExtractionRun.id == uuid.UUID(run_id))
+            )
+            run = run_res.scalar_one_or_none()
+            if run:
+                run.status = ExtractionStatus.FAILED
+                run.error_message = error_message
+
+            lp_res = await db.execute(
+                select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
+            )
+            lp = lp_res.scalar_one_or_none()
+            if lp:
+                lp.processing_status = "failed"
+
+            doc_res = await db.execute(
+                select(Document).where(Document.id == uuid.UUID(document_id))
+            )
+            doc = doc_res.scalar_one_or_none()
+            if doc:
+                doc.processing_status = "failed"
+
+            await db.commit()
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _build_curriculum_alignment(result: "MetadataResult", subject_th: str) -> Optional[CurriculumAlignmentItem]:
+    """
+    Look up OBEC DB using extracted standard code and filter by suggested indicator numbers.
+    Returns CurriculumAlignmentItem with strand, standard_code, indicator_ids, indicator_texts.
+    """
+    if not result.suggested_standard_codes:
+        return None
+    std_code = result.suggested_standard_codes[0]
+    grade = result.grade_label
+    if not grade:
+        return None
+    try:
+        inds = get_obec_indicators(subject_area=subject_th, grade_level=grade, standard_code=std_code)
+        if not inds:
+            return None
+        matched = [i for i in inds if i['indicator_number'] in (result.suggested_indicator_numbers or [])]
+        if not matched:
+            matched = inds  # fallback: all indicators in standard
+        return CurriculumAlignmentItem(
+            strand=inds[0].get('strand_name'),
+            standard_code=std_code,
+            standard_title=None,  # not in current DB schema
+            indicator_ids=[i['indicator_group_id'] for i in matched],
+            indicator_texts=[i.get('indicator_description', '') for i in matched],
+        )
+    except Exception as e:
+        logger.warning("_build_curriculum_alignment failed: %s", e)
+        return None
+
 
 async def _get_or_create_school_teacher(
     db: AsyncSession,
@@ -130,50 +408,139 @@ async def _get_or_create_school_teacher(
     school_id: Optional[str] = None,
 ) -> tuple:
     """Find or auto-create a School + Teacher record for the current user."""
+    user_id = user.id
+    user_email = str(user.email)
+    user_full_name = str(user.full_name or user.username or "ครู ผู้สอน")
 
-    # Try to find teacher by user email
-    teacher_res = await db.execute(
-        select(Teacher).where(Teacher.email == user.email)
-    )
-    teacher = teacher_res.scalar_one_or_none()
+    # Try user_id lookup first (most reliable)
+    teacher = (
+        await db.execute(select(Teacher).where(Teacher.user_id == user_id))
+    ).scalar_one_or_none()
+
+    if not teacher:
+        # Fallback to email lookup (stale records from migration/seed)
+        teacher = (
+            await db.execute(select(Teacher).where(Teacher.email == user_email))
+        ).scalar_one_or_none()
+        if teacher:
+            teacher.user_id = user_id
+            await db.flush()
 
     if teacher:
-        school_res = await db.execute(
-            select(School).where(School.id == teacher.school_id)
-        )
-        school = school_res.scalar_one()
+        school = (
+            await db.execute(select(School).where(School.id == teacher.school_id))
+        ).scalar_one()
         return school, teacher
 
     # Create default school
     if school_id:
-        school_res = await db.execute(
-            select(School).where(School.id == uuid.UUID(school_id))
-        )
-        school = school_res.scalar_one_or_none()
+        school = (
+            await db.execute(
+                select(School).where(School.id == uuid.UUID(school_id))
+            )
+        ).scalar_one_or_none()
         if not school:
             raise HTTPException(status_code=404, detail="School not found")
     else:
         school = School(
-            name=f"{user.full_name or user.username}'s School",
-            code=f"SCH-{str(user.id)[:8].upper()}",
+            name=f"{user_full_name}'s School",
+            code=f"SCH-{str(user_id)[:8].upper()}",
         )
         db.add(school)
         await db.flush()
 
     # Create default teacher from user profile
-    name_parts = (user.full_name or user.username).split(" ", 1)
+    name_parts = user_full_name.split(" ", 1)
     teacher = Teacher(
         school_id=school.id,
+        user_id=user_id,
         first_name=name_parts[0],
-        last_name=name_parts[1] if len(name_parts) > 1 else "",
-        email=user.email,
-        employee_id=f"USR-{str(user.id)[:8].upper()}",
+        last_name=name_parts[1] if len(name_parts) > 1 else "ผู้สอน",
+        email=user_email,
+        employee_id=f"USR-{str(user_id)[:8].upper()}",
     )
     db.add(teacher)
     await db.flush()
 
     await db.commit()
     return school, teacher
+
+
+async def _get_or_create_teacher(db: AsyncSession, user: User) -> Teacher:
+    """Thin wrapper that returns only the Teacher record."""
+    _, teacher = await _get_or_create_school_teacher(db, user)
+    return teacher
+
+
+async def _resolve_extraction_run_config(
+    db: AsyncSession,
+    user_id: str,
+) -> Tuple[ProviderType, str, Optional[str], Optional[str]]:
+    """
+    Resolve provider, model, encrypted API key, and base URL for a user.
+    Order of precedence: user plugin setting > Gemini env key > Ollama fallback.
+    """
+    setting_res = await db.execute(
+        select(UserPluginSetting).where(
+            and_(
+                UserPluginSetting.user_id == user_id,
+                UserPluginSetting.plugin_type == PluginType.KRU,
+            )
+        )
+    )
+    setting = setting_res.scalar_one_or_none()
+    if setting:
+        return setting.provider, setting.model, setting.api_key_encrypted, setting.base_url
+
+    if app_settings.gemini_api_key:
+        return (
+            ProviderType.GEMINI,
+            app_settings.gemini_model or "gemini-2.5-flash-lite",
+            None,
+            None,
+        )
+
+    return ProviderType.OLLAMA, "llama3.2:3b", None, None
+
+
+def _build_provider_config(
+    provider_name: str,
+    model: str,
+    api_key_encrypted: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the config dict passed to get_provider() from stored run settings."""
+    from app.config.settings import settings
+
+    api_key = None
+    if api_key_encrypted:
+        try:
+            api_key = decrypt_api_key(api_key_encrypted)
+        except Exception as e:
+            logger.warning("Failed to decrypt API key from settings: %s", e)
+
+    if not api_key and provider_name != "ollama":
+        if provider_name == "gemini":
+            api_key = settings.gemini_api_key
+        elif provider_name == "openai":
+            api_key = settings.openai_api_key
+        elif provider_name == "anthropic":
+            api_key = settings.anthropic_api_key
+
+    if not base_url:
+        if provider_name == "ollama":
+            base_url = "http://host.docker.internal:11434"
+        elif provider_name == "gemini":
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+        elif provider_name == "openai":
+            base_url = "https://api.openai.com/v1"
+
+    config: Dict[str, Any] = {"model": model, "base_url": base_url}
+    if api_key:
+        config["api_key"] = api_key
+    else:
+        logger.warning("KRU: No API key available for provider %s", provider_name)
+    return config
 
 
 async def _run_kru_background(
@@ -188,15 +555,16 @@ async def _run_kru_background(
     3. LLM → assessment items
     4. LLM → SRO relationships
     5. Persist results; update run + lesson plan status
+    
+    Refactored to close DB session during LLM calls to prevent SQLite locks.
     """
     from app.config.database import AsyncSessionLocal
     from app.services.llm.factory import get_provider
 
-    async with AsyncSessionLocal() as db:
-        try:
-            # ------------------------------------------------------------------
-            # 1. Fetch run & document
-            # ------------------------------------------------------------------
+    # ── Phase 1: Read all needed data from DB, update status, CLOSE session ──
+    phase1: Dict[str, Any] = {}
+    try:
+        async with AsyncSessionLocal() as db:
             run_res = await db.execute(
                 select(ExtractionRun).where(ExtractionRun.id == uuid.UUID(run_id))
             )
@@ -217,8 +585,27 @@ async def _run_kru_background(
                 raise ValueError(f"Document {document_id} not found")
 
             text = document.content_preview or ""
+            if document.file_path and os.path.exists(document.file_path):
+                try:
+                    full_text = await asyncio.to_thread(extract_text_from_path, document.file_path)
+                    if full_text:
+                        text = full_text
+                        document.content_preview = text[:20000]
+                        await db.commit()
+                        logger.info("KRU: read %d chars from PDF (saved %d to DB)", len(text), len(document.content_preview))
+                except Exception as e:
+                    logger.warning("KRU: full text extraction failed: %s", e)
             if not text:
                 raise ValueError("No text content available for KRU extraction")
+
+            detected_structure = await asyncio.to_thread(_sync_detect_sections, text)
+            logger.info("KRU: detected sections: objectives=%s assessment=%s",
+                bool(detected_structure.get("objectives_section")),
+                bool(detected_structure.get("assessment_section")),
+            )
+
+            document.processing_status = "processing"
+            await db.commit()
 
             lp_res = await db.execute(
                 select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
@@ -230,125 +617,245 @@ async def _run_kru_background(
             lesson_plan.processing_status = "processing"
             await db.commit()
 
-            # ------------------------------------------------------------------
-            # 2. Build LLM provider
-            # ------------------------------------------------------------------
-            provider_name = run.provider.value if hasattr(run.provider, "value") else str(run.provider)
-            
-            # Get API key from encrypted settings or fallback to env var
+            # Capture everything needed for LLM phase
+            provider_name = _enum_val(run.provider)
             run_settings = run.settings or {}
-            api_key_encrypted = run_settings.get("api_key_encrypted")
-            api_key = None
-            
-            if api_key_encrypted:
-                try:
-                    api_key = decrypt_api_key(api_key_encrypted)
-                except Exception as e:
-                    logger.warning("Failed to decrypt API key from settings: %s", e)
-            
-            # Fallback to environment variable if no user-specific key
-            if not api_key:
-                from app.config.settings import settings
-                if provider_name == "gemini":
-                    api_key = settings.gemini_api_key
-                elif provider_name == "openai":
-                    api_key = settings.openai_api_key
-                elif provider_name == "anthropic":
-                    api_key = settings.anthropic_api_key
-            
-            # Get base_url from settings or use default based on provider
-            base_url = run_settings.get("base_url")
-            if not base_url:
-                if provider_name == "ollama":
-                    base_url = "http://host.docker.internal:11434"
-                elif provider_name == "gemini":
-                    base_url = "https://generativelanguage.googleapis.com/v1beta"
-                elif provider_name == "openai":
-                    base_url = "https://api.openai.com/v1"
-            
-            provider_config = {
-                "model": run.model or "llama3.2:3b",
-                "base_url": base_url,
+            phase1 = {
+                "text": text,
+                "detected_structure": detected_structure,
+                "provider_name": provider_name,
+                "provider_model": run.model or "llama3.2:3b",
+                "run_settings": run_settings,
+                "lesson_plan_id": lesson_plan_id,
+                "document_id": document_id,
+                "run_id": run_id,
+                "academic_level": lesson_plan.academic_level,
+                "subject_area": lesson_plan.subject_area,
+                "grade_level": lesson_plan.grade_level,
+                "academic_context_id": lesson_plan.academic_context_id,
+                "teacher_id": lesson_plan.teacher_id,
+                "obec_strand_name": lesson_plan.obec_strand_name,
+                "obec_indicator_ids": lesson_plan.obec_indicator_ids,
+                "pre_scanned_objectives": run_settings.get("pre_scanned_objectives") or [],
+                "pre_scanned_assessments": run_settings.get("pre_scanned_assessments") or [],
+                "pre_scanned_teaching_methods": run_settings.get("pre_scanned_teaching_methods") or [],
+                "pre_scanned_activities": run_settings.get("pre_scanned_activities") or [],
+                "pre_scanned_resources_needed": run_settings.get("pre_scanned_resources_needed") or [],
+                "pre_scanned_duration_minutes": run_settings.get("pre_scanned_duration_minutes"),
             }
-            
-            # Only add api_key if we have one (Ollama doesn't need it)
-            if api_key:
-                provider_config["api_key"] = api_key
-            
-            provider = get_provider(provider_name, provider_config)
+    except Exception as exc:
+        logger.error("KRU background Phase 1 failed: %s", exc, exc_info=True)
+        await _mark_extraction_failed(run_id, lesson_plan_id, document_id, str(exc))
+        return
 
-            # ------------------------------------------------------------------
-            # 2b. Inject OBEC indicators into context
-            # ------------------------------------------------------------------
-            try:
-                obec_inds: List[Dict] = []
-                if lesson_plan.obec_indicator_ids:
-                    # Fetch specific indicators by group IDs
-                    from plugins.kru.obec_db import get_indicator_by_group_ids
-                    obec_inds = get_indicator_by_group_ids(lesson_plan.obec_indicator_ids)
-                if not obec_inds and lesson_plan.obec_strand_name:
-                    # Fallback: fetch by strand + subject + grade
-                    obec_inds = get_obec_indicators(
-                        subject_area=lesson_plan.subject_area,
-                        grade_level=str(lesson_plan.grade_level or lesson_plan.academic_level),
-                        strand_name=lesson_plan.obec_strand_name,
-                    )
-                if not obec_inds:
-                    # Final fallback: all indicators for subject + grade
-                    obec_inds = get_obec_indicators(
-                        subject_area=lesson_plan.subject_area,
-                        grade_level=str(lesson_plan.grade_level or lesson_plan.academic_level),
-                    )
-                ind_summary = "\n".join(
-                    [f"- {i['indicator_number']}: {i['indicator_description']}" for i in obec_inds[:15]]
-                ) if obec_inds else "(ไม่พบตัวชี้วัด OBEC สำหรับบริบทนี้)"
-            except Exception:
-                ind_summary = "(ไม่สามารถโหลดตัวชี้วัด OBEC)"
+    # ── Phase 2: Build provider and call LLMs (NO DB session open) ──
+    try:
+        provider_config = _build_provider_config(
+            phase1["provider_name"],
+            phase1["provider_model"],
+            api_key_encrypted=phase1["run_settings"].get("api_key_encrypted"),
+            base_url=phase1["run_settings"].get("base_url"),
+        )
+        logger.info(
+            "KRU: using provider=%s model=%s base_url=%s",
+            phase1["provider_name"],
+            phase1["provider_model"],
+            provider_config.get("base_url"),
+        )
+        provider = get_provider(phase1["provider_name"], provider_config)
 
-            academic_context_str = (
-                f"ระดับ: {lesson_plan.academic_level}, วิชา: {lesson_plan.subject_area}\n"
-                f"ตัวชี้วัด OBEC ที่เกี่ยวข้อง:\n{ind_summary}"
-            )
+        # OBEC indicators
+        try:
+            obec_inds: List[Dict] = []
+            if phase1["obec_indicator_ids"]:
+                from plugins.kru.obec_db import get_indicator_by_group_ids
+                obec_inds = get_indicator_by_group_ids(phase1["obec_indicator_ids"])
+            if not obec_inds and phase1["obec_strand_name"]:
+                obec_inds = get_obec_indicators(
+                    subject_area=phase1["subject_area"],
+                    grade_level=str(phase1["grade_level"] or phase1["academic_level"]),
+                    strand_name=phase1["obec_strand_name"],
+                )
+            if not obec_inds:
+                obec_inds = get_obec_indicators(
+                    subject_area=phase1["subject_area"],
+                    grade_level=str(phase1["grade_level"] or phase1["academic_level"]),
+                )
+            ind_summary = "\n".join(
+                [f"- {i['indicator_number']}: {i['indicator_description']}" for i in obec_inds[:15]]
+            ) if obec_inds else "(ไม่พบตัวชี้วัด OBEC สำหรับบริบทนี้)"
+        except Exception:
+            ind_summary = "(ไม่สามารถโหลดตัวชี้วัด OBEC)"
 
-            # ------------------------------------------------------------------
-            # 3. Extract learning objectives via LLM
-            # ------------------------------------------------------------------
-            obj_prompt = (
-                "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของวัตถุประสงค์การเรียนรู้\n"
-                "แต่ละรายการประกอบด้วย: title (str), description (str), "
-                "bloom_level (remember|understand|apply|analyze|evaluate|create), "
-                "cognitive_domain (str), difficulty_level (1-5), confidence (0-1)\n\n"
-                f"บริบท: {academic_context_str}\n\nเนื้อหา:\n{text[:3000]}\n\n"
-                "ตอบเป็น JSON array เท่านั้น ไม่มีข้อความอื่น"
-            )
+        academic_context_str = (
+            f"ระดับ: {phase1['academic_level']}, วิชา: {phase1['subject_area']}\n"
+            f"ตัวชี้วัด OBEC ที่เกี่ยวข้อง:\n{ind_summary}"
+        )
 
+        doc_text = phase1["text"]
+        detected_structure = phase1["detected_structure"]
+        pre_scanned_objectives = phase1.get("pre_scanned_objectives", []) or []
+        pre_scanned_assessments = phase1.get("pre_scanned_assessments", []) or []
+        logger.info("KRU: pre_scanned objectives=%d assessments=%d", len(pre_scanned_objectives), len(pre_scanned_assessments))
+
+        # 3. Objectives (reuse scan results if available; otherwise deep LLM)
+        obj_context = detected_structure.get("objectives_section") or doc_text
+        if pre_scanned_objectives:
+            # Normalize scan fields (objective_text, bloom_level, confidence_score)
+            # to background fields (title, description, bloom_level, cognitive_domain, difficulty_level, confidence)
+            objectives_data = []
+            for obj in pre_scanned_objectives:
+                obj = dict(obj)
+                obj_text = obj.get("objective_text") or obj.get("description") or ""
+                objectives_data.append({
+                    "title": obj_text[:120],
+                    "description": obj_text,
+                    "bloom_level": obj.get("bloom_level", "understand"),
+                    "cognitive_domain": obj.get("cognitive_domain", "ความรู้"),
+                    "difficulty_level": int(obj.get("difficulty_level", 3) or 3),
+                    "confidence": float(obj.get("confidence_score", 0.75) or 0.75),
+                })
+            logger.info("KRU: reusing %d pre-scanned objectives", len(objectives_data))
+        else:
+            obj_prompt = build_objectives_prompt(academic_context_str, obj_context)
             try:
                 obj_raw = await provider.chat([
                     {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
                     {"role": "user", "content": obj_prompt},
                 ])
-                objectives_data: List[Dict] = json.loads(obj_raw)
+                objectives_data = _parse_llm_json(obj_raw)
                 if not isinstance(objectives_data, list):
                     objectives_data = []
+                logger.info("KRU: extracted %d objectives", len(objectives_data))
             except Exception as e:
                 logger.warning("KRU: objectives extraction failed: %s", e)
                 objectives_data = []
 
+        # 4. Assessments (reuse scan results if available; otherwise deep LLM)
+        if pre_scanned_assessments:
+            # Normalize scan fields (assessment_name, assessment_type, tool_type, max_score)
+            # to background fields (title, assessment_type, question_type, max_points, difficulty_level, confidence)
+            assessments_data = []
+            for ass in pre_scanned_assessments:
+                ass = dict(ass)
+                assessments_data.append({
+                    "title": ass.get("assessment_name") or ass.get("title") or "",
+                    "question_text": ass.get("assessment_name") or ass.get("question_text") or "",
+                    "assessment_type": ass.get("assessment_type", "formative"),
+                    "question_type": ass.get("tool_type") or ass.get("question_type") or "short_answer",
+                    "max_points": float(ass.get("max_score", 1.0) or ass.get("max_points", 1.0) or 1.0),
+                    "difficulty_level": int(ass.get("difficulty_level", 3) or 3),
+                    "confidence": float(ass.get("confidence_score", 0.75) or 0.75),
+                })
+            logger.info("KRU: reusing %d pre-scanned assessments", len(assessments_data))
+        else:
+            assess_context = detected_structure.get("assessment_section") or doc_text
+            assess_prompt = build_assessments_prompt(assess_context)
+            try:
+                assess_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": assess_prompt},
+                ])
+                assessments_data = _parse_llm_json(assess_raw)
+                if not isinstance(assessments_data, list):
+                    assessments_data = []
+                logger.info("KRU: extracted %d assessments", len(assessments_data))
+            except Exception as e:
+                logger.warning("KRU: assessments extraction failed: %s", e)
+                assessments_data = []
+
+        # 5. Lesson Details (teaching methods, materials, resources, homework)
+        pre_scanned_teaching_methods = phase1.get("pre_scanned_teaching_methods", []) or []
+        pre_scanned_activities = phase1.get("pre_scanned_activities", []) or []
+        pre_scanned_resources = phase1.get("pre_scanned_resources_needed", []) or []
+        pre_scanned_duration = phase1.get("pre_scanned_duration_minutes")
+
+        lesson_details_data: Dict[str, Any] = {}
+        if pre_scanned_teaching_methods or pre_scanned_activities or pre_scanned_resources:
+            # Reuse scan results to avoid duplicate LLM calls and context drift
+            lesson_details_data = {
+                "teaching_methods": pre_scanned_teaching_methods,
+                "teaching_materials": pre_scanned_activities,
+                "resources_needed": pre_scanned_resources,
+                "homework_assignment": None,
+            }
+            if pre_scanned_duration is not None:
+                lesson_details_data["duration_minutes"] = pre_scanned_duration
+            logger.info("KRU: reusing pre-scanned lesson details: methods=%d materials=%d resources=%d duration=%s",
+                len(pre_scanned_teaching_methods),
+                len(pre_scanned_activities),
+                len(pre_scanned_resources),
+                pre_scanned_duration)
+        else:
+            lesson_details_context = doc_text[:15000]
+            lesson_details_prompt = build_lesson_details_prompt(lesson_details_context)
+            try:
+                details_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational lesson plan analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": lesson_details_prompt},
+                ])
+                lesson_details_data = _parse_llm_json(details_raw)
+                if not isinstance(lesson_details_data, dict):
+                    lesson_details_data = {}
+                logger.info("KRU: extracted lesson details: methods=%d materials=%d resources=%d",
+                    len(lesson_details_data.get("teaching_methods", [])),
+                    len(lesson_details_data.get("teaching_materials", [])),
+                    len(lesson_details_data.get("resources_needed", [])))
+            except Exception as e:
+                logger.warning("KRU: lesson details extraction failed: %s", e)
+                lesson_details_data = {}
+
+        # 5b. Duration lock: regex first, never let LLM override exact value
+        exact_duration = _extract_duration_regex(doc_text)
+        if exact_duration is not None:
+            lesson_details_data["duration_minutes"] = exact_duration
+            logger.info("KRU: locked duration to %d minutes from regex", exact_duration)
+
+        # 6. Relationships
+        rel_prompt = build_relationships_prompt(doc_text)
+        try:
+            rel_raw = await provider.chat([
+                {"role": "system", "content": "You are an expert educational relationship analyst. Respond only with valid JSON."},
+                {"role": "user", "content": rel_prompt},
+            ])
+            relationships_data: List[Dict] = _parse_llm_json(rel_raw)
+            if not isinstance(relationships_data, list):
+                relationships_data = []
+        except Exception as e:
+            logger.warning("KRU: relationships extraction failed: %s", e)
+            relationships_data = []
+    except Exception as exc:
+        logger.error("KRU background Phase 2 (LLM) failed: %s", exc, exc_info=True)
+        await _mark_extraction_failed(run_id, lesson_plan_id, document_id, str(exc))
+        return
+
+    # ── Phase 3: Write all results to DB (new session) ──
+    try:
+        async with AsyncSessionLocal() as db:
+            lp_res = await db.execute(
+                select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
+            )
+            lesson_plan = lp_res.scalar_one_or_none()
+            if not lesson_plan:
+                raise ValueError(f"LessonPlan {lesson_plan_id} not found during Phase 3")
+
             created_objectives: List[LearningObjective] = []
             for idx, obj in enumerate(objectives_data[:10]):
                 try:
+                    bloom_val = obj.get("bloom_level", "understand")
+                    logger.info("KRU: objective %d bloom_level='%s'", idx, bloom_val)
                     lo = LearningObjective(
                         lesson_plan_id=lesson_plan.id,
                         academic_context_id=lesson_plan.academic_context_id,
                         title=str(obj.get("title", ""))[:500],
                         description=str(obj.get("description", "Extracted objective")),
-                        bloom_taxonomy_level=LearningOutcomeLevel(
-                            obj.get("bloom_level", "understand")
+                        bloom_taxonomy_level=_safe_enum(
+                            LearningOutcomeLevel, bloom_val, "understand"
                         ),
                         cognitive_domain=obj.get("cognitive_domain"),
                         difficulty_level=int(obj.get("difficulty_level", 3)),
                         extraction_confidence=float(obj.get("confidence", 0.75)),
-                        source_text=text[:500],
+                        source_text=obj_context[:500],
                         position_in_lesson=idx + 1,
                     )
                     db.add(lo)
@@ -359,33 +866,10 @@ async def _run_kru_background(
             if created_objectives:
                 await db.flush()
 
-            # ------------------------------------------------------------------
-            # 4. Extract assessment items via LLM
-            # ------------------------------------------------------------------
-            assess_prompt = (
-                "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของรายการประเมิน\n"
-                "แต่ละรายการประกอบด้วย: title (str), question_text (str), "
-                "assessment_type (formative|summative|diagnostic), "
-                "question_type (multiple_choice|short_answer|essay), "
-                "difficulty_level (1-5), max_points (float), confidence (0-1)\n\n"
-                f"เนื้อหา:\n{text[:3000]}\n\nตอบเป็น JSON array เท่านั้น"
-            )
-
-            try:
-                assess_raw = await provider.chat([
-                    {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
-                    {"role": "user", "content": assess_prompt},
-                ])
-                assessments_data: List[Dict] = json.loads(assess_raw)
-                if not isinstance(assessments_data, list):
-                    assessments_data = []
-            except Exception as e:
-                logger.warning("KRU: assessments extraction failed: %s", e)
-                assessments_data = []
-
             created_assessments: List[AssessmentItem] = []
             for idx, ass in enumerate(assessments_data[:20]):
                 try:
+                    assess_type_val = ass.get("assessment_type", "formative")
                     ai = AssessmentItem(
                         lesson_plan_id=lesson_plan.id,
                         teacher_id=lesson_plan.teacher_id,
@@ -395,15 +879,15 @@ async def _run_kru_background(
                             else None
                         ),
                         title=str(ass.get("title", ""))[:500],
-                        assessment_type=AssessmentType(
-                            ass.get("assessment_type", "formative")
+                        assessment_type=_safe_enum(
+                            AssessmentType, assess_type_val, "formative"
                         ),
                         question_text=ass.get("question_text"),
                         question_type=ass.get("question_type", "short_answer"),
                         max_points=float(ass.get("max_points", 1.0)),
                         difficulty_level=int(ass.get("difficulty_level", 3)),
                         extraction_confidence=float(ass.get("confidence", 0.75)),
-                        source_text=text[:500],
+                        source_text=doc_text[:500],
                         position_in_lesson=idx + 1,
                     )
                     db.add(ai)
@@ -413,31 +897,6 @@ async def _run_kru_background(
 
             if created_assessments:
                 await db.flush()
-
-            # ------------------------------------------------------------------
-            # 5. Extract SRO relationships via LLM
-            # ------------------------------------------------------------------
-            rel_prompt = (
-                "วิเคราะห์ความสัมพันธ์ระหว่างองค์ประกอบในแผนการสอนต่อไปนี้\n"
-                "ส่งคืน JSON array ของความสัมพันธ์ แต่ละรายการประกอบด้วย: "
-                "source_type (lesson_plan|objective|assessment), "
-                "target_type (objective|assessment|student), "
-                "relationship_type (teaches|assesses|requires|builds_on|supports), "
-                "evidence (str), confidence (0-1)\n\n"
-                f"เนื้อหา:\n{text[:2000]}\n\nตอบเป็น JSON array เท่านั้น"
-            )
-
-            try:
-                rel_raw = await provider.chat([
-                    {"role": "system", "content": "You are an expert educational relationship analyst. Respond only with valid JSON."},
-                    {"role": "user", "content": rel_prompt},
-                ])
-                relationships_data: List[Dict] = json.loads(rel_raw)
-                if not isinstance(relationships_data, list):
-                    relationships_data = []
-            except Exception as e:
-                logger.warning("KRU: relationships extraction failed: %s", e)
-                relationships_data = []
 
             lo_id = created_objectives[0].id if created_objectives else lesson_plan.id
             ai_id = created_assessments[0].id if created_assessments else lesson_plan.id
@@ -467,16 +926,37 @@ async def _run_kru_background(
                 except Exception as e:
                     logger.warning("KRU: skipping relationship: %s", e)
 
-            # ------------------------------------------------------------------
-            # 6. Finalise
-            # ------------------------------------------------------------------
+            # Save lesson details (teaching methods, materials, resources, homework, duration)
+            logger.info("KRU: lesson_details_data keys=%s doc_text_len=%d", list(lesson_details_data.keys()) if isinstance(lesson_details_data, dict) else 'N/A', len(doc_text))
+            if lesson_details_data:
+                lesson_plan.teaching_methods = lesson_details_data.get("teaching_methods", [])
+                lesson_plan.teaching_materials = lesson_details_data.get("teaching_materials", [])
+                lesson_plan.resources_needed = lesson_details_data.get("resources_needed", [])
+                lesson_plan.homework_assignment = lesson_details_data.get("homework_assignment")
+                if lesson_details_data.get("duration_minutes"):
+                    lesson_plan.duration_minutes = int(lesson_details_data.get("duration_minutes"))
+                logger.info("KRU: saved lesson details to lesson_plan")
+
+            # Finalize
+            doc_res = await db.execute(
+                select(Document).where(Document.id == uuid.UUID(document_id))
+            )
+            document = doc_res.scalar_one_or_none()
+            if document:
+                document.processing_status = "completed"
+
             lesson_plan.processing_status = "completed"
             lesson_plan.sro_extracted_at = datetime.now(timezone.utc)
             lesson_plan.extraction_confidence = 0.80
 
-            run.status = ExtractionStatus.COMPLETED
-            run.completed_at = datetime.now(timezone.utc)
-            run.sros_extracted = len(created_objectives) + len(created_assessments) + len(relationships_data)
+            run_res = await db.execute(
+                select(ExtractionRun).where(ExtractionRun.id == uuid.UUID(run_id))
+            )
+            run = run_res.scalar_one_or_none()
+            if run:
+                run.status = ExtractionStatus.COMPLETED
+                run.completed_at = datetime.now(timezone.utc)
+                run.sros_extracted = len(created_objectives) + len(created_assessments) + len(relationships_data)
 
             await db.commit()
             logger.info(
@@ -485,26 +965,10 @@ async def _run_kru_background(
                 len(created_objectives),
                 len(created_assessments),
             )
+    except Exception as exc:
+        logger.error("KRU background Phase 3 (persist) failed: %s", exc, exc_info=True)
+        await _mark_extraction_failed(run_id, lesson_plan_id, document_id, str(exc))
 
-        except Exception as exc:
-            logger.error("KRU background task failed: %s", exc, exc_info=True)
-            try:
-                run_res2 = await db.execute(
-                    select(ExtractionRun).where(ExtractionRun.id == uuid.UUID(run_id))
-                )
-                run2 = run_res2.scalar_one_or_none()
-                if run2:
-                    run2.status = ExtractionStatus.FAILED
-                    run2.error_message = str(exc)
-                lp_res2 = await db.execute(
-                    select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
-                )
-                lp2 = lp_res2.scalar_one_or_none()
-                if lp2:
-                    lp2.processing_status = "failed"
-                await db.commit()
-            except Exception:
-                pass
 
 
 # ---------------------------------------------------------------------------
@@ -564,23 +1028,18 @@ async def extract_kru(
         obec_standard_codes=request.obec_standard_codes,
         obec_indicator_ids=request.obec_indicator_ids,
         obec_curriculum_year=request.obec_curriculum_year or 2560,
+        unit_title=request.unit_title,
+        unit_number=request.unit_number,
+        lesson_number=request.lesson_number,
     )
     db.add(lesson_plan)
     await db.flush()
     await db.refresh(lesson_plan)
 
-    # Get user LLM settings
-    setting_res = await db.execute(
-        select(UserPluginSetting).where(
-            and_(
-                UserPluginSetting.user_id == current_user.id,
-                UserPluginSetting.plugin_type == PluginType.KRU,
-            )
-        )
+    # Resolve provider configuration for the extraction run
+    provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+        db, current_user.id
     )
-    setting = setting_res.scalar_one_or_none()
-    provider = setting.provider if setting else ProviderType.OLLAMA
-    model = setting.model if setting else "llama3.2:3b"
 
     # Create ExtractionRun with encrypted API key for background task
     run = ExtractionRun(
@@ -591,8 +1050,14 @@ async def extract_kru(
         status=ExtractionStatus.PENDING,
         settings={
             "lesson_plan_id": str(lesson_plan.id),
-            "api_key_encrypted": setting.api_key_encrypted if setting else None,
-            "base_url": setting.base_url if setting else None,
+            "api_key_encrypted": api_key_encrypted,
+            "base_url": base_url,
+            "pre_scanned_objectives": request.pre_scanned_objectives or [],
+            "pre_scanned_assessments": request.pre_scanned_assessments or [],
+            "pre_scanned_teaching_methods": request.pre_scanned_teaching_methods or [],
+            "pre_scanned_activities": request.pre_scanned_activities or [],
+            "pre_scanned_resources_needed": request.pre_scanned_resources_needed or [],
+            "pre_scanned_duration_minutes": request.pre_scanned_duration_minutes,
         },
     )
     db.add(run)
@@ -614,6 +1079,267 @@ async def extract_kru(
         "status": "pending",
         "message": "KRU extraction pipeline queued",
     }
+
+
+@router.post("/scan-metadata", response_model=ScanMetadataResponse)
+async def scan_metadata(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> ScanMetadataResponse:
+    """
+    Full lesson plan analysis: metadata + curriculum_alignment + objectives + assessments.
+    Wave 1: Regex on first 2 pages (zero LLM cost).
+    Wave 2: LLM parallel extraction (objectives + assessments) if available.
+    Always enriches with OBEC curriculum alignment.
+    """
+    logger.info("KRU: scan_metadata called filename=%s", file.filename)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+
+    # Save uploaded file to temp
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        content = await file.read()
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        processor = KRUDocumentProcessor()
+        extractor = MetadataExtractor()
+
+        # ── Wave 1: Extract first 2 pages, run regex ──
+        text, meta = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
+        if not text:
+            raise HTTPException(status_code=400, detail="Could not extract text from file")
+
+        result = extractor.extract(text)
+
+        # ── Extract full text for objectives/assessments and curriculum alignment ──
+        full_text = text
+        if suffix in (".pdf", ".docx", ".doc"):
+            full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
+            if not full_text:
+                full_text = text  # fallback to first 2 pages
+
+        # ── Build curriculum alignment from OBEC DB (zero LLM cost) ──
+        subject_th = result.subject_area or "ภาษาต่างประเทศ"
+        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+        # ── Detect sections for objectives/assessments ──
+        detected_sections = await asyncio.to_thread(_sync_detect_sections, full_text)
+        objectives_section = detected_sections.get("objectives_section") or full_text[:8000]
+        assessment_section = detected_sections.get("assessment_section") or full_text[:12000]
+
+        # ── Initialize empty results ──
+        learning_objectives: List[ScannedObjective] = []
+        assessments: List[ScannedAssessment] = []
+        scan_teaching_methods: List[str] = []
+        scan_activities: List[str] = []
+        scan_resources: List[str] = []
+        scan_duration: Optional[int] = None
+        wave_used = 1
+        overall_confidence = result.overall_confidence
+        message = "สกัดข้อมูลด้วย Regex + OBEC DB (ต้นทุน 0)"
+
+        # ── Wave 2: Parallel LLM extraction (if available) ──
+        try:
+            from app.services.llm.factory import get_provider
+
+            provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                db, current_user.id
+            )
+            provider_name = _enum_val(provider)
+            provider_config = _build_provider_config(
+                provider_name, model, api_key_encrypted, base_url
+            )
+            provider = get_provider(provider_name, provider_config)
+
+            # ── Task A: Metadata refinement (only if Wave 1 incomplete) ──
+            async def refine_metadata():
+                if result.all_critical_found:
+                    return None
+                llm_prompt = (
+                    "วิเคราะห์ข้อความแผนการสอนต่อไปนี้และส่งคืน STRICT JSON object เท่านั้น ไม่มีข้อความอื่น ไม่มี markdown code fence\n\n"
+                    "ฟิลด์ที่ต้องส่งคืน (ใส่ null ถ้าหาไม่พบ ไม่ต้องเดา):\n"
+                    "- subject_area (str|null): สาระวิชา ใช้ค่าเดียวกับ mathematics|science|language_arts|social_studies|physical_education|arts|music|technology|foreign_language\n"
+                    "- grade_label (str|null): ระดับชั้น เช่น ป.4, ม.1\n"
+                    "- grade_level (int|null): 1-12\n"
+                    "- academic_level (str|null): kindergarten|primary|lower_secondary|upper_secondary\n"
+                    "- academic_year (str|null): ปีการศึกษา พ.ศ. เช่น 2567\n"
+                    "- semester (str|null): 1 หรือ 2\n"
+                    "- unit_number (int|null): หน่วยที่\n"
+                    "- lesson_number (int|null): แผนที่/คาบที่\n"
+                    "- unit_title (str|null): ชื่อหน่วยการเรียนรู้ (ข้อความ ไม่ใช่ตัวเลข)\n"
+                    "- lesson_title (str|null): ชื่อแผนการสอน/ชื่อเรื่อง\n"
+                    "- confidence_score (float 0-1): ความมั่นใจโดยรวม\n\n"
+                    "คำแนะนำ:\n"
+                    "- ค้นหา 'กลุ่มสาระการเรียนรู้' เพื่อหา subject_area\n"
+                    "- ค้นหา 'ชั้นประถมศึกษาปีที่' หรือ 'ชั้นมัธยมศึกษาปีที่' เพื่อหา grade\n"
+                    "- ค้นหา 'ภาคเรียนที่' เพื่อหา semester\n"
+                    "- ค้นหา 'ปีการศึกษา' เพื่อหา academic_year\n"
+                    "- ค้นหา 'ชื่อหน่วย' หรือ 'หน่วยที่' เพื่อหา unit_title\n"
+                    "- ค้นหา 'ชื่อแผนการสอน' หรือ 'เรื่อง' เพื่อหา lesson_title\n\n"
+                    f"ข้อความ:\n{text[:3000]}\n\n"
+                    "ตอบเป็น JSON object เท่านั้น ไม่มีข้อความอื่น"
+                )
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational document analyzer. Respond only with valid JSON."},
+                    {"role": "user", "content": llm_prompt},
+                ])
+                return json.loads(llm_raw)
+
+            # ── Task B: Extract objectives ──
+            async def extract_objectives():
+                obj_prompt = (
+                    "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของวัตถุประสงค์\n"
+                    "แต่ละรายการประกอบด้วย: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n"
+                    "ตอบเป็น JSON array เท่านั้น ไม่ละเว้นรายการใด\n\n"
+                    f"เนื้อหา:\n{objectives_section[:8000]}\n\n"
+                )
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": obj_prompt},
+                ])
+                data = _parse_llm_json(llm_raw)
+                if isinstance(data, list):
+                    return [ScannedObjective(**item) for item in data]
+                return []
+
+            # ── Task C: Extract assessments ──
+            async def extract_assessments():
+                assess_prompt = (
+                    "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของรายการประเมินทั้งหมด\n"
+                    "แต่ละรายการประกอบด้วย: assessment_name (str), assessment_type (formative|summative|diagnostic), "
+                    "tool_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), "
+                    "max_score (float)\n"
+                    "หมายเหตุ: observation_rubric = แบบสังเกตทักษะ, assignment = ใบงาน/ชิ้นงาน, observation = สังเกตพฤติกรรม\n"
+                    "ตอบเป็น JSON array เท่านั้น ไม่ละเว้นรายการใด\n\n"
+                    f"เนื้อหา:\n{assessment_section[:12000]}\n\n"
+                )
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": assess_prompt},
+                ])
+                data = _parse_llm_json(llm_raw)
+                if isinstance(data, list):
+                    return [ScannedAssessment(**item) for item in data]
+                return []
+
+            # ── Task D: Extract lesson details (methods, activities, resources, duration) ──
+            async def extract_lesson_details():
+                details_prompt = build_lesson_details_prompt(full_text[:15000])
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational lesson plan analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": details_prompt},
+                ])
+                data = _parse_llm_json(llm_raw)
+                if isinstance(data, dict):
+                    return data
+                return {}
+
+            # ── Run tasks in parallel ──
+            llm_meta, llm_objs, llm_assess, llm_details = await asyncio.gather(
+                refine_metadata(),
+                extract_objectives(),
+                extract_assessments(),
+                extract_lesson_details(),
+                return_exceptions=True,
+            )
+
+            # Merge metadata refinement
+            if isinstance(llm_meta, dict) and not isinstance(llm_meta, Exception):
+                def _pick(wave_val, wave_conf, llm_val):
+                    if wave_conf >= 0.75 and wave_val is not None:
+                        return wave_val
+                    return llm_val
+                result.subject_area = _pick(result.subject_area, result.confidence.subject_area, llm_meta.get("subject_area"))
+                result.grade_label = _pick(result.grade_label, result.confidence.grade_label, llm_meta.get("grade_label"))
+                result.grade_level = _pick(result.grade_level, result.confidence.grade_level, llm_meta.get("grade_level"))
+                result.academic_level = _pick(result.academic_level, result.confidence.academic_level, llm_meta.get("academic_level"))
+                result.academic_year = _pick(result.academic_year, result.confidence.academic_year, llm_meta.get("academic_year"))
+                result.semester = _pick(result.semester, result.confidence.semester, llm_meta.get("semester"))
+                result.unit_number = _pick(result.unit_number, result.confidence.unit_number, llm_meta.get("unit_number"))
+                result.lesson_number = _pick(result.lesson_number, result.confidence.lesson_number, llm_meta.get("lesson_number"))
+                result.unit_title = _pick(result.unit_title, result.confidence.unit_title, llm_meta.get("unit_title"))
+                result.lesson_title = _pick(result.lesson_title, result.confidence.lesson_title, llm_meta.get("lesson_title"))
+                wave_used = 2
+                llm_conf = float(llm_meta.get("confidence_score", 0.75))
+                overall_confidence = llm_conf
+                for field in ["subject_area", "grade_label", "grade_level", "academic_level",
+                              "academic_year", "semester", "unit_number", "lesson_number",
+                              "unit_title", "lesson_title"]:
+                    val = getattr(result, field)
+                    if val is not None:
+                        setattr(result.confidence, field, llm_conf)
+                message = "สกัดข้อมูลด้วย Regex + OBEC DB + LLM (Wave 2)"
+
+            # Extract objectives and assessments
+            if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception):
+                learning_objectives = llm_objs
+            if isinstance(llm_assess, list) and not isinstance(llm_assess, Exception):
+                assessments = llm_assess
+
+            # Extract lesson details
+            logger.info("KRU: scan llm_details type=%s keys=%s text_len=%d", type(llm_details).__name__, list(llm_details.keys()) if isinstance(llm_details, dict) else 'N/A', len(full_text))
+            if isinstance(llm_details, dict) and not isinstance(llm_details, Exception):
+                scan_teaching_methods = llm_details.get("teaching_methods", []) or []
+                scan_activities = llm_details.get("teaching_materials", []) or []
+                scan_resources = llm_details.get("resources_needed", []) or []
+                scan_duration = llm_details.get("duration_minutes")
+                logger.info("KRU: scan details methods=%d activities=%d resources=%d duration=%s", len(scan_teaching_methods), len(scan_activities), len(scan_resources), scan_duration)
+            else:
+                # Fallback to regex when LLM fails
+                logger.warning("KRU: LLM lesson details failed, using regex fallback")
+                regex_details = _extract_teaching_details_regex(full_text)
+                scan_teaching_methods = regex_details.get("teaching_methods", [])
+                scan_activities = regex_details.get("teaching_materials", [])
+                scan_resources = regex_details.get("resources_needed", [])
+                scan_duration = None
+
+            # Regex duration extraction is authoritative for total lesson duration
+            regex_duration = _extract_duration_regex(full_text)
+            logger.info("KRU: scan regex_duration=%s", regex_duration)
+            if regex_duration is not None:
+                scan_duration = regex_duration
+
+        except Exception as llm_err:
+            logger.warning("Wave-2 LLM extraction failed: %s", llm_err)
+            message = "สกัดด้วย Regex + OBEC DB เท่านั้น (LLM ล้มเหลว)"
+
+        # ── Return enriched response ──
+        return ScanMetadataResponse(
+            subject_area=result.subject_area,
+            grade_label=result.grade_label,
+            grade_level=result.grade_level,
+            academic_level=result.academic_level,
+            academic_year=result.academic_year,
+            semester=result.semester,
+            unit_number=result.unit_number,
+            lesson_number=result.lesson_number,
+            unit_title=result.unit_title,
+            lesson_title=result.lesson_title,
+            suggested_standard_codes=result.suggested_standard_codes,
+            suggested_indicator_numbers=result.suggested_indicator_numbers,
+            wave_used=wave_used,
+            confidence=result.confidence.__dict__,
+            overall_confidence=overall_confidence,
+            missing_fields=result.missing_fields,
+            message=message,
+            curriculum_alignment=curriculum_alignment,
+            learning_objectives=learning_objectives,
+            assessments=assessments,
+            teaching_methods=scan_teaching_methods,
+            activities=scan_activities,
+            resources_needed=scan_resources,
+            duration_minutes=scan_duration,
+        )
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
 
 
 @router.post("/academic-contexts", status_code=status.HTTP_201_CREATED)
@@ -683,17 +1409,40 @@ async def get_academic_contexts(
 
     items = []
     for c in contexts:
+        # Count lesson plans for this context (only active)
+        lp_count_res = await db.execute(
+            select(func.count(LessonPlan.id))
+            .where(and_(
+                LessonPlan.academic_context_id == c.id,
+                LessonPlan.is_active == True
+            ))
+        )
+        lp_count = lp_count_res.scalar() or 0
+
+        # Count verified lesson plans (only active)
+        verified_lp_count_res = await db.execute(
+            select(func.count(LessonPlan.id))
+            .where(and_(
+                LessonPlan.academic_context_id == c.id,
+                LessonPlan.processing_status == "verified",
+                LessonPlan.is_active == True
+            ))
+        )
+        verified_lp_count = verified_lp_count_res.scalar() or 0
+
         items.append({
             "id": str(c.id),
             "name": c.name,
-            "academic_level": c.academic_level.value if hasattr(c.academic_level, "value") else c.academic_level,
-            "subject_area": c.subject_area.value if hasattr(c.subject_area, "value") else c.subject_area,
+            "academic_level": _enum_val(c.academic_level),
+            "subject_area": _enum_val(c.subject_area),
             "grade_level": c.grade_level,
             "semester": c.semester,
             "academic_year": c.academic_year,
             "class_size": c.class_size,
             "language_of_instruction": c.language_of_instruction,
             "created_at": c.created_at.isoformat() if c.created_at else None,
+            "lesson_plans_count": lp_count,
+            "verified_lesson_plans_count": verified_lp_count,
         })
 
     # Derived filter options for cascading dropdowns
@@ -787,6 +1536,396 @@ async def delete_academic_context(
     await db.commit()
 
 
+# ── Teacher Profile endpoints (V2.8) ────────────────────────────────────────────────
+
+@router.post("/teacher-profile")
+async def create_kru_teacher_profile(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Create or get KRU teacher profile (Teacher model for KRU plugin)."""
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    return {
+        "id": str(teacher.id),
+        "school_id": str(school.id),
+        "school_name": school.name,
+        "first_name": teacher.first_name,
+        "last_name": teacher.last_name,
+        "email": teacher.email,
+        "employee_id": teacher.employee_id,
+        "message": "KRU Teacher profile created successfully. You can now generate a teacher key."
+    }
+
+
+# ── Classroom endpoints (V2.8) ────────────────────────────────────────────────
+
+@router.post("/classrooms", status_code=status.HTTP_201_CREATED)
+async def create_classroom(
+    payload: ClassroomCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Create a new classroom (subject-agnostic)."""
+    import traceback
+    try:
+        await _inject_user_context(db, current_user.id)
+
+        teacher = await _get_or_create_teacher(db, current_user)
+
+        classroom = Classroom(
+            school_id=teacher.school_id,
+            teacher_id=teacher.id,
+            name=payload.name,
+            grade_level=payload.grade_level,
+            semester=payload.semester,
+            academic_year=payload.academic_year,
+            class_size=payload.class_size,
+        )
+        db.add(classroom)
+        await db.commit()
+
+        cid = str(classroom.id)
+        cname = classroom.name
+        cgrade = classroom.grade_level
+        csem = classroom.semester
+        cyear = classroom.academic_year
+        csize = classroom.class_size
+        ccat = classroom.created_at
+
+        return {
+            "id": cid,
+            "name": cname,
+            "grade_level": cgrade,
+            "semester": csem,
+            "academic_year": cyear,
+            "class_size": csize,
+            "created_at": ccat.isoformat() if ccat else None,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        tb = traceback.format_exc()
+        logger.error(f"[create_classroom] {type(e).__name__}: {e}\n{tb}")
+        raise HTTPException(status_code=500, detail=f"[DEBUG] {type(e).__name__}: {str(e)}")
+
+
+@router.get("/classrooms")
+async def get_classrooms(
+    academic_year: Optional[str] = Query(None),
+    semester: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """List classrooms for the current teacher."""
+    await _inject_user_context(db, current_user.id)
+
+    teacher = await db.execute(
+        select(Teacher).where(Teacher.user_id == current_user.id)
+    )
+    teacher = teacher.scalar_one_or_none()
+    if not teacher:
+        return {"items": [], "total": 0}
+
+    q = select(Classroom).where(
+        and_(Classroom.teacher_id == teacher.id, Classroom.is_active == True)
+    )
+
+    if academic_year:
+        q = q.where(Classroom.academic_year == academic_year)
+    if semester:
+        q = q.where(Classroom.semester == semester)
+
+    result = await db.execute(q.order_by(Classroom.created_at.desc()))
+    classrooms = result.scalars().all()
+
+    items = []
+    for c in classrooms:
+        items.append({
+            "id": str(c.id),
+            "name": c.name,
+            "grade_level": c.grade_level,
+            "semester": c.semester,
+            "academic_year": c.academic_year,
+            "class_size": c.class_size,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        })
+
+    return {
+        "items": items,
+        "total": len(items),
+    }
+
+
+@router.post("/students/bulk", status_code=status.HTTP_201_CREATED)
+async def bulk_create_students(
+    payload: BulkStudentCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Bulk create encrypted student records from browser-uploaded CSV."""
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    # Resolve classroom names for every unique classroom_id
+    classroom_ids = {item.classroom_id for item in payload.items}
+    cls_result = await db.execute(
+        select(Classroom).where(Classroom.id.in_(classroom_ids))
+    )
+    cls_map = {str(c.id): c for c in cls_result.scalars().all()}
+
+    rows = []
+    for item in payload.items:
+        cls = cls_map.get(str(item.classroom_id))
+        rows.append({
+            "id": uuid.uuid4(),
+            "school_id": school.id,
+            "teacher_id": teacher.id,
+            "student_id": item.anonymized_id,
+            "first_name": "",
+            "last_name": "",
+            "anonymized_id": item.anonymized_id,
+            "encrypted_name": item.encrypted_name,
+            "encrypted_student_id": item.encrypted_student_id,
+            "encryption_key_version": item.encryption_key_version,
+            "classroom": cls.name if cls else "",
+            "grade_level": cls.grade_level if cls else 0,
+        })
+
+    await db.execute(
+        sqlite_insert(Student).values(rows).on_conflict_do_nothing()
+    )
+    await db.commit()
+
+    return {"created": len(rows)}
+
+
+@router.get("/students")
+async def list_students(
+    classroom_id: str = Query(..., description="Classroom UUID"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """List active students for a given classroom (encrypted data for client-side decryption)."""
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    try:
+        cid = uuid.UUID(classroom_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid classroom_id")
+
+    # Resolve classroom name
+    cls_res = await db.execute(
+        select(Classroom).where(
+            and_(
+                Classroom.id == cid,
+                Classroom.teacher_id == teacher.id,
+                Classroom.is_active == True,
+            )
+        )
+    )
+    classroom = cls_res.scalar_one_or_none()
+    if not classroom:
+        return {"items": []}
+
+    result = await db.execute(
+        select(Student).where(
+            and_(
+                Student.classroom == classroom.name,
+                Student.teacher_id == teacher.id,
+                Student.is_active == True,
+            )
+        ).order_by(Student.created_at.desc())
+    )
+    students = result.scalars().all()
+
+    return {
+        "items": [
+            {
+                "id": str(s.id),
+                "anonymized_id": s.anonymized_id or "",
+                "encrypted_name": s.encrypted_name or "",
+                "encrypted_student_id": s.encrypted_student_id or "",
+                "classroom": s.classroom or "",
+                "grade_level": s.grade_level or 0,
+                "encryption_key_version": s.encryption_key_version or 1,
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+            }
+            for s in students
+        ]
+    }
+
+
+@router.patch("/students/{student_id}")
+async def update_student(
+    student_id: str,
+    payload: StudentUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Update encrypted fields of a student record."""
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    try:
+        sid = uuid.UUID(student_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student_id")
+
+    result = await db.execute(
+        select(Student).where(
+            and_(
+                Student.id == sid,
+                Student.teacher_id == teacher.id,
+                Student.is_active == True,
+            )
+        )
+    )
+    student = result.scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    if payload.encrypted_name is not None:
+        student.encrypted_name = payload.encrypted_name
+    if payload.encrypted_student_id is not None:
+        student.encrypted_student_id = payload.encrypted_student_id
+
+    student.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(student)
+
+    return {
+        "id": str(student.id),
+        "anonymized_id": student.anonymized_id or "",
+        "encrypted_name": student.encrypted_name or "",
+        "encrypted_student_id": student.encrypted_student_id or "",
+        "classroom": student.classroom or "",
+        "grade_level": student.grade_level or 0,
+        "encryption_key_version": student.encryption_key_version or 1,
+        "updated_at": student.updated_at.isoformat() if student.updated_at else None,
+    }
+
+
+@router.delete("/students/{student_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_student(
+    student_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> None:
+    """Soft-delete a student by setting is_active = False."""
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    try:
+        sid = uuid.UUID(student_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student_id")
+
+    result = await db.execute(
+        select(Student).where(
+            and_(
+                Student.id == sid,
+                Student.teacher_id == teacher.id,
+                Student.is_active == True,
+            )
+        )
+    )
+    student = result.scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    student.is_active = False
+    student.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+
+@router.patch("/classrooms/{classroom_id}")
+async def update_classroom(
+    classroom_id: str,
+    payload: ClassroomUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Update an existing classroom."""
+    try:
+        cid = uuid.UUID(classroom_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid classroom_id")
+
+    teacher = await db.execute(
+        select(Teacher).where(Teacher.user_id == current_user.id)
+    )
+    teacher = teacher.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher profile not found")
+
+    res = await db.execute(
+        select(Classroom).where(
+            and_(
+                Classroom.id == cid,
+                Classroom.teacher_id == teacher.id,
+                Classroom.is_active == True,
+            )
+        )
+    )
+    classroom = res.scalar_one_or_none()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    update_fields = payload.model_dump(exclude_none=True)
+    for field, value in update_fields.items():
+        if hasattr(classroom, field):
+            setattr(classroom, field, value)
+
+    classroom.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(classroom)
+
+    return {
+        "id": str(classroom.id),
+        "name": classroom.name,
+        "grade_level": classroom.grade_level,
+        "semester": classroom.semester,
+        "academic_year": classroom.academic_year,
+        "class_size": classroom.class_size,
+        "updated_at": classroom.updated_at.isoformat() if classroom.updated_at else None,
+    }
+
+
+@router.delete("/classrooms/{classroom_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_classroom(
+    classroom_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> None:
+    """Soft-delete a classroom by setting is_active = False."""
+    try:
+        cid = uuid.UUID(classroom_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid classroom_id")
+
+    teacher = await db.execute(
+        select(Teacher).where(Teacher.user_id == current_user.id)
+    )
+    teacher = teacher.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher profile not found")
+
+    res = await db.execute(
+        select(Classroom).where(
+            and_(
+                Classroom.id == cid,
+                Classroom.teacher_id == teacher.id,
+                Classroom.is_active == True,
+            )
+        )
+    )
+    classroom = res.scalar_one_or_none()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    classroom.is_active = False
+    classroom.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+
 @router.get("/lesson-plans")
 async def get_lesson_plans(
     academic_context_id: Optional[str] = Query(None),
@@ -824,8 +1963,8 @@ async def get_lesson_plans(
             "id": str(p.id),
             "title": p.title,
             "description": p.description,
-            "subject_area": p.subject_area.value if hasattr(p.subject_area, "value") else p.subject_area,
-            "academic_level": p.academic_level.value if hasattr(p.academic_level, "value") else p.academic_level,
+            "subject_area": _enum_val(p.subject_area),
+            "academic_level": _enum_val(p.academic_level),
             "grade_level": p.grade_level,
             "duration_minutes": p.duration_minutes,
             "processing_status": p.processing_status,
@@ -841,6 +1980,13 @@ async def get_lesson_plans(
             "curriculum_standards": p.curriculum_standards,
             "vocabulary_terms": p.vocabulary_terms,
             "prerequisite_knowledge": p.prerequisite_knowledge,
+            "resources_needed": p.resources_needed,
+            "homework_assignment": p.homework_assignment,
+            "learning_objectives_text": p.learning_objectives_text,
+            "obec_strand_name": p.obec_strand_name,
+            "obec_standard_codes": p.obec_standard_codes,
+            "obec_indicator_ids": p.obec_indicator_ids,
+            "obec_curriculum_year": p.obec_curriculum_year,
             "created_at": p.created_at.isoformat() if p.created_at else None,
         })
 
@@ -884,7 +2030,7 @@ async def get_learning_objectives(
             "lesson_plan_id": str(o.lesson_plan_id),
             "title": o.title,
             "description": o.description,
-            "bloom_taxonomy_level": o.bloom_taxonomy_level.value if hasattr(o.bloom_taxonomy_level, "value") else o.bloom_taxonomy_level,
+            "bloom_taxonomy_level": _enum_val(o.bloom_taxonomy_level),
             "objective_type": o.objective_type,
             "cognitive_domain": o.cognitive_domain,
             "psychomotor_domain": o.psychomotor_domain,
@@ -944,7 +2090,7 @@ async def get_assessment_items(
             "learning_objective_id": str(a.learning_objective_id) if a.learning_objective_id else None,
             "title": a.title,
             "description": a.description,
-            "assessment_type": a.assessment_type.value if hasattr(a.assessment_type, "value") else a.assessment_type,
+            "assessment_type": _enum_val(a.assessment_type),
             "question_text": a.question_text,
             "question_type": a.question_type,
             "options": a.options,
@@ -1187,31 +2333,120 @@ async def verify_lesson_plan(
     }
 
 
-@router.get("/classrooms")
-async def get_classrooms(
+@router.post("/lesson-plans/{lesson_plan_id}/re-extract", status_code=status.HTTP_202_ACCEPTED)
+async def re_extract_lesson_plan(
+    lesson_plan_id: str,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session),
-) -> List[str]:
-    """Return distinct classroom names from students visible to the current teacher."""
+) -> Dict[str, Any]:
+    """
+    Re-run KRU extraction on an existing lesson plan.
+    Deletes old objectives, assessments, and relationships, then queues a fresh background extraction.
+    """
     try:
-        school, teacher = await _get_or_create_school_teacher(db, current_user)
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
-        result = await db.execute(
-            select(distinct(Student.classroom))
-            .where(
-                and_(
-                    Student.school_id == school.id,
-                    Student.is_active == True,
-                )
-            )
-            .order_by(Student.classroom)
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
         )
-        classrooms = [row[0] for row in result.all() if row[0] is not None]
-        return classrooms
-    except Exception as e:
-        # Handle table doesn't exist or other database errors gracefully
-        logger.warning("KRU: classrooms query failed: %s", e)
-        return []
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    # Find the most recent extraction run for this lesson plan (SQLite-compatible JSON query)
+    run_res = await db.execute(
+        select(ExtractionRun)
+        .where(func.json_extract(ExtractionRun.settings, "$.lesson_plan_id") == str(lp.id))
+        .order_by(ExtractionRun.created_at.desc())
+    )
+    latest_run = run_res.scalars().first()
+    if not latest_run:
+        raise HTTPException(status_code=404, detail="No previous extraction found for this lesson plan")
+
+    # Resolve provider fresh (same logic as extract_kru)
+    provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+        db, current_user.id
+    )
+
+    # Clear old extracted data
+    await db.execute(delete(LearningObjective).where(LearningObjective.lesson_plan_id == lp.id))
+    await db.execute(delete(AssessmentItem).where(AssessmentItem.lesson_plan_id == lp.id))
+    await db.execute(
+        delete(KRUSRORelationship).where(
+            and_(
+                KRUSRORelationship.source_entity_id == lp.id,
+                KRUSRORelationship.source_entity_type == "lesson_plan",
+            )
+        )
+    )
+
+    # Reset lesson plan
+    lp.processing_status = "pending"
+    lp.sro_extracted_at = None
+    lp.extraction_confidence = None
+
+    # Create new extraction run with resolved provider
+    new_run = ExtractionRun(
+        document_id=latest_run.document_id,
+        plugin_type=PluginType.KRU,
+        provider=provider,
+        model=model,
+        status=ExtractionStatus.PENDING,
+        settings={
+            "lesson_plan_id": str(lp.id),
+            "api_key_encrypted": api_key_encrypted,
+            "base_url": base_url,
+        },
+    )
+    db.add(new_run)
+    await db.commit()
+    await db.refresh(new_run)
+
+    # Queue background task
+    background_tasks.add_task(
+        _run_kru_background,
+        str(new_run.id),
+        str(lp.id),
+        str(latest_run.document_id),
+    )
+
+    return {
+        "status": "queued",
+        "run_id": str(new_run.id),
+        "lesson_plan_id": str(lp.id),
+        "message": "Re-extraction queued. Data will refresh automatically.",
+    }
+
+
+@router.delete("/lesson-plans/{lesson_plan_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_lesson_plan(
+    lesson_plan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> None:
+    """Soft-delete a lesson plan by setting is_active = False."""
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+        )
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    lp.is_active = False
+    lp.updated_at = datetime.now(timezone.utc)
+    await db.commit()
 
 
 @router.get("/assessments")
@@ -1249,7 +2484,7 @@ async def get_assessments(
             {
                 "id": str(a.id),
                 "name": a.title,
-                "assessment_type": a.assessment_type.value if hasattr(a.assessment_type, "value") else a.assessment_type,
+                "assessment_type": _enum_val(a.assessment_type),
                 "question_type": a.question_type,
                 "max_points": a.max_points,
                 "difficulty_level": a.difficulty_level,
@@ -1268,42 +2503,6 @@ async def get_assessments(
 
 # ---------------------------------------------------------------------------
 # Exam Analyzer — AI coverage analysis against OBEC indicators
-# ---------------------------------------------------------------------------
-
-def _extract_text_from_file(file: UploadFile) -> str:
-    """Extract plain text from PDF / DOCX / TXT."""
-    content = file.file.read()
-    fname = (file.filename or "").lower()
-
-    if fname.endswith(".pdf"):
-        try:
-            import fitz  # PyMuPDF
-            doc = fitz.open(stream=content, filetype="pdf")
-            parts = []
-            for page in doc:
-                parts.append(page.get_text())
-            doc.close()
-            return "\n".join(parts)
-        except Exception:
-            logger.warning("PyMuPDF not available, returning empty text for PDF")
-            return ""
-
-    if fname.endswith(".docx"):
-        try:
-            from docx import Document
-            doc = Document(io.BytesIO(content))
-            return "\n".join([p.text for p in doc.paragraphs])
-        except Exception:
-            logger.warning("python-docx not available, returning empty text for DOCX")
-            return ""
-
-    # Assume plain text
-    try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError:
-        return content.decode("utf-8", errors="ignore")
-
-
 def _build_exam_analyze_prompt(exam_text: str, indicators: List[Dict]) -> str:
     """Build the Gemini prompt for exam coverage analysis."""
     ind_lines = []
@@ -1347,7 +2546,7 @@ async def analyze_exam(
 
     # 1. Extract text
     try:
-        exam_text = _extract_text_from_file(file)
+        exam_text = extract_text_from_bytes(file.file.read(), file.filename or "")
     except Exception as e:
         logger.error("Failed to extract exam text: %s", e)
         raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")

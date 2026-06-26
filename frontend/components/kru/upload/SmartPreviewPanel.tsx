@@ -1,0 +1,332 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import { GRADE_MAP } from "@/lib/constants/kru-education";
+import { type FullScanMetadata } from "@/lib/kru-api";
+
+// ── Types ───────────────────────────────────────────────────────────────────
+export interface PreviewFields {
+  subject: string;
+  grade: string;
+  year: string;
+  semester: string;
+  unitNumber: number | null;
+  lessonNumber: number | null;
+  unitTitle: string | null;
+  lessonTitle: string | null;
+}
+
+export interface SmartPreviewPanelProps {
+  scannedMeta: FullScanMetadata | null;
+  courseFallback: { subject: string; grade: string; year: string; semester: string };
+  onChange: (fields: PreviewFields) => void;
+}
+
+// ── Bilingual Mappings ───────────────────────────────────────────────────────
+const BLOOM_LEVELS: Record<string, string> = {
+  remember: "Remember (จดจำ)",
+  understand: "Understand (ความเข้าใจ)",
+  apply: "Apply (การประยุกต์ใช้)",
+  analyze: "Analyze (การวิเคราะห์)",
+  evaluate: "Evaluate (การประเมิน)",
+  create: "Create (การสร้างสรรค์)",
+};
+
+const ASSESSMENT_TYPES: Record<string, string> = {
+  formative: "Formative (ระหว่างเรียน)",
+  summative: "Summative (สรุปผล)",
+  diagnostic: "Diagnostic (วินิจฉัย)",
+};
+
+const TOOL_TYPES: Record<string, string> = {
+  observation_rubric: "Observation Rubric (แบบสังเกตทักษะ)",
+  assignment: "Assignment (การตรวจภาระงาน)",
+  observation: "Observation (การสังเกตพฤติกรรม)",
+  performance: "Performance (การแสดงผล)",
+  multiple_choice: "Multiple Choice (ปรนัย)",
+  short_answer: "Short Answer (สั้น)",
+  essay: "Essay (อัตนัย)",
+  portfolio: "Portfolio (ผลงานรวม)",
+  project: "Project (โครงงาน)",
+};
+
+// ── Internal Helpers (SRP — private to this component) ──────────────────────
+function getConfidenceStyle(scannedMeta: FullScanMetadata | null, fieldName: string, value: unknown): string {
+  if (!scannedMeta?.confidence) return "border-gray-300";
+  const conf = scannedMeta.confidence[fieldName] || 0;
+  if (value === null || value === "" || value === undefined) return "border-red-400 bg-red-50";
+  if (conf >= 0.85) return "border-emerald-400 bg-emerald-50/30";
+  if (conf >= 0.60) return "border-amber-400 bg-amber-50/30";
+  return "border-red-400 bg-red-50/30";
+}
+
+function getConfidenceBadge(scannedMeta: FullScanMetadata | null, fieldName: string, value: unknown): React.ReactNode {
+  if (!scannedMeta?.confidence) return null;
+  const conf = scannedMeta.confidence[fieldName] || 0;
+  if (value === null || value === "" || value === undefined) {
+    return <span className="text-[10px] text-red-600 font-medium">กรอกเอง</span>;
+  }
+  if (conf >= 0.85) return <span className="text-[10px] text-emerald-600 font-medium">🤖 AI {Math.round(conf * 100)}%</span>;
+  if (conf >= 0.60) return <span className="text-[10px] text-amber-600 font-medium">⚠️ {Math.round(conf * 100)}%</span>;
+  return <span className="text-[10px] text-red-600 font-medium">กรอกเอง</span>;
+}
+
+// ── Component ───────────────────────────────────────────────────────────────
+export default function SmartPreviewPanel({
+  scannedMeta,
+  courseFallback,
+  onChange,
+}: SmartPreviewPanelProps) {
+  const [subject, setSubject] = useState("");
+  const [grade, setGrade] = useState("");
+  const [year, setYear] = useState("");
+  const [semester, setSemester] = useState("");
+  const [unitNumber, setUnitNumber] = useState<number | null>(null);
+  const [lessonNumber, setLessonNumber] = useState<number | null>(null);
+  const [unitTitle, setUnitTitle] = useState<string | null>(null);
+  const [lessonTitle, setLessonTitle] = useState<string | null>(null);
+
+  // Initialize from scannedMeta or course fallback when scannedMeta changes
+  useEffect(() => {
+    const meta = scannedMeta;
+    const s = meta?.subject_area || courseFallback.subject;
+    const g = meta?.grade_label || courseFallback.grade;
+    const y = meta?.academic_year || courseFallback.year;
+    const sem = meta?.semester || courseFallback.semester;
+    const u = meta?.unit_number ?? null;
+    const l = meta?.lesson_number ?? null;
+    const ut = meta?.unit_title ?? null;
+    const lt = meta?.lesson_title ?? null;
+
+    setSubject(s);
+    setGrade(g);
+    setYear(y);
+    setSemester(sem);
+    setUnitNumber(u);
+    setLessonNumber(l);
+    setUnitTitle(ut);
+    setLessonTitle(lt);
+
+    onChange({ subject: s, grade: g, year: y, semester: sem, unitNumber: u, lessonNumber: l, unitTitle: ut, lessonTitle: lt });
+  }, [scannedMeta, courseFallback.subject, courseFallback.grade, courseFallback.year, courseFallback.semester]);
+
+  const emitChange = (patch: Partial<PreviewFields>) => {
+    onChange({
+      subject: patch.subject ?? subject,
+      grade: patch.grade ?? grade,
+      year: patch.year ?? year,
+      semester: patch.semester ?? semester,
+      unitNumber: patch.unitNumber !== undefined ? patch.unitNumber : unitNumber,
+      lessonNumber: patch.lessonNumber !== undefined ? patch.lessonNumber : lessonNumber,
+      unitTitle: patch.unitTitle !== undefined ? patch.unitTitle : unitTitle,
+      lessonTitle: patch.lessonTitle !== undefined ? patch.lessonTitle : lessonTitle,
+    });
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 text-xs text-gray-500">
+        <span className="font-semibold">📝 พรีวิวข้อมูลจากเอกสาร</span>
+        {scannedMeta?.wave_used === 1 && (
+          <span className="bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full">Regex 0 บาท</span>
+        )}
+        {scannedMeta?.wave_used === 2 && (
+          <span className="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded-full">AI Wave 2</span>
+        )}
+      </div>
+
+      {/* Subject Area */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">สาระวิชา</label>
+          {getConfidenceBadge(scannedMeta, "subject_area", subject)}
+        </div>
+        <select
+          value={subject}
+          onChange={e => { setSubject(e.target.value); emitChange({ subject: e.target.value }); }}
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "subject_area", subject)}`}
+        >
+          <option value="mathematics">คณิตศาสตร์</option>
+          <option value="science">วิทยาศาสตร์</option>
+          <option value="language_arts">ภาษาไทย</option>
+          <option value="social_studies">สังคมศึกษา</option>
+          <option value="physical_education">พลศึกษา</option>
+          <option value="arts">ศิลปะ</option>
+          <option value="music">ดนตรี</option>
+          <option value="technology">เทคโนโลยี</option>
+          <option value="foreign_language">ภาษาต่างประเทศ</option>
+        </select>
+      </div>
+
+      {/* Grade */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">ระดับชั้น</label>
+          {getConfidenceBadge(scannedMeta, "grade_label", grade)}
+        </div>
+        <select
+          value={grade}
+          onChange={e => { setGrade(e.target.value); emitChange({ grade: e.target.value }); }}
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "grade_label", grade)}`}
+        >
+          {Object.keys(GRADE_MAP).map(g => <option key={g} value={g}>{g}</option>)}
+        </select>
+      </div>
+
+      {/* Academic Year */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">ปีการศึกษา</label>
+          {getConfidenceBadge(scannedMeta, "academic_year", year)}
+        </div>
+        <input
+          type="text"
+          value={year}
+          onChange={e => { setYear(e.target.value); emitChange({ year: e.target.value }); }}
+          placeholder="2567"
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "academic_year", year)}`}
+        />
+      </div>
+
+      {/* Semester */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">ภาคเรียน</label>
+          {getConfidenceBadge(scannedMeta, "semester", semester)}
+        </div>
+        <select
+          value={semester}
+          onChange={e => { setSemester(e.target.value); emitChange({ semester: e.target.value }); }}
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "semester", semester)}`}
+        >
+          <option value="1">1</option>
+          <option value="2">2</option>
+        </select>
+      </div>
+
+      {/* Unit Number */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">หน่วยที่</label>
+          {getConfidenceBadge(scannedMeta, "unit_number", unitNumber)}
+        </div>
+        <input
+          type="number"
+          value={unitNumber ?? ""}
+          onChange={e => {
+            const val = e.target.value ? parseInt(e.target.value) : null;
+            setUnitNumber(val);
+            emitChange({ unitNumber: val });
+          }}
+          placeholder="เช่น 3"
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "unit_number", unitNumber)}`}
+        />
+      </div>
+
+      {/* Lesson Number */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">แผนที่ / คาบที่</label>
+          {getConfidenceBadge(scannedMeta, "lesson_number", lessonNumber)}
+        </div>
+        <input
+          type="number"
+          value={lessonNumber ?? ""}
+          onChange={e => {
+            const val = e.target.value ? parseInt(e.target.value) : null;
+            setLessonNumber(val);
+            emitChange({ lessonNumber: val });
+          }}
+          placeholder="เช่น 7"
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "lesson_number", lessonNumber)}`}
+        />
+      </div>
+
+      {/* Unit Title */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">ชื่อหน่วยการเรียนรู้</label>
+          {getConfidenceBadge(scannedMeta, "unit_title", unitTitle)}
+        </div>
+        <input
+          type="text"
+          maxLength={150}
+          value={unitTitle ?? ""}
+          onChange={e => {
+            const val = e.target.value || null;
+            setUnitTitle(val);
+            emitChange({ unitTitle: val });
+          }}
+          placeholder="เช่น การใช้สำนวนทักทาย"
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "unit_title", unitTitle)}`}
+        />
+      </div>
+
+      {/* Lesson Title */}
+      <div>
+        <div className="flex items-center justify-between mb-1">
+          <label className="text-xs font-medium text-gray-600">ชื่อแผนการสอน</label>
+          {getConfidenceBadge(scannedMeta, "lesson_title", lessonTitle)}
+        </div>
+        <input
+          type="text"
+          maxLength={150}
+          value={lessonTitle ?? ""}
+          onChange={e => {
+            const val = e.target.value || null;
+            setLessonTitle(val);
+            emitChange({ lessonTitle: val });
+          }}
+          placeholder="เช่น การใช้สำนวนทักทายและแสดงท่าทาง"
+          className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "lesson_title", lessonTitle)}`}
+        />
+      </div>
+
+      {/* Learning Objectives (read-only) */}
+      {scannedMeta?.learning_objectives && scannedMeta.learning_objectives.length > 0 && (
+        <div className="mt-4 pt-4 border-t border-gray-200">
+          <div className="flex items-center gap-2 text-xs text-gray-500 mb-2">
+            <span className="font-semibold">📌 วัตถุประสงค์</span>
+            <span className="bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded-full">AI</span>
+          </div>
+          <div className="space-y-2">
+            {scannedMeta.learning_objectives.map((obj, idx) => (
+              <div key={idx} className="bg-gray-50 rounded-lg p-2 border border-gray-200">
+                <div className="flex items-start gap-2">
+                  <span className="text-xs font-mono bg-purple-200 text-purple-800 px-1.5 py-0.5 rounded text-[10px] mt-0.5">
+                    {BLOOM_LEVELS[obj.bloom_level] || obj.bloom_level}
+                  </span>
+                  <p className="text-xs text-gray-700 flex-1">{obj.objective_text}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Assessments (read-only) */}
+      {scannedMeta?.assessments && scannedMeta.assessments.length > 0 && (
+        <div className="mt-4 pt-4 border-t border-gray-200">
+          <div className="flex items-center gap-2 text-xs text-gray-500 mb-2">
+            <span className="font-semibold">📝 รายการประเมิน</span>
+            <span className="bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded-full">AI</span>
+          </div>
+          <div className="space-y-2">
+            {scannedMeta.assessments.map((assess, idx) => (
+              <div key={idx} className="bg-gray-50 rounded-lg p-2 border border-gray-200">
+                <div className="flex items-center justify-between mb-1">
+                  <p className="text-xs font-medium text-gray-800">{assess.assessment_name}</p>
+                  <span className="text-xs text-gray-500">{assess.max_score} คะแนน</span>
+                </div>
+                <div className="flex items-center gap-2 text-[10px] text-gray-500">
+                  <span className="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">{ASSESSMENT_TYPES[assess.assessment_type] || assess.assessment_type}</span>
+                  <span className="bg-green-100 text-green-700 px-1.5 py-0.5 rounded">{TOOL_TYPES[assess.tool_type] || assess.tool_type}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

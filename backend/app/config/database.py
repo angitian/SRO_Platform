@@ -28,6 +28,7 @@ else:
         settings.database_url,
         echo=settings.debug,
         future=True,
+        connect_args={"timeout": 3},
     )
 
 # Create async session factory
@@ -77,6 +78,11 @@ async def create_tables():
     """Create all database tables (skip existing ones)"""
     try:
         async with engine.begin() as conn:
+            if "sqlite" in settings.database_url.lower():
+                await conn.execute(text("PRAGMA journal_mode=WAL"))
+                await conn.execute(text("PRAGMA synchronous=NORMAL"))
+                await conn.execute(text("PRAGMA busy_timeout=3000"))
+                logger.info("SQLite WAL mode enabled")
             await conn.run_sync(Base.metadata.create_all, checkfirst=True)
         logger.info("Database tables created/verified successfully")
     except Exception as e:

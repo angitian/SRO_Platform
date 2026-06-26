@@ -14,6 +14,7 @@ import {
   Bell,
   LogOut,
   Settings,
+  Shield,
 } from "lucide-react";
 import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
 
@@ -186,6 +187,14 @@ function AppHeader() {
                     <User className="h-4 w-4" />
                     <span>ประวัติส่วนตัวและการตั้งค่า</span>
                     {showProfileAlert && <span className="w-2 h-2 bg-red-500 rounded-full ml-2" />}
+                  </Link>
+                  <Link
+                    href="/admin/key-management"
+                    className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-accent rounded-sm text-amber-600 hover:text-amber-700"
+                    onClick={() => setUserMenuOpen(false)}
+                  >
+                    <Shield className="h-4 w-4" />
+                    <span>🔐 จัดการ Encryption Keys</span>
                   </Link>
                   <button
                     className="flex w-full items-center gap-2 px-3 py-2 text-sm hover:bg-accent rounded-sm text-destructive"

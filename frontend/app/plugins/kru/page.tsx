@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { kruApi } from "@/lib/kru-api";
+import { SUBJECT_TH, GRADE_MAP, THIS_YEAR_BE, YEAR_OPTIONS } from "@/lib/constants/kru-education";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface Course {
@@ -40,42 +41,7 @@ interface Course {
   color: string;
 }
 
-
 // ── Helpers ────────────────────────────────────────────────────────────────
-const SUBJECT_TH: Record<string, string> = {
-  mathematics: "คณิตศาสตร์",
-  science: "วิทยาศาสตร์",
-  language_arts: "ภาษาไทย",
-  social_studies: "สังคมศึกษา",
-  physical_education: "พลศึกษา",
-  arts: "ศิลปะ",
-  music: "ดนตรี",
-  technology: "เทคโนโลยี",
-  foreign_language: "ภาษาต่างประเทศ",
-};
-
-const THIS_YEAR_BE = (new Date().getFullYear() + 543).toString();
-const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) =>
-  (parseInt(THIS_YEAR_BE) - i).toString()
-);
-
-const GRADE_MAP: Record<string, { academic_level: string; grade_level: number }> = {
-  "อ.1": { academic_level: "kindergarten", grade_level: 1 },
-  "อ.2": { academic_level: "kindergarten", grade_level: 2 },
-  "อ.3": { academic_level: "kindergarten", grade_level: 3 },
-  "ป.1": { academic_level: "primary", grade_level: 1 },
-  "ป.2": { academic_level: "primary", grade_level: 2 },
-  "ป.3": { academic_level: "primary", grade_level: 3 },
-  "ป.4": { academic_level: "primary", grade_level: 4 },
-  "ป.5": { academic_level: "primary", grade_level: 5 },
-  "ป.6": { academic_level: "primary", grade_level: 6 },
-  "ม.1": { academic_level: "lower_secondary", grade_level: 7 },
-  "ม.2": { academic_level: "lower_secondary", grade_level: 8 },
-  "ม.3": { academic_level: "lower_secondary", grade_level: 9 },
-  "ม.4": { academic_level: "upper_secondary", grade_level: 10 },
-  "ม.5": { academic_level: "upper_secondary", grade_level: 11 },
-  "ม.6": { academic_level: "upper_secondary", grade_level: 12 },
-};
 
 // ── Traffic-light status helper ────────────────────────────────────────────
 function getCourseStatus(course: Course): { label: string; color: string; bg: string } {

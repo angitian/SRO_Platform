@@ -109,4 +109,16 @@ export class KeyStorage {
   }
 }
 
+export function hasTeacherEncryptionKey(): boolean {
+  if (typeof window === "undefined") return false;
+  const raw = localStorage.getItem(TEACHER_STORAGE_KEY);
+  if (!raw) return false;
+  try {
+    const obj = JSON.parse(raw);
+    return Object.keys(obj).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export const keyStorage = new KeyStorage();

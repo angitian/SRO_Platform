@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ArrowLeft, User, Building2, GraduationCap, Shield, Save, ExternalLink, AlertCircle, CheckCircle2 } from "lucide-react";
+import { postgresApi } from "@/lib/api";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface TeacherProfile {
@@ -109,12 +110,20 @@ export default function TeacherProfilePage() {
     handleChange("school_id", digitsOnly);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!validate()) return;
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
     setSaved(true);
     setIsEditing(false);
+
+    // Also create KRU teacher profile
+    try {
+      await postgresApi.post("/kru/teacher-profile");
+      console.log("KRU teacher profile created successfully");
+    } catch (err) {
+      console.error("Failed to create KRU teacher profile:", err);
+    }
 
     // Auto-hide success message after 3 seconds
     setTimeout(() => setSaved(false), 3000);

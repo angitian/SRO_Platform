@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -104,6 +105,81 @@ def expand_comma_gids(rows: List[Dict], gid_col: str = "indicator_group_id") -> 
                 new_row = dict(row)
                 new_row[gid_col] = part
                 expanded.append(new_row)
+    return expanded
+
+
+def build_gid_mapping(records: List[Dict]) -> Dict[str, List[str]]:
+    """
+    Build a mapping from old (possibly duplicated) indicator_group_id to a list of
+    unique new ids. New ids are assigned sequentially within the whole standard
+    (subject_area, grade_level, standard_code) so that ids never collide across old GIDs.
+    """
+    # Group by grade + standard only; ignore subject_area variations in the source
+    # (e.g., typos like 'วิน์สารสนเทศ' vs 'วิทยาศาสตร์' for the same standard).
+    standards: Dict[Tuple[str, str], List[Dict]] = defaultdict(list)
+    for r in records:
+        key = (
+            _safe_str(r.get("grade_level")) or "",
+            normalize_std_code(_safe_str(r.get("standard_code"))) or "",
+        )
+        standards[key].append(r)
+
+    mapping: Dict[str, List[str]] = defaultdict(list)
+    for (_grade, _std), group_records in standards.items():
+        # Determine common prefix from the first record with a valid old gid
+        prefix = None
+        for r in group_records:
+            old_gid = normalize_gid(_safe_str(r.get("indicator_group_id")))
+            if old_gid:
+                prefix = re.sub(r"_G\d+$", "", old_gid)
+                break
+        if not prefix:
+            prefix = "GID"
+
+        for idx, r in enumerate(group_records, start=1):
+            old_gid = normalize_gid(_safe_str(r.get("indicator_group_id")))
+            new_gid = f"{prefix}_G{idx:02d}"
+            if old_gid:
+                mapping[old_gid].append(new_gid)
+    return mapping
+
+
+def remap_indicators(records: List[Dict], gid_mapping: Dict[str, List[str]]) -> None:
+    """In-place update indicator_group_id to the corresponding unique new id."""
+    # Track usage index per old_gid to assign new ids in order
+    counters: Dict[str, int] = defaultdict(int)
+    for r in records:
+        old_gid = normalize_gid(_safe_str(r.get("indicator_group_id")))
+        if old_gid and old_gid in gid_mapping:
+            idx = counters[old_gid]
+            r["indicator_group_id"] = gid_mapping[old_gid][idx]
+            counters[old_gid] = idx + 1
+
+
+def expand_and_remap_core_content(records: List[Dict], gid_mapping: Dict[str, List[str]]) -> List[Dict]:
+    """
+    Expand comma-separated indicator_group_ids and remap each old id to its unique new ids.
+    """
+    expanded: List[Dict] = []
+    for r in records:
+        raw_gids = str(r.get("indicator_group_id") or "").split(",")
+        new_gids: set = set()
+        for gid in raw_gids:
+            gid = normalize_gid(gid)
+            if not gid:
+                continue
+            if gid in gid_mapping:
+                new_gids.update(gid_mapping[gid])
+            else:
+                new_gids.add(gid)
+        if not new_gids:
+            # Keep original row if no valid GID found
+            expanded.append(r)
+            continue
+        for new_gid in sorted(new_gids):
+            new_row = dict(r)
+            new_row["indicator_group_id"] = new_gid
+            expanded.append(new_row)
     return expanded
 
 
@@ -460,28 +536,34 @@ def process_master_book(wb: Any, cur: sqlite3.Cursor, source_file: str) -> None:
 def process_subject_file(wb: Any, cur: sqlite3.Cursor, fname: str, meta: Dict) -> None:
     meta = {**meta, "source_file": fname}
     is_science = "science" in fname.lower()
-    is_thai    = "thai"    in fname.lower()
 
+    # Read all sheets first so we can build a GID mapping from indicators
+    # before expanding/remapping core_content.
+    sheet_data: Dict[str, List[Dict]] = {}
     for sheet_name in wb.sheetnames:
         if sheet_name in SKIP_SHEETS:
             log.info("  SKIP %s/%s", fname, sheet_name)
             continue
-
         ws = wb[sheet_name]
         _, records = read_sheet(ws)
-        if not records:
-            continue
+        if records:
+            sheet_data[sheet_name] = records
 
+    # Build old_gid -> [new_gid] mapping from indicators sheet
+    gid_mapping: Dict[str, List[str]] = {}
+    if "indicators" in sheet_data:
+        gid_mapping = build_gid_mapping(sheet_data["indicators"])
+
+    for sheet_name, records in sheet_data.items():
         if sheet_name == "indicators":
+            remap_indicators(records, gid_mapping)
             n = insert_indicators(cur, records, meta)
             log.info("  %s/indicators      → %d rows", fname, n)
 
         elif sheet_name == "core_content":
-            # Thai: expand comma-separated group_ids BEFORE inserting
-            if is_thai:
-                records = expand_comma_gids(records)
+            records = expand_and_remap_core_content(records, gid_mapping)
             n = insert_core_content(cur, records, meta, is_science=is_science)
-            log.info("  %s/core_content     → %d rows (expanded: %s)", fname, n, is_thai)
+            log.info("  %s/core_content     → %d rows (expanded)", fname, n)
 
         elif sheet_name == "standards":
             n = insert_standards(cur, records, meta)

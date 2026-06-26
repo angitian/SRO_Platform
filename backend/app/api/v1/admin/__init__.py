@@ -5,10 +5,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from uuid import UUID
+from datetime import datetime, timezone
 
 from app.config.database import get_db
 from app.api.dependencies.rbac import require_role
+from app.core.security import hash_password
 from app.models.user import User
+from app.schemas.user import UserCreate, UserUpdate
 from plugins.kru.models import School, TeacherClassroomAssignment
 from plugins.kru.schemas import TeacherClassroomAssignmentCreate
 
@@ -20,7 +23,7 @@ async def get_all_users(
     current_user: User = Depends(require_role(['admin'])),
     db: AsyncSession = Depends(get_db)
 ):
-    result = await db.execute(select(User))
+    result = await db.execute(select(User).where(User.is_deleted == False))
     return result.scalars().all()
 
 
@@ -37,9 +40,123 @@ async def update_user_role(
         raise HTTPException(404, "User not found")
     if role not in ['admin', 'school_admin', 'teacher', 'viewer']:
         raise HTTPException(400, "Invalid role")
+    if str(user.id) == str(current_user.id):
+        raise HTTPException(400, "Cannot change your own role")
     user.role = role
     await db.commit()
     return {"status": "success", "role": role}
+
+
+@router.post("/users")
+async def create_user(
+    user_data: UserCreate,
+    current_user: User = Depends(require_role(['admin'])),
+    db: AsyncSession = Depends(get_db)
+):
+    # Check for duplicate username or email (excluding soft-deleted users)
+    result = await db.execute(select(User).where(
+        ((User.username == user_data.username) | (User.email == user_data.email)) &
+        (User.is_deleted == False)
+    ))
+    existing = result.scalar_one_or_none()
+    if existing:
+        raise HTTPException(400, "Username or email already exists")
+
+    # Permanently delete any soft-deleted users with conflicting email or username
+    # to avoid SQLite UNIQUE constraint issues
+    await db.execute(select(User).where(
+        (User.email == user_data.email) | (User.username == user_data.username)
+    ))
+    conflicting_deleted = await db.execute(select(User).where(
+        ((User.email == user_data.email) | (User.username == user_data.username)) &
+        (User.is_deleted == True)
+    ))
+    for user in conflicting_deleted.scalars().all():
+        await db.delete(user)
+    await db.commit()
+
+    # Create new user
+    new_user = User(
+        email=user_data.email,
+        username=user_data.username,
+        password_hash=hash_password(user_data.password),
+        full_name=user_data.full_name,
+        role='teacher',
+        is_active=True,
+        is_superuser=False,
+        onboarding_completed=False,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc)
+    )
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return {"status": "success", "user_id": str(new_user.id), "username": new_user.username}
+
+
+@router.put("/users/{user_id}")
+async def update_user(
+    user_id: UUID,
+    user_data: UserUpdate,
+    current_user: User = Depends(require_role(['admin'])),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(404, "User not found")
+
+    if user_data.email is not None:
+        # Check email uniqueness (excluding soft-deleted users)
+        dup_result = await db.execute(
+            select(User).where(User.email == user_data.email, User.id != user_id, User.is_deleted == False)
+        )
+        if dup_result.scalar_one_or_none():
+            raise HTTPException(400, "Email already exists")
+        user.email = user_data.email
+
+    if user_data.username is not None:
+        # Check username uniqueness (excluding soft-deleted users)
+        dup_result = await db.execute(
+            select(User).where(User.username == user_data.username, User.id != user_id, User.is_deleted == False)
+        )
+        if dup_result.scalar_one_or_none():
+            raise HTTPException(400, "Username already exists")
+        user.username = user_data.username
+
+    if user_data.full_name is not None:
+        user.full_name = user_data.full_name
+
+    if user_data.is_active is not None:
+        if str(user.id) == str(current_user.id) and not user_data.is_active:
+            raise HTTPException(400, "Cannot deactivate your own account")
+        user.is_active = user_data.is_active
+
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(user)
+    return {"status": "success", "user_id": str(user.id)}
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(
+    user_id: UUID,
+    current_user: User = Depends(require_role(['admin'])),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(404, "User not found")
+    if str(user.id) == str(current_user.id):
+        raise HTTPException(400, "Cannot delete your own account")
+
+    user.is_deleted = True
+    user.deleted_at = datetime.now(timezone.utc)
+    user.is_active = False
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"status": "success", "message": "User deleted"}
 
 
 @router.post("/teacher-classroom-assignments")

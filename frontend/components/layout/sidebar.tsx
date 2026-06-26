@@ -41,6 +41,7 @@ const DEFAULT_NAV = [
   { href: "/analysis", label: "Analysis", icon: FileText },
   { href: "/agents", label: "Agents", icon: Users },
   { href: "/admin/key-management", label: "Key Management", icon: Shield },
+  { href: "/admin/users", label: "User Management", icon: User },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -661,6 +662,32 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     </div>
                   )}
                 </div>
+
+                {/* ── Security: Key Management ── */}
+                {!collapsed && (
+                  <div className="border-t border-slate-100 mt-2 pt-2" />
+                )}
+                <Link
+                  href="/admin/key-management"
+                  title={collapsed ? "จัดการ Encryption Keys" : undefined}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                    collapsed ? "justify-center" : "",
+                    pathname === "/admin/key-management"
+                      ? "bg-amber-50 text-amber-700 border-l-[3px] border-amber-500 pl-[9px]"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  )}
+                >
+                  <Shield className="h-4 w-4 flex-shrink-0" />
+                  {!collapsed && (
+                    <span className="leading-tight text-left">
+                      🔐 จัดการ Encryption Keys
+                      <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                        Security
+                      </span>
+                    </span>
+                  )}
+                </Link>
               </>
             ) : activePlugin === "paper" ? (
               /* PAPER Plugin Navigation */
