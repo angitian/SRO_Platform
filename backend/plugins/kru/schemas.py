@@ -758,6 +758,43 @@ class ScanMetadataResponse(BaseModel):
     duration_minutes: Optional[int] = None
 
 
+class ScannedExamItem(BaseModel):
+    """ข้อสอบแต่ละข้อที่สกัดได้จาก scan"""
+    question_number: int
+    question_text: str
+    choices: Dict[str, str] = {}
+    correct_answer: Optional[str] = None
+    question_type: str = "multiple_choice"
+    difficulty_level: int = 3
+    bloom_level: str = "understand"
+    cognitive_demand: str = "low"
+    max_score: float = 1.0
+    suggested_indicator: Optional[str] = None
+    confidence_score: float = 0.75
+
+
+class AssessmentScanResponse(BaseModel):
+    """Response from POST /kru/scan-assessment"""
+    subject_area: Optional[str] = None
+    grade_label: Optional[str] = None
+    grade_level: Optional[int] = None
+    academic_level: Optional[str] = None
+    academic_year: Optional[str] = None
+    semester: Optional[str] = None
+    unit_title: Optional[str] = None
+    exam_title: Optional[str] = None
+    total_items: int = 0
+    exam_items: List[ScannedExamItem] = []
+    wave_used: int = 1
+    llm_metadata_refined: bool = False
+    confidence: Dict[str, float] = {}
+    overall_confidence: float = 0.0
+    missing_fields: List[str] = []
+    message: str = ""
+    curriculum_alignment: Optional[CurriculumAlignmentItem] = None
+    is_exam_file: bool = True
+
+
 class AcademicContextCreate(BaseModel):
     name: str
     academic_level: str

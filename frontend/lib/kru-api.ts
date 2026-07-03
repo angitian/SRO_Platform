@@ -56,6 +56,41 @@ export interface FullScanMetadata {
   duration_minutes: number | null;
 }
 
+export interface ScannedExamItem {
+  question_number: number;
+  question_text: string;
+  choices: Record<string, string>;
+  correct_answer: string | null;
+  question_type: string;
+  difficulty_level: number;
+  bloom_level: string;
+  cognitive_demand: string;
+  max_score: number;
+  suggested_indicator: string | null;
+  confidence_score: number;
+}
+
+export interface AssessmentScanResponse {
+  subject_area: string | null;
+  grade_label: string | null;
+  grade_level: number | null;
+  academic_level: string | null;
+  academic_year: string | null;
+  semester: string | null;
+  unit_title: string | null;
+  exam_title: string | null;
+  total_items: number;
+  exam_items: ScannedExamItem[];
+  wave_used: number;
+  llm_metadata_refined: boolean;
+  confidence: Record<string, number>;
+  overall_confidence: number;
+  missing_fields: string[];
+  message: string;
+  curriculum_alignment: CurriculumAlignmentItem | null;
+  is_exam_file?: boolean;
+}
+
 export const kruApi = {
   // ── Analytics endpoints ──
   getHardStats: (courseId: string) =>
@@ -104,6 +139,12 @@ export const kruApi = {
   analyzeExam: (formData: FormData) =>
     postgresApi.post('kru/exam-analyze', formData),
 
+  scanAssessmentWave2: (formData: FormData) =>
+    postgresApi.post('kru/scan-assessment-wave2', formData, {
+      timeout: 120000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+
   // ── Lesson plan extraction ──
   extractLessonPlan: (payload: {
     document_id: string;
@@ -130,7 +171,7 @@ export const kruApi = {
 
   // ── Document upload ──
   uploadDocument: (formData: FormData) =>
-    postgresApi.post('documents/upload', formData, {
+    postgresApi.post('documents/upload/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
 
@@ -140,6 +181,16 @@ export const kruApi = {
     fd.append("file", file);
     return postgresApi.post('kru/scan-metadata', fd, {
       timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
+  // ── Assessment scan (Smart Preview) ──
+  scanAssessment: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return postgresApi.post('kru/scan-assessment', fd, {
+      timeout: 30000,
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
@@ -243,13 +294,16 @@ export const kruApi = {
     }),
 
   // ── Documents ──
-  getDocuments: (projectId?: string) =>
-    postgresApi.get('documents', {
-      params: projectId ? { project_id: projectId } : undefined,
+  getDocuments: (projectId?: string, size?: number) =>
+    postgresApi.get('documents/', {
+      params: { ...(projectId ? { project_id: projectId } : {}), ...(size ? { size } : {}) },
     }),
 
   deleteDocument: (id: string) =>
     postgresApi.delete(`documents/${id}`),
+
+  updateDocument: (id: string, payload: { status?: string; [key: string]: any }) =>
+    postgresApi.put(`documents/${id}`, payload),
 
   verifyLessonPlan: (id: string) =>
     postgresApi.put(`kru/lesson-plans/${id}/verify`, {}),

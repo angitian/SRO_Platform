@@ -44,6 +44,7 @@ async def upload_document(
     file: UploadFile = File(...),
     project_id: str = Form(...),
     plugin_types: Optional[List[str]] = Form(None),
+    force_new: bool = Form(False),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
@@ -55,7 +56,8 @@ async def upload_document(
     document = await document_service.upload_document(
         file=file,
         project_id=project_id,
-        user_id=current_user.id
+        user_id=current_user.id,
+        force_new=force_new
     )
     
     # Create extraction runs if plugin_types are provided

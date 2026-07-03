@@ -49,7 +49,8 @@ export const authApi = {
   },
 
   refreshToken: async () => {
-    const response = await postgresApi.post("/auth/refresh");
+    const refreshToken = localStorage.getItem("sro_refresh_token");
+    const response = await postgresApi.post("/auth/refresh", { refresh_token: refreshToken });
     return response.data;
   },
 

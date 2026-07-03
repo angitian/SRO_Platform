@@ -1,10 +1,10 @@
 "use client";
 
-import { FileText, BarChart3, Upload } from "lucide-react";
+import { FileText, BarChart3, Upload, KeyRound } from "lucide-react";
 
 interface WorkspaceTabsProps {
-  activeTab: 'assessment' | 'performance' | 'upload_lesson';
-  onTabChange: (tab: 'assessment' | 'performance' | 'upload_lesson') => void;
+  activeTab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson';
+  onTabChange: (tab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson') => void;
 }
 
 export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
@@ -32,6 +32,17 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         >
           <FileText className="w-4 h-4" />
           📝 อัพโหลดข้อสอบ
+        </button>
+        <button
+          onClick={() => onTabChange('answer_key')}
+          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all ${
+            activeTab === 'answer_key'
+              ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-md'
+              : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+          }`}
+        >
+          <KeyRound className="w-4 h-4" />
+          🔑 บันทึกเฉลย
         </button>
         <button
           onClick={() => onTabChange('performance')}

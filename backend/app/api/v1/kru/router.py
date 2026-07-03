@@ -82,6 +82,8 @@ from plugins.kru.schemas import (
     ScannedObjective,
     ScannedAssessment,
     ScanMetadataResponse,
+    AssessmentScanResponse,
+    ScannedExamItem,
     AcademicContextCreate,
     AcademicContextUpdate,
     ClassroomCreate,
@@ -1334,6 +1336,566 @@ async def scan_metadata(
             resources_needed=scan_resources,
             duration_minutes=scan_duration,
         )
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Assessment Scan — Smart Preview (Wave 1: Regex + LLM metadata fallback)
+# ---------------------------------------------------------------------------
+
+_EXAM_QUESTION_PATTERNS = [
+    re.compile(r'^\s*(\d+)\.\s', re.MULTILINE),       # 1. 2. 3.
+    re.compile(r'ข้อ\s*(\d+)', re.IGNORECASE),          # ข้อ 1 ข้อ 2
+    re.compile(r'Question\s*(\d+)', re.IGNORECASE),     # Question 1
+    re.compile(r'\(\s*(\d+)\s*\)'),                     # (1) (2)
+]
+
+_EXAM_TITLE_PATTERNS = [
+    re.compile(r'(แบบทดสอบ[^;\n]{0,200})'),
+    re.compile(r'(ชุดข้อสอบ[^;\n]{0,200})'),
+    re.compile(r'(Examination[^;\n]{0,200})', re.IGNORECASE),
+    re.compile(r'(Test\s*Paper[^;\n]{0,200})', re.IGNORECASE),
+    re.compile(r'(Quiz[^;\n]{0,200})', re.IGNORECASE),
+]
+
+
+def _count_exam_questions(text: str) -> int:
+    """Count exam questions using multiple regex patterns. Returns absolute max."""
+    max_num = 0
+    for pattern in _EXAM_QUESTION_PATTERNS:
+        matches = pattern.findall(text)
+        if matches:
+            nums = [int(m) for m in matches if m.isdigit()]
+            if nums:
+                max_num = max(max_num, max(nums), len(nums))
+    return max_num
+
+
+def _extract_exam_title(text: str) -> Optional[str]:
+    """Extract exam title from text using regex patterns."""
+    for pattern in _EXAM_TITLE_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            title = m.group(1).strip()
+            if len(title) > 5:
+                return title[:300]
+    return None
+
+
+def _detect_is_exam(text: str, total_items: int) -> bool:
+    """Heuristic check whether the file is actually an exam/assessment document."""
+    text_lower = text.lower()
+
+    # Strong POSITIVE markers — override negative markers
+    strong_exam_markers = [
+        "แบบทดสอบ", "ข้อสอบ", "คำชี้แจง", "ให้นักเรียนเลือกคำตอบ",
+        "ให้นักเรียนเลือก", "คะแนนเต็ม",
+        "choose the correct", "multiple choice", "fill in the blank",
+        "choose the best", "circle the correct",
+    ]
+    for marker in strong_exam_markers:
+        if marker in text_lower:
+            return True
+
+    # Strong NEGATIVE markers — lesson plans / teaching plans
+    non_exam_markers = [
+        "แผนการจัดการเรียนรู้", "แผนการสอน",
+        "บันทึกหลังสอน", "กิจกรรมการเรียนรู้", "สื่อการเรียนรู้",
+        "lesson plan", "unit plan", "lesson planning",
+    ]
+    for marker in non_exam_markers:
+        if marker in text_lower:
+            return False
+
+    if total_items >= 3:
+        return True
+
+    exam_keywords = [
+        "เลือกคำตอบ", "ถูก", "ผิด", "เติม",
+        "Answer the question", "Write the answer", "Match the",
+    ]
+    for kw in exam_keywords:
+        if kw.lower() in text_lower:
+            return True
+    question_marks = text.count("?") + text.count("?")
+    if question_marks >= 3:
+        return True
+    return False
+
+
+@router.post("/scan-assessment", response_model=AssessmentScanResponse)
+async def scan_assessment(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> AssessmentScanResponse:
+    """
+    Smart Preview scan for exam/assessment files.
+    Wave 1: Regex extracts metadata (subject, grade, year, total_items) instantly.
+    If missing > 2 critical fields, LLM metadata fallback is called (~2-3s).
+    Returns metadata only — exam_items is empty (populated in Wave 2 /exam-analyze).
+    """
+    logger.info("KRU: scan_assessment called filename=%s", file.filename)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        content = await file.read()
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        processor = KRUDocumentProcessor()
+        extractor = MetadataExtractor()
+
+        # ── Wave 1: Extract first 2 pages, run regex ──
+        text, meta = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
+        if not text:
+            raise HTTPException(status_code=400, detail="Could not extract text from file")
+
+        result = extractor.extract(text)
+
+        # Extract full text for better question counting
+        full_text = text
+        if suffix in (".pdf", ".docx", ".doc"):
+            full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
+            if not full_text:
+                full_text = text
+
+        # Count exam questions
+        total_items = _count_exam_questions(full_text)
+
+        # Extract exam title
+        exam_title = _extract_exam_title(text)
+
+        # Build curriculum alignment from OBEC DB
+        subject_th = result.subject_area or "ภาษาต่างประเทศ"
+        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+        wave_used = 1
+        llm_metadata_refined = False
+        overall_confidence = result.overall_confidence
+        message = "สกัด metadata ด้วย Regex (ต้นทุน 0)"
+
+        # ── Wave 1 fallback: LLM metadata refinement ──
+        # Trigger if missing > 2 critical fields or low confidence
+        critical_missing = [f for f in result.missing_fields if f in (
+            "subject_area", "grade_label", "academic_year", "unit_title"
+        )]
+        needs_llm = len(critical_missing) > 2 or overall_confidence < 0.5
+
+        if needs_llm:
+            try:
+                from app.services.llm.factory import get_provider
+
+                provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                    db, current_user.id
+                )
+                provider_name = _enum_val(provider)
+                provider_config = _build_provider_config(
+                    provider_name, model, api_key_encrypted, base_url
+                )
+                provider = get_provider(provider_name, provider_config)
+
+                llm_prompt = (
+                    "วิเคราะห์ข้อความจากไฟล์ข้อสอบต่อไปนี้และส่งคืน STRICT JSON object เท่านั้น "
+                    "ไม่มีข้อความอื่น ไม่มี markdown code fence\n\n"
+                    "Analyze the following exam document text and return a STRICT JSON object only. "
+                    "No extra text, no markdown fences.\n\n"
+                    "ฟิลด์ที่ต้องส่งคืน / Required fields (ใส่ null ถ้าหาไม่พบ ไม่ต้องเดา / null if not found):\n"
+                    "- subject_area (str|null): สาระวิชา — mathematics|science|language_arts|social_studies|"
+                    "physical_education|arts|music|technology|foreign_language\n"
+                    "- grade_label (str|null): ระดับชั้น เช่น ป.4, ม.1\n"
+                    "- grade_level (int|null): 1-12\n"
+                    "- academic_level (str|null): kindergarten|primary|lower_secondary|upper_secondary\n"
+                    "- academic_year (str|null): ปีการศึกษา พ.ศ. เช่น 2567\n"
+                    "- semester (str|null): 1 หรือ 2\n"
+                    "- unit_title (str|null): ชื่อหน่วย/ชุดข้อสอบ\n"
+                    "- exam_title (str|null): ชื่อข้อสอบ\n"
+                    "- total_items (int): จำนวนข้อสอบทั้งหมด — ต้องเป็นจำนวนเต็มบวกเสมอ / "
+                    "MUST be a positive integer (absolute value, never null, never string)\n"
+                    "- confidence_score (float 0-1): ความมั่นใจโดยรวม\n\n"
+                    "คำแนะนำ / Guidelines:\n"
+                    "- ค้นหา 'กลุ่มสาระ' หรือ subject name เพื่อหา subject_area\n"
+                    "- ค้นหา 'ชั้นประถมศึกษาปีที่' หรือ 'ชั้นมัธยมศึกษาปีที่' เพื่อหา grade\n"
+                    "- ค้นหา 'ปีการศึกษา' หรือ 'พ.ศ.' เพื่อหา academic_year\n"
+                    "- นับจำนวนข้อสอบทั้งหมดจากเลขข้อ เช่น 1. 2. 3. หรือ ข้อ 1 ข้อ 2\n"
+                    "- total_items ต้องเป็นจำนวนเต็มบวกเสมอ ถ้านับไม่ได้ใส่ 0\n\n"
+                    f"ข้อความ / Text:\n{text[:3000]}\n\n"
+                    "ตอบเป็น JSON object เท่านั้น / Respond with JSON object only"
+                )
+
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational assessment document analyzer. Respond only with valid JSON."},
+                    {"role": "user", "content": llm_prompt},
+                ])
+                llm_data = json.loads(llm_raw) if isinstance(llm_raw, str) else llm_raw
+
+                # Merge: use LLM values only for fields that regex missed or low confidence
+                def _pick(wave_val, wave_conf, llm_val):
+                    if wave_conf >= 0.5 and wave_val is not None:
+                        return wave_val
+                    return llm_val
+
+                result.subject_area = _pick(result.subject_area, result.confidence.subject_area, llm_data.get("subject_area"))
+                result.grade_label = _pick(result.grade_label, result.confidence.grade_label, llm_data.get("grade_label"))
+                result.grade_level = _pick(result.grade_level, result.confidence.grade_level, llm_data.get("grade_level"))
+                result.academic_level = _pick(result.academic_level, result.confidence.academic_level, llm_data.get("academic_level"))
+                result.academic_year = _pick(result.academic_year, result.confidence.academic_year, llm_data.get("academic_year"))
+                result.semester = _pick(result.semester, result.confidence.semester, llm_data.get("semester"))
+                result.unit_title = _pick(result.unit_title, result.confidence.unit_title, llm_data.get("unit_title"))
+
+                llm_exam_title = llm_data.get("exam_title")
+                if not exam_title and llm_exam_title:
+                    exam_title = str(llm_exam_title)[:300]
+
+                llm_total = llm_data.get("total_items")
+                if isinstance(llm_total, (int, float)) and int(llm_total) > total_items:
+                    total_items = int(llm_total)
+
+                llm_conf = float(llm_data.get("confidence_score", 0.75))
+                overall_confidence = max(overall_confidence, llm_conf)
+                wave_used = 2
+                llm_metadata_refined = True
+                message = "สกัด metadata ด้วย Regex + LLM fallback"
+
+                # Rebuild curriculum alignment with refined metadata
+                subject_th = result.subject_area or subject_th
+                curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+            except Exception as llm_err:
+                logger.warning("Wave-1 LLM metadata fallback failed: %s", llm_err)
+                message = "สกัด metadata ด้วย Regex เท่านั้น (LLM fallback ล้มเหลว)"
+
+        # Ensure total_items is absolute positive integer
+        total_items = abs(int(total_items)) if total_items else 0
+
+        is_exam_file = _detect_is_exam(full_text, total_items)
+        logger.info("KRU: scan_assessment is_exam_file=%s total_items=%d", is_exam_file, total_items)
+
+        return AssessmentScanResponse(
+            subject_area=result.subject_area,
+            grade_label=result.grade_label,
+            grade_level=result.grade_level,
+            academic_level=result.academic_level,
+            academic_year=result.academic_year,
+            semester=result.semester,
+            unit_title=result.unit_title,
+            exam_title=exam_title,
+            total_items=total_items,
+            exam_items=[],
+            wave_used=wave_used,
+            llm_metadata_refined=llm_metadata_refined,
+            confidence=result.confidence.__dict__,
+            overall_confidence=overall_confidence,
+            missing_fields=result.missing_fields,
+            message=message,
+            curriculum_alignment=curriculum_alignment,
+            is_exam_file=is_exam_file,
+        )
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Assessment Scan Wave 2 — Extract exam items + OBEC coverage analysis
+# ---------------------------------------------------------------------------
+
+@router.post("/scan-assessment-wave2")
+async def scan_assessment_wave2(
+    file: UploadFile = File(...),
+    subject: str = Form(""),
+    grade: str = Form(""),
+    curriculum_year: int = Form(2560),
+    obec_indicator_ids: str = Form(""),
+    plan_subject: str = Form(""),
+    plan_grade: str = Form(""),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """
+    Wave 2: Extract individual exam questions (question text, choices, answer) via LLM
+    AND analyze OBEC indicator coverage in parallel.
+    """
+    logger.info("KRU: scan_assessment_wave2 called filename=%s subject=%s grade=%s", file.filename, subject, grade)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+
+    # 1. Extract text from file
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        content = await file.read()
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        exam_text = ""
+        try:
+            full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
+            if full_text:
+                exam_text = full_text
+        except Exception as e:
+            logger.warning("KRU: wave2 text extraction failed: %s", e)
+
+        if not exam_text.strip():
+            # Fallback: use processor for first 2 pages
+            processor = KRUDocumentProcessor()
+            text_2pg, _ = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
+            exam_text = text_2pg or ""
+
+        if not exam_text.strip():
+            raise HTTPException(status_code=400, detail="Could not extract text from file")
+
+        # 2. Resolve LLM provider
+        try:
+            from app.services.llm.factory import get_provider
+            provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                db, current_user.id
+            )
+            provider_name = _enum_val(provider)
+            provider_config = _build_provider_config(
+                provider_name, model, api_key_encrypted, base_url
+            )
+            llm = get_provider(provider_name, provider_config)
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
+
+        # 3. Load OBEC indicators — prefer plan-specific IDs, fall back to subject+grade
+        obec_indicators: List[Dict] = []
+        plan_indicator_ids: List[str] = []
+        if obec_indicator_ids:
+            try:
+                parsed = json.loads(obec_indicator_ids)
+                if isinstance(parsed, list):
+                    plan_indicator_ids = [str(x) for x in parsed]
+            except Exception:
+                plan_indicator_ids = []
+
+        logger.info("KRU: wave2 obec_indicator_ids raw=%s, parsed=%d items", obec_indicator_ids[:200], len(plan_indicator_ids))
+
+        if plan_indicator_ids:
+            try:
+                from plugins.kru.obec_db import get_indicator_by_group_ids
+                obec_indicators = get_indicator_by_group_ids(plan_indicator_ids)
+                logger.info("KRU: wave2 get_indicator_by_group_ids returned %d indicators", len(obec_indicators))
+            except Exception as e:
+                logger.warning("KRU: wave2 get_indicator_by_group_ids failed: %s", e)
+
+            # If group_ids lookup returned nothing, try indicator_number lookup
+            if not obec_indicators:
+                try:
+                    from plugins.kru.obec_db import get_indicator_by_codes
+                    obec_indicators = get_indicator_by_codes(plan_indicator_ids)
+                    logger.info("KRU: wave2 get_indicator_by_codes fallback returned %d indicators", len(obec_indicators))
+                except Exception as e:
+                    logger.warning("KRU: wave2 get_indicator_by_codes failed: %s", e)
+
+        if not obec_indicators:
+            # Use plan_subject/plan_grade as fallback if subject/grade are empty
+            fb_subject = subject or plan_subject
+            fb_grade = grade or plan_grade
+            logger.info("KRU: wave2 fallback subject=%s grade=%s (plan_subject=%s plan_grade=%s)", fb_subject, fb_grade, plan_subject, plan_grade)
+            try:
+                obec_indicators = get_obec_indicators(
+                    subject_area=fb_subject,
+                    grade_level=fb_grade,
+                    curriculum_year=curriculum_year,
+                )
+                logger.info("KRU: wave2 fallback to subject+grade+year=%s indicators: %d", curriculum_year, len(obec_indicators))
+            except Exception as e:
+                logger.warning("KRU: wave2 subject+grade+year fallback failed: %s", e)
+
+            # If still empty, try without curriculum_year (some subjects only exist in 2551)
+            if not obec_indicators and fb_subject:
+                try:
+                    obec_indicators = get_obec_indicators(
+                        subject_area=fb_subject,
+                        grade_level=fb_grade,
+                        curriculum_year=None,
+                    )
+                    logger.info("KRU: wave2 no-year fallback: %d indicators", len(obec_indicators))
+                except Exception as e:
+                    logger.warning("KRU: wave2 no-year fallback failed: %s", e)
+
+        # 4. Build prompts
+        logger.info("KRU: wave2 extracted text length=%d", len(exam_text))
+
+        # Task A: Extract exam items (simple prompt — no indicator mapping here)
+        exam_items_prompt = (
+            "วิเคราะห์ข้อสอบต่อไปนี้และส่งคืน JSON array ของข้อสอบแต่ละข้อเท่านั้น ไม่มีข้อความอื่น\n"
+            "แต่ละรายการประกอบด้วย:\n"
+            "  question_number (int): เลขข้อ\n"
+            "  question_text (str): โจทย์คำถาม\n"
+            "  choices (object): ตัวเลือก เช่น {\"A\": \"...\", \"B\": \"...\", \"C\": \"...\", \"D\": \"...\"} (ใส่ {} ถ้าไม่ใช่ข้อสอบปรนัย)\n"
+            "  correct_answer (str|null): คำตอบที่ถูก เช่น \"A\" หรือ null ถ้าไม่ทราบ\n"
+            "  question_type (str): multiple_choice|short_answer|essay|true_false\n"
+            "  max_score (float): คะแนนเต็มของข้อนี้\n"
+            "  bloom_level (str): remember|understand|apply|analyze|evaluate|create\n"
+            "  difficulty_level (str): easy|medium|hard — ประเมินความยากของข้อนี้\n\n"
+            "คำแนะนำสำคัญ:\n"
+            "- ตัวเลือก (choices) มักอยู่หลังโจทย์ในรูปแบบ A. B. C. D. หรือ ก. ข. ค. ง. หรือ 1) 2) 3) 4)\n"
+            "- ถ้าพบรูปแบบ 'A: ...' หรือ 'B: ...' ในบทสนทนา (dialogue) ให้ถือว่าเป็นส่วนของ question_text ไม่ใช่ choices\n"
+            "- ถ้าพบรูปแบบ 'A. ...' หรือ 'a. ...' (มีจุด) หลังโจทย์ ให้ถือว่าเป็น choices\n"
+            "- ข้อสอบแบบเติมคำหรือตอบสั้นๆ ให้ choices = {} และ question_type = short_answer\n"
+            "- รวมโจทย์ทั้งหมดของแต่ละข้อใน question_text ถ้ามีคำสั่งนำ เช่น 'Choose the correct answer:'\n\n"
+            f"ข้อความข้อสอบ:\n{exam_text[:8000]}\n\n"
+            "ตอบเป็น JSON array เท่านั้น"
+        )
+
+        # Task B: OBEC coverage analysis (only if indicators available)
+        coverage_prompt = None
+        if obec_indicators:
+            ind_lines = []
+            for ind in obec_indicators:
+                ind_lines.append(
+                    f"- {ind['indicator_number']} ({ind['standard_code']}): {ind['indicator_description']}"
+                )
+            coverage_prompt = (
+                "คุณเป็นผู้เชี่ยวชาญด้านการวิเคราะห์ข้อสอบตามหลักสูตร OBEC\n"
+                "เปรียบเทียบข้อสอบกับตัวชี้วัดแต่ละรายการ แล้วบอกว่า 'ครอบคลุม' (covered), 'บางส่วน' (partial), หรือ 'ไม่พบ' (missing)\n\n"
+                f"=== ข้อสอบ ===\n{exam_text[:5000]}\n\n"
+                "=== ตัวชี้วัด OBEC ===\n" + "\n".join(ind_lines) + "\n\n"
+                "ตอบกลับเป็น JSON object เท่านั้น:\n"
+                '{ "indicators": [ { "indicator_number": "...", "status": "covered|partial|missing", "confidence": 0.0-1.0, "matched_question": "ข้อX" } ], "ai_suggestion": "..." }'
+            )
+
+        # 5. Run tasks in parallel
+        async def extract_exam_items():
+            raw = await llm.chat([
+                {"role": "system", "content": "You are an expert Thai educational exam analyst. Respond only with valid JSON."},
+                {"role": "user", "content": exam_items_prompt},
+            ])
+            logger.info("KRU: wave2 extract_exam_items LLM response (first 200 chars): %s", raw[:200])
+            try:
+                data = _parse_llm_json(raw)
+            except Exception as e:
+                logger.error("KRU: wave2 _parse_llm_json failed for exam items: %s", e)
+                return []
+            if isinstance(data, list):
+                logger.info("KRU: wave2 extracted %d exam items", len(data))
+                return data
+            logger.warning("KRU: wave2 LLM returned non-list data type=%s", type(data).__name__)
+            return []
+
+        async def analyze_coverage():
+            if not coverage_prompt:
+                return None
+            raw = await llm.chat([
+                {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+                {"role": "user", "content": coverage_prompt},
+            ])
+            return _parse_llm_json(raw)
+
+        items_result, coverage_result = await asyncio.gather(
+            extract_exam_items(),
+            analyze_coverage(),
+            return_exceptions=True,
+        )
+
+        # 6. Build response
+        exam_items = []
+        if isinstance(items_result, Exception):
+            logger.error("KRU: wave2 extract_exam_items raised exception: %s", items_result)
+        elif isinstance(items_result, list):
+            for item in items_result:
+                try:
+                    exam_items.append({
+                        "question_number": int(item.get("question_number", 0)),
+                        "question_text": str(item.get("question_text", "")),
+                        "choices": item.get("choices", {}) if isinstance(item.get("choices"), dict) else {},
+                        "correct_answer": item.get("correct_answer"),
+                        "question_type": str(item.get("question_type", "multiple_choice")),
+                        "max_score": float(item.get("max_score", 1.0)),
+                        "bloom_level": str(item.get("bloom_level", "understand")),
+                        "difficulty_level": str(item.get("difficulty_level", "medium")),
+                        "suggested_indicators": [],
+                    })
+                except Exception:
+                    pass
+            logger.info("KRU: wave2 built %d exam_items for response", len(exam_items))
+
+        # 6b. Post-extraction: map each exam item to OBEC indicators (separate LLM pass)
+        if exam_items and obec_indicators:
+            try:
+                indicator_list_short = "\n".join(
+                    f"- {ind['indicator_number']}: {ind['indicator_description'][:80]}"
+                    for ind in obec_indicators[:20]
+                )
+                items_summary = "\n".join(
+                    f"ข้อ {it['question_number']}: {it['question_text'][:100]}"
+                    for it in exam_items[:30]
+                )
+                mapping_prompt = (
+                    "คุณเป็นผู้เชี่ยวชาญด้านหลักสูตร OBEC\n"
+                    "จงจับคู่ข้อสอบแต่ละข้อกับตัวชี้วัดที่สอดคล้องที่สุด\n\n"
+                    f"=== ตัวชี้วัด OBEC ===\n{indicator_list_short}\n\n"
+                    f"=== ข้อสอบ ===\n{items_summary}\n\n"
+                    "ตอบกลับเป็น JSON object เท่านั้น:\n"
+                    '{ "mappings": [ { "question_number": 1, "indicators": ["indicator_number1", "indicator_number2"] } ] }'
+                )
+                raw_map = await llm.chat([
+                    {"role": "system", "content": "You are an expert Thai educational curriculum analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": mapping_prompt},
+                ])
+                map_data = _parse_llm_json(raw_map)
+                if isinstance(map_data, dict) and "mappings" in map_data:
+                    for m in map_data["mappings"]:
+                        qn = m.get("question_number")
+                        inds = m.get("indicators", [])
+                        if isinstance(inds, list):
+                            for ei in exam_items:
+                                if ei["question_number"] == qn:
+                                    ei["suggested_indicators"] = [str(x) for x in inds]
+                                    break
+                    logger.info("KRU: wave2 indicator mapping applied to %d items", len(map_data["mappings"]))
+            except Exception as e:
+                logger.warning("KRU: wave2 indicator mapping pass failed: %s", e)
+
+        obec_coverage = None
+        if isinstance(coverage_result, dict) and not isinstance(coverage_result, Exception):
+            ai_indicators = coverage_result.get("indicators", [])
+            result_indicators = []
+            for ind in obec_indicators:
+                ai_match = next(
+                    (a for a in ai_indicators if a.get("indicator_number") == ind["indicator_number"]),
+                    None,
+                )
+                result_indicators.append({
+                    "indicator_number": ind["indicator_number"],
+                    "indicator_description": ind["indicator_description"],
+                    "standard_code": ind["standard_code"],
+                    "status": ai_match.get("status", "missing") if ai_match else "missing",
+                    "confidence": float(ai_match.get("confidence", 0.0)) if ai_match else 0.0,
+                    "matched_question": ai_match.get("matched_question") if ai_match else None,
+                })
+            total = len(result_indicators)
+            covered = sum(1 for r in result_indicators if r["status"] == "covered")
+            partial = sum(1 for r in result_indicators if r["status"] == "partial")
+            missing = total - covered - partial
+            obec_coverage = {
+                "indicators": result_indicators,
+                "total": total,
+                "covered": covered,
+                "partial": partial,
+                "missing": missing,
+                "ai_suggestion": coverage_result.get("ai_suggestion", ""),
+            }
+
+        return {
+            "exam_items": exam_items,
+            "obec_coverage": obec_coverage,
+            "total_items_extracted": len(exam_items),
+        }
 
     finally:
         try:

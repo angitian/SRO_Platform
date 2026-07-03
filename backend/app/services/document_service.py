@@ -146,7 +146,8 @@ class DocumentService:
         self,
         file: UploadFile,
         project_id: str,
-        user_id: str
+        user_id: str,
+        force_new: bool = False
     ) -> Dict[str, Any]:
         """Upload document with validation and processing"""
         
@@ -183,26 +184,28 @@ class DocumentService:
         file_hash = hashlib.sha256(file_content).hexdigest()
         
         # Check for duplicate — return existing document to allow re-entrant workflow
-        existing_doc = await self.db.execute(
-            select(Document).where(
-                Document.project_id == project_uuid,
-                Document.file_hash == file_hash,
-                Document.is_deleted == False
+        # (skip if force_new=True, e.g. exam uploads that need distinct entries)
+        if not force_new:
+            existing_doc = await self.db.execute(
+                select(Document).where(
+                    Document.project_id == project_uuid,
+                    Document.file_hash == file_hash,
+                    Document.is_deleted == False
+                )
             )
-        )
-        existing = existing_doc.scalar_one_or_none()
-        if existing:
-            return {
-                "id": str(existing.id),
-                "filename": existing.filename,
-                "original_filename": existing.filename,
-                "project_id": str(existing.project_id),
-                "file_size": existing.file_size,
-                "file_hash": existing.file_hash,
-                "processing_status": existing.processing_status.value if hasattr(existing.processing_status, 'value') else str(existing.processing_status),
-                "created_at": existing.created_at,
-                "message": "existing_document"
-            }
+            existing = existing_doc.scalar_one_or_none()
+            if existing:
+                return {
+                    "id": str(existing.id),
+                    "filename": existing.filename,
+                    "original_filename": existing.filename,
+                    "project_id": str(existing.project_id),
+                    "file_size": existing.file_size,
+                    "file_hash": existing.file_hash,
+                    "processing_status": existing.processing_status.value if hasattr(existing.processing_status, 'value') else str(existing.processing_status),
+                    "created_at": existing.created_at,
+                    "message": "existing_document"
+                }
         
         # Generate unique filename
         file_extension = os.path.splitext(file.filename)[1].lower()

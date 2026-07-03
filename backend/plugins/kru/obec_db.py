@@ -25,10 +25,11 @@ def _get_conn(db_path: str):
 
 
 def _map_subject_area(value: Optional[str]) -> str:
-    """Normalize subject-area strings from sheet names to display names."""
+    """Normalize subject-area strings from sheet names and English enums to Thai display names."""
     if not value:
         return ""
     mapping = {
+        # short codes
         "math": "คณิตศาสตร์",
         "science": "วิทยาศาสตร์",
         "thai": "ภาษาไทย",
@@ -38,9 +39,39 @@ def _map_subject_area(value: Optional[str]) -> str:
         "art": "ศิลปะ",
         "legion": "สังคมศึกษา",
         "stem": "การงานอาชีพและเทคโนโลยี",
+        # full English enum values
+        "mathematics": "คณิตศาสตร์",
+        "language_arts": "ภาษาไทย",
+        "foreign_language": "ภาษาต่างประเทศ",
+        "social_studies": "สังคมศึกษา",
+        "physical_education": "สุขศึกษาและพลศึกษา",
+        "arts": "ศิลปะ",
+        "career_technology": "การงานอาชีพและเทคโนโลยี",
+        "technology": "การงานอาชีพและเทคโนโลยี",
     }
     v = value.lower().strip()
     return mapping.get(v, value)
+
+
+def _normalize_grade(grade: Optional[str]) -> Optional[str]:
+    """Normalize grade input to Thai format used in OBEC DB.
+    Accepts: int (1-12), Thai strings (ป.1, ม.3), or English strings."""
+    if not grade:
+        return None
+    s = str(grade).strip()
+    # Already in Thai format
+    if s.startswith(('ป.', 'ม.')):
+        return s
+    # Try integer grade level (1-12)
+    try:
+        n = int(s)
+        if 1 <= n <= 6:
+            return f"ป.{n}"
+        elif 7 <= n <= 12:
+            return f"ม.{n - 6}"
+    except ValueError:
+        pass
+    return s
 
 
 def get_indicators(
@@ -71,8 +102,9 @@ def get_indicators(
             params.extend([subject_area, mapped])
 
         if grade_level:
+            normalized = _normalize_grade(grade_level)
             where_clauses.append("i.grade_level = ?")
-            params.append(grade_level)
+            params.append(normalized)
 
         if curriculum_year:
             where_clauses.append("i.curriculum_year = ?")
@@ -120,6 +152,24 @@ def get_indicators(
         return [dict(row) for row in rows]
 
 
+def get_curriculum_year_for_subject(
+    subject_area: str,
+    db_path: Optional[str] = None,
+) -> Optional[int]:
+    """Return the curriculum_year stored in DB for a given subject (mapped)."""
+    path = db_path or DB_PATH
+    if not os.path.exists(path):
+        return None
+    mapped = _map_subject_area(subject_area)
+    with _get_conn(path) as conn:
+        row = conn.execute(
+            "SELECT curriculum_year FROM indicators "
+            "WHERE subject_area = ? OR subject_area = ? LIMIT 1",
+            [subject_area, mapped],
+        ).fetchone()
+        return row[0] if row else None
+
+
 def get_strands(
     subject_area: Optional[str] = None,
     grade_level: Optional[str] = None,
@@ -165,20 +215,28 @@ def get_indicator_by_group_ids(
 ) -> List[Dict]:
     """Fetch indicators by indicator_group_id (for exam analysis lookup)."""
     path = db_path or DB_PATH
-    if not os.path.exists(path):
+    if not os.path.exists(path) or not group_ids:
         return []
 
     placeholders = ",".join("?" * len(group_ids))
     sql = f"""
-        SELECT subject_area, grade_level, curriculum_year,
-               standard_code, strand_name,
-               indicator_number, indicator_description,
-               indicator_group_id,
-               main_topics, core_content_all,
-               technical_keywords, math_equations
-        FROM v_indicator_full
-        WHERE indicator_group_id IN ({placeholders})
-        ORDER BY standard_code, indicator_number
+        SELECT i.subject_area, i.grade_level, i.curriculum_year,
+               i.standard_code, i.strand_name,
+               i.indicator_number, i.indicator_description,
+               i.indicator_group_id,
+               MIN(c.main_topic) AS main_topics,
+               MIN(c.core_content) AS core_content_all,
+               MIN(c.technical_keywords) AS technical_keywords,
+               MIN(c.math_equations) AS math_equations
+        FROM indicators i
+        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+            AND i.subject_area = c.subject_area
+            AND i.grade_level = c.grade_level
+            AND i.curriculum_year = c.curriculum_year
+        WHERE i.indicator_group_id IN ({placeholders})
+        GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
+                 i.standard_code, i.strand_name, i.indicator_number, i.indicator_description
+        ORDER BY i.standard_code, i.indicator_number
     """
     with _get_conn(path) as conn:
         rows = conn.execute(sql, group_ids).fetchall()
@@ -191,20 +249,28 @@ def get_indicator_by_codes(
 ) -> List[Dict]:
     """Fetch indicators by indicator_number (e.g. ["ป.4/1", "ป.4/2"])."""
     path = db_path or DB_PATH
-    if not path or not os.path.exists(path):
+    if not path or not os.path.exists(path) or not indicator_numbers:
         return []
 
     placeholders = ",".join("?" * len(indicator_numbers))
     sql = f"""
-        SELECT subject_area, grade_level, curriculum_year,
-               standard_code, strand_name,
-               indicator_number, indicator_description,
-               indicator_group_id,
-               main_topics, core_content_all,
-               technical_keywords, math_equations
-        FROM v_indicator_full
-        WHERE indicator_number IN ({placeholders})
-        ORDER BY standard_code, indicator_number
+        SELECT i.subject_area, i.grade_level, i.curriculum_year,
+               i.standard_code, i.strand_name,
+               i.indicator_number, i.indicator_description,
+               i.indicator_group_id,
+               MIN(c.main_topic) AS main_topics,
+               MIN(c.core_content) AS core_content_all,
+               MIN(c.technical_keywords) AS technical_keywords,
+               MIN(c.math_equations) AS math_equations
+        FROM indicators i
+        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+            AND i.subject_area = c.subject_area
+            AND i.grade_level = c.grade_level
+            AND i.curriculum_year = c.curriculum_year
+        WHERE i.indicator_number IN ({placeholders})
+        GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
+                 i.standard_code, i.strand_name, i.indicator_number, i.indicator_description
+        ORDER BY i.standard_code, i.indicator_number
     """
     with _get_conn(path) as conn:
         rows = conn.execute(sql, indicator_numbers).fetchall()

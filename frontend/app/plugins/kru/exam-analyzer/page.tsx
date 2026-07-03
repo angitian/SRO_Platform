@@ -10,7 +10,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { kruApi } from "@/lib/kru-api";
+import { kruApi, AssessmentScanResponse } from "@/lib/kru-api";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -91,6 +91,9 @@ export default function ExamAnalyzerPage() {
   const [result, setResult]         = useState<AnalysisResult | null>(null);
   const [analyzing, setAnalyzing]   = useState(false);
   const [error, setError]           = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<AssessmentScanResponse | null>(null);
+  const [scanning, setScanning]     = useState(false);
+  const [scanError, setScanError]   = useState<string | null>(null);
   const [showSuggestion, setShowSuggestion] = useState(true);
   const [filterStatus, setFilterStatus]     = useState<CoverageStatus | "all">("all");
 
@@ -101,7 +104,41 @@ export default function ExamAnalyzerPage() {
       setFile(f);
       setResult(null);
       setError(null);
+      setScanResult(null);
+      setScanError(null);
+      // Auto-trigger Wave 1 scan (regex + LLM fallback)
+      handleScanWithFile(f);
     }
+  };
+
+  const handleScanWithFile = async (f: File) => {
+    setScanning(true);
+    setScanError(null);
+    setScanResult(null);
+    try {
+      const res = await kruApi.scanAssessment(f);
+      const data = res.data as AssessmentScanResponse;
+      setScanResult(data);
+      // Auto-fill subject/grade from scan if available
+      if (data.subject_area) {
+        const subjectMap: Record<string, string> = {
+          mathematics: "คณิตศาสตร์", science: "วิทยาศาสตร์", language_arts: "ภาษาไทย",
+          social_studies: "สังคมศึกษา", foreign_language: "ภาษาต่างประเทศ", arts: "ศิลปะ",
+        };
+        const mapped = subjectMap[data.subject_area] || data.subject_area;
+        if (SUBJECT_OPTIONS.includes(mapped)) setSubject(mapped);
+      }
+      if (data.grade_label && GRADE_OPTIONS.includes(data.grade_label)) setGrade(data.grade_label);
+    } catch (err: any) {
+      setScanError(err?.response?.data?.detail || err.message || "สกัดข้อมูลไม่สำเร็จ");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleScan = async () => {
+    if (!file) return;
+    handleScanWithFile(file);
   };
 
   const handleAnalyze = async () => {
@@ -228,10 +265,29 @@ export default function ExamAnalyzerPage() {
               )}
             </div>
 
+            {/* Scan button (Smart Preview) */}
+            <Button
+              onClick={handleScan}
+              disabled={!fileName || scanning || analyzing}
+              variant="outline"
+              className="w-full mt-4 border-violet-300 text-violet-700 hover:bg-violet-50 font-semibold py-2.5 rounded-xl"
+            >
+              {scanning ? (
+                <span className="flex items-center gap-2">
+                  <span className="w-4 h-4 border-2 border-violet/40 border-t-violet-600 rounded-full animate-spin" />
+                  กำลังสกัดข้อมูลเบื้องต้น…
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <FileText className="w-4 h-4" /> สกัดข้อมูลเบื้องต้น
+                </span>
+              )}
+            </Button>
+
             <Button
               onClick={handleAnalyze}
-              disabled={!fileName || analyzing}
-              className="w-full mt-4 bg-violet-600 hover:bg-violet-700 text-white font-semibold py-2.5 rounded-xl"
+              disabled={!fileName || analyzing || scanning}
+              className="w-full mt-3 bg-violet-600 hover:bg-violet-700 text-white font-semibold py-2.5 rounded-xl"
             >
               {analyzing ? (
                 <span className="flex items-center gap-2">
@@ -246,6 +302,97 @@ export default function ExamAnalyzerPage() {
             </Button>
           </CardContent>
         </Card>
+
+        {/* Scan error */}
+        {scanError && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-700 mb-4">
+            <p className="font-medium">สกัดข้อมูลเบื้องต้นไม่สำเร็จ</p>
+            <p>{scanError}</p>
+          </div>
+        )}
+
+        {/* Smart Preview (scan result) */}
+        {scanResult && (
+          <Card className="mb-5 border border-violet-200 shadow-sm">
+            <CardContent className="p-5">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-violet-600" />
+                  ข้อมูลที่สกัดได้เบื้องต้น
+                </h2>
+                <div className="flex items-center gap-2">
+                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                    scanResult.wave_used === 2
+                      ? "bg-blue-50 text-blue-600 ring-1 ring-blue-200"
+                      : "bg-gray-50 text-gray-500 ring-1 ring-gray-200"
+                  }`}>
+                    {scanResult.wave_used === 2 ? "Regex + LLM" : "Regex"}
+                  </span>
+                  <span className="text-xs text-gray-400">{scanResult.message}</span>
+                </div>
+              </div>
+
+              {/* Metadata grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+                {[
+                  { label: "วิชา", value: scanResult.subject_area, fallback: "—" },
+                  { label: "ระดับชั้น", value: scanResult.grade_label, fallback: "—" },
+                  { label: "ปีการศึกษา", value: scanResult.academic_year, fallback: "—" },
+                  { label: "ภาคเรียน", value: scanResult.semester ? `ที่ ${scanResult.semester}` : null, fallback: "—" },
+                  { label: "ชื่อข้อสอบ", value: scanResult.exam_title, fallback: "—" },
+                  { label: "จำนวนข้อ", value: scanResult.total_items > 0 ? String(scanResult.total_items) : null, fallback: "—" },
+                  { label: "หน่วย", value: scanResult.unit_title, fallback: "—" },
+                  { label: "ความเชื่อมั่น", value: `${Math.round(scanResult.overall_confidence * 100)}%`, fallback: "—" },
+                ].map(({ label, value, fallback }) => (
+                  <div key={label} className="bg-gray-50 rounded-lg px-3 py-2">
+                    <p className="text-xs text-gray-400 mb-0.5">{label}</p>
+                    <p className="text-sm font-medium text-gray-800 truncate" title={value || ""}>
+                      {value || fallback}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Confidence bar */}
+              {scanResult.overall_confidence > 0 && (
+                <div className="mb-4">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs text-gray-500">ความเชื่อมั่นโดยรวม</span>
+                    <span className="text-xs font-bold text-violet-600">{Math.round(scanResult.overall_confidence * 100)}%</span>
+                  </div>
+                  <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-400 transition-all"
+                      style={{ width: `${Math.round(scanResult.overall_confidence * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Missing fields warning */}
+              {scanResult.missing_fields.length > 0 && (
+                <div className="flex items-start gap-2 text-xs text-amber-600 bg-amber-50 rounded-lg px-3 py-2 mb-4">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-medium">ข้อมูลที่ยังไม่พบ:</span>{" "}
+                    {scanResult.missing_fields.join(", ")}
+                  </div>
+                </div>
+              )}
+
+              {/* Curriculum alignment */}
+              {scanResult.curriculum_alignment && (
+                <div className="bg-blue-50 rounded-lg px-3 py-2 text-xs text-blue-700">
+                  <span className="font-medium">OBEC Alignment:</span>{" "}
+                  {scanResult.curriculum_alignment.strand || "—"} • {scanResult.curriculum_alignment.standard_code || "—"}
+                  {scanResult.curriculum_alignment.indicator_ids.length > 0 && (
+                    <span className="text-blue-500"> ({scanResult.curriculum_alignment.indicator_ids.length} ตัวชี้วัด)</span>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Error */}
         {error && (

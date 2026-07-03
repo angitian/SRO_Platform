@@ -1,6 +1,12 @@
 import axios, { AxiosError } from "axios";
 import type { Agent, AgentStatus, DebateSession, SystemMetrics, RiskAnalysis, Alert } from "@/types/api";
 
+declare module "axios" {
+  interface InternalAxiosRequestConfig {
+    _retry?: boolean;
+  }
+}
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const POSTGRES_API_BASE_URL = process.env.NEXT_PUBLIC_POSTGRES_API_URL || "http://localhost:8000/api/v1";
 
@@ -74,6 +80,40 @@ const retryRequest = async <T>(fn: () => Promise<T>, retries = 3, delay = 1000):
   }
 };
 
+// ── Token refresh state ──────────────────────────────────────────────────────
+let isRefreshing = false;
+let refreshQueue: Array<(token: string) => void> = [];
+
+async function tryRefreshOrLogout(): Promise<string> {
+  if (isRefreshing) {
+    return new Promise<string>((resolve, reject) => {
+      refreshQueue.push((token: string) => (token ? resolve(token) : reject(new Error("session_expired"))));
+    });
+  }
+  isRefreshing = true;
+  try {
+    const rt = localStorage.getItem("sro_refresh_token");
+    if (!rt) throw new Error("no_refresh_token");
+    const res = await postgresApi.post("/auth/refresh", { refresh_token: rt });
+    const newToken: string | undefined = res.data?.access_token;
+    if (!newToken) throw new Error("no_access_token");
+    localStorage.setItem("sro_access_token", newToken);
+    if (res.data?.refresh_token) localStorage.setItem("sro_refresh_token", res.data.refresh_token);
+    refreshQueue.forEach((cb) => cb(newToken));
+    return newToken;
+  } catch {
+    refreshQueue.forEach((cb) => cb(""));
+    localStorage.removeItem("sro_access_token");
+    localStorage.removeItem("sro_refresh_token");
+    localStorage.removeItem("sro_user");
+    window.location.href = "/login";
+    throw new Error("session_expired");
+  } finally {
+    isRefreshing = false;
+    refreshQueue = [];
+  }
+}
+
 // Request interceptor with caching
 apiClient.interceptors.request.use(
   (config) => {
@@ -111,14 +151,12 @@ apiClient.interceptors.response.use(
     return response;
   },
   async (error) => {
-    // Handle 401 Unauthorized - clear session and redirect to login
-    if (error.response?.status === 401) {
-      localStorage.removeItem("sro_access_token");
-      localStorage.removeItem("sro_user");
-      window.location.href = "/login";
-      return Promise.reject(error);
+    if (error.response?.status === 401 && !error.config?._retry && !String(error.config?.url ?? "").includes("/auth/refresh")) {
+      error.config._retry = true;
+      const newToken = await tryRefreshOrLogout();
+      error.config.headers.Authorization = `Bearer ${newToken}`;
+      return apiClient(error.config);
     }
-    
     if (error.response?.status === 429) {
       console.warn("Rate limit exceeded. Please try again later.");
     }
@@ -137,14 +175,12 @@ postgresApi.interceptors.response.use(
     return response;
   },
   async (error) => {
-    // Handle 401 Unauthorized - clear session and redirect to login
-    if (error.response?.status === 401) {
-      localStorage.removeItem("sro_access_token");
-      localStorage.removeItem("sro_user");
-      window.location.href = "/login";
-      return Promise.reject(error);
+    if (error.response?.status === 401 && !error.config?._retry && !String(error.config?.url ?? "").includes("/auth/refresh")) {
+      error.config._retry = true;
+      const newToken = await tryRefreshOrLogout();
+      error.config.headers.Authorization = `Bearer ${newToken}`;
+      return postgresApi(error.config);
     }
-    
     const postgresError = handlePostgresError(error);
     if (postgresError !== error) {
       return Promise.reject(postgresError);

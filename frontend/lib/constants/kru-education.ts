@@ -50,6 +50,19 @@ export const GRADE_MAP: Record<string, { academic_level: string; grade_level: nu
   "ม.6": { academic_level: "upper_secondary", grade_level: 12 },
 };
 
+/** ทักษะย่อยตามสาระวิชา (Domain Micro-Skills) */
+export const MICRO_SKILLS_BY_SUBJECT: Record<string, string[]> = {
+  language_arts:      ["การอ่าน", "การเขียน", "การฟัง", "การพูด", "คำศัพท์", "ไวยากรณ์", "วรรณคดี"],
+  foreign_language:   ["Vocabulary", "Grammar", "Reading", "Listening", "Writing", "Speaking"],
+  mathematics:        ["การคำนวณ", "แก้โจทย์ปัญหา", "ใช้เหตุผล", "การแสดงแทน", "เรขาคณิต", "สถิติ"],
+  science:            ["การสังเกต", "การทดลอง", "ตั้งสมมติฐาน", "แปลผลข้อมูล", "สรุปผล", "กระบวนการสืบเสาะ"],
+  social_studies:     ["คิดเชิงประวัติศาสตร์", "ทักษะภูมิศาสตร์", "วิเคราะห์สังคม", "ทักษะพลเมือง", "เศรษฐศาสตร์"],
+  technology:         ["Computational Thinking", "Programming", "แก้ปัญหา", "ความปลอดภัยดิจิทัล"],
+  arts:               ["ความคิดสร้างสรรค์", "วิจารณ์งาน", "เทคนิค", "การแสดงออก"],
+  music:              ["ความคิดสร้างสรรค์", "ทฤษฎีดนตรี", "การแสดง", "การอ่านโน้ต"],
+  physical_education: ["ทักษะการเคลื่อนไหว", "สมรรถภาพทางกาย", "กีฬา", "สุขภาพ"],
+};
+
 /** ปีการศึกษาปัจจุบัน (พ.ศ.) */
 export const THIS_YEAR_BE = (new Date().getFullYear() + 543).toString();
 
