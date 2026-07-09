@@ -12,18 +12,13 @@ import { RelationshipMap } from "@/components/visualization/relationship-map";
 import { TimelineView } from "@/components/visualization/timeline-view";
 import { Search, Filter, Download, ZoomIn, ZoomOut, RotateCcw, Loader2, FileText } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
-
-interface ApiDocument {
+interface AcademicContext {
   id: string;
-  original_filename: string;
-  filename: string;
-}
-
-interface ExtractionRun {
-  id: string;
-  plugin_type: string;
-  status: string;
-  created_at: string;
+  name: string;
+  subject_area: string;
+  grade_level: number;
+  semester: string;
+  academic_year: string;
 }
 
 interface ApiSRO {
@@ -42,12 +37,9 @@ export default function SROVisualizationPage() {
   const [filterRelation, setFilterRelation] = useState<string>("all");
   const [zoomLevel, setZoomLevel] = useState(1);
 
-  const [documents, setDocuments] = useState<ApiDocument[]>([]);
-  const [selectedDocId, setSelectedDocId] = useState<string>("");
-  const [runs, setRuns] = useState<ExtractionRun[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string>("");
-  const [docsLoading, setDocsLoading] = useState(true);
-  const [runsLoading, setRunsLoading] = useState(false);
+  const [contexts, setContexts] = useState<AcademicContext[]>([]);
+  const [selectedContextId, setSelectedContextId] = useState<string>("");
+  const [contextsLoading, setContextsLoading] = useState(true);
   const [srosLoading, setSrosLoading] = useState(false);
 
   const [sroTriples, setSroTriples] = useState<Array<{ id: string; subject: string; relation: string; object: string; confidence: number }>>([]);
@@ -82,44 +74,30 @@ export default function SROVisualizationPage() {
     subject: t.subject,
     relation: t.relation,
     object: t.object,
-    document: documents.find((d) => d.id === selectedDocId)?.original_filename || "",
+    document: contexts.find((c) => c.id === selectedContextId)?.name || "Academic Context",
   }));
 
-  // Load documents
+  // Load academic contexts
   useEffect(() => {
-    setDocsLoading(true);
-    apiFetch<{ documents: ApiDocument[] }>("/documents/?size=50")
-      .then(({ documents: docs }) => {
-        setDocuments(docs || []);
-        if (docs && docs.length > 0) setSelectedDocId(docs[0]!.id);
+    setContextsLoading(true);
+    apiFetch<{ items: AcademicContext[] }>("/kru/academic-contexts")
+      .then(({ items }) => {
+        const activeContexts = items || [];
+        setContexts(activeContexts);
+        if (activeContexts.length > 0) {
+          setSelectedContextId(activeContexts[0].id);
+        }
       })
       .catch(() => {})
-      .finally(() => setDocsLoading(false));
+      .finally(() => setContextsLoading(false));
   }, []);
 
-  // Load runs when document changes
+  // Load SROs when context changes
   useEffect(() => {
-    if (!selectedDocId) return;
-    setRunsLoading(true);
-    setRuns([]);
-    setSelectedRunId("");
-    setSroTriples([]);
-    apiFetch<{ items: ExtractionRun[] }>(`/documents/${selectedDocId}/runs`)
-      .then(({ items }) => {
-        const completed = (items || []).filter((r) => r.status === "completed");
-        setRuns(completed);
-        if (completed.length > 0) setSelectedRunId(completed[0]!.id);
-      })
-      .catch(() => {})
-      .finally(() => setRunsLoading(false));
-  }, [selectedDocId]);
-
-  // Load SROs when run changes
-  useEffect(() => {
-    if (!selectedRunId) return;
+    if (!selectedContextId) return;
     setSrosLoading(true);
     setSroTriples([]);
-    apiFetch<{ sros: ApiSRO[] }>(`/documents/runs/${selectedRunId}/sros`)
+    apiFetch<{ sros: ApiSRO[] }>(`/kru/sro-relationships?academic_context_id=${selectedContextId}`)
       .then(({ sros }) => {
         setSroTriples(
           (sros || []).map((s) => ({
@@ -133,7 +111,7 @@ export default function SROVisualizationPage() {
       })
       .catch(() => {})
       .finally(() => setSrosLoading(false));
-  }, [selectedRunId]);
+  }, [selectedContextId]);
 
   const filteredTriples = sroTriples.filter((triple) => {
     const matchesSearch =
@@ -150,7 +128,7 @@ export default function SROVisualizationPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a"); a.href = url; a.download = "sro_data.json"; a.click();
     } else {
-      const rows = ["id,subject,relation,object,confidence", ...filteredTriples.map((t) => `${t.id},${t.subject},${t.relation},${t.object},${t.confidence}`)].join("\n");
+      const rows = ["id,subject,relation,object,confidence", ...filteredTriples.map((t) => `"${t.id}","${t.subject}","${t.relation}","${t.object}",${t.confidence}`)].join("\n");
       const blob = new Blob([rows], { type: "text/csv" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a"); a.href = url; a.download = "sro_data.csv"; a.click();
@@ -166,7 +144,7 @@ export default function SROVisualizationPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold">SRO Visualization Dashboard</h1>
+          <h1 className="text-3xl font-bold font-heading">SRO Visualization Dashboard</h1>
           <p className="text-muted-foreground">
             Interactive visualization of Subject-Relation-Object triples
           </p>
@@ -183,42 +161,26 @@ export default function SROVisualizationPage() {
         </div>
       </div>
 
-      {/* Document + Run Selector */}
+      {/* Academic Context Selector */}
       <Card>
         <CardContent className="pt-4 pb-4">
           <div className="flex flex-wrap gap-4 items-end">
             <div className="flex-1 min-w-[200px]">
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Document</label>
-              {docsLoading ? (
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Academic Context (ห้องเรียน / วิชา)</label>
+              {contextsLoading ? (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
-              ) : documents.length === 0 ? (
-                <p className="text-sm text-muted-foreground flex items-center gap-2"><FileText className="h-4 w-4" /> No documents yet. <a href="/upload" className="text-primary underline">Upload one</a></p>
+              ) : contexts.length === 0 ? (
+                <p className="text-sm text-muted-foreground flex items-center gap-2"><FileText className="h-4 w-4" /> No academic contexts yet.</p>
               ) : (
                 <select
-                  value={selectedDocId}
-                  onChange={(e) => setSelectedDocId(e.target.value)}
+                  value={selectedContextId}
+                  onChange={(e) => setSelectedContextId(e.target.value)}
                   className="w-full px-3 py-2 border rounded-md bg-background text-sm"
                 >
-                  {documents.map((d) => (
-                    <option key={d.id} value={d.id}>{d.original_filename || d.filename}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <div className="flex-1 min-w-[200px]">
-              <label className="text-xs font-medium text-muted-foreground mb-1 block">Extraction Run</label>
-              {runsLoading ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
-              ) : runs.length === 0 ? (
-                <p className="text-sm text-muted-foreground">ยังไม่มี extraction run ที่เสร็จ</p>
-              ) : (
-                <select
-                  value={selectedRunId}
-                  onChange={(e) => setSelectedRunId(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md bg-background text-sm"
-                >
-                  {runs.map((r) => (
-                    <option key={r.id} value={r.id}>{r.plugin_type.toUpperCase()} — {new Date(r.created_at).toLocaleString()}</option>
+                  {contexts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.subject_area} - ชั้นปี {c.grade_level} - ปี {c.academic_year})
+                    </option>
                   ))}
                 </select>
               )}

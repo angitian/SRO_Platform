@@ -101,15 +101,66 @@ async def get_performance_stats(
             "teacher_note": ""
         })
     
-    # Mock Bloom levels (would need real data from assessment_items table)
-    bloom_levels = [
-        { "label": "จำ (Remember)", "pct": 85 },
-        { "label": "เข้าใจ (Understand)", "pct": 78 },
-        { "label": "ประยุกต์ (Apply)", "pct": 70 },
-        { "label": "วิเคราะห์ (Analyze)", "pct": 60 },
-        { "label": "ประเมิน (Evaluate)", "pct": 50 },
-        { "label": "สร้าง (Create)", "pct": 40 },
-    ]
+    # Calculate real Bloom levels by joining StudentPerformance and LearningObjective
+    bloom_levels = []
+    try:
+        from plugins.kru.models import LearningObjective
+        bloom_query = (
+            select(
+                LearningObjective.bloom_taxonomy_level,
+                func.avg(StudentPerformance.percentage).label("avg_pct")
+            )
+            .join(LearningObjective, StudentPerformance.learning_objective_id == LearningObjective.id)
+            .where(
+                and_(
+                    StudentPerformance.classroom_token == classroom_token,
+                    StudentPerformance.academic_year == academic_year
+                )
+            )
+        )
+        if subject_code:
+            bloom_query = bloom_query.where(StudentPerformance.subject_code == subject_code)
+        if grade_level:
+            bloom_query = bloom_query.where(StudentPerformance.grade_level == grade_level)
+            
+        bloom_query = bloom_query.group_by(LearningObjective.bloom_taxonomy_level)
+        bloom_res = await db.execute(bloom_query)
+        bloom_rows = bloom_res.all()
+        
+        BLOOM_MAP = {
+            "remember": "จำ (Remember)",
+            "understand": "เข้าใจ (Understand)",
+            "apply": "ประยุกต์ (Apply)",
+            "analyze": "วิเคราะห์ (Analyze)",
+            "evaluate": "ประเมิน (Evaluate)",
+            "create": "สร้าง (Create)",
+        }
+        
+        if bloom_rows:
+            bloom_levels = [
+                {
+                    "label": BLOOM_MAP.get(
+                        row[0].value if hasattr(row[0], "value") else str(row[0]).lower().strip(), 
+                        str(row[0])
+                    ),
+                    "pct": round(float(row[1]), 1) if row[1] is not None else 0.0
+                }
+                for row in bloom_rows if row[0] is not None
+            ]
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Error calculating real Bloom levels: %s", str(e))
+        
+    # Fallback to zeroed levels if query returned empty or failed, ensuring UI won't crash
+    if not bloom_levels:
+        bloom_levels = [
+            { "label": "จำ (Remember)", "pct": 0 },
+            { "label": "เข้าใจ (Understand)", "pct": 0 },
+            { "label": "ประยุกต์ (Apply)", "pct": 0 },
+            { "label": "วิเคราะห์ (Analyze)", "pct": 0 },
+            { "label": "ประเมิน (Evaluate)", "pct": 0 },
+            { "label": "สร้าง (Create)", "pct": 0 },
+        ]
     
     return {
         "students": students,

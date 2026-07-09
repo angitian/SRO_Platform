@@ -81,6 +81,11 @@ interface SidebarCourse {
   semester: string; icon: string; color: string;
 }
 
+interface SidebarClassroom {
+  id: string; name: string; grade_level: number;
+  semester: string; academic_year: string;
+}
+
 const SRO_HUB_ITEMS = [
   {
     tab: "lesson-plan",
@@ -163,6 +168,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
   const [studentMgmtOpen, setStudentMgmtOpen] = useState(false);
   const [obecToolsOpen, setObecToolsOpen] = useState(false);
   const [courseLibItems, setCourseLibItems] = useState<SidebarCourse[]>([]);
+  const [classroomItems, setClassroomItems] = useState<SidebarClassroom[]>([]);
   const pathname = usePathname();
   const router = useRouter();
   const { activePlugin, setActivePlugin } = useUIStore();
@@ -187,6 +193,27 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
       })
       .catch(() => {
         setCourseLibItems([]); // Fail silently
+      });
+  }, [activePlugin]);
+
+  // Load classrooms for student management section
+  useEffect(() => {
+    if (activePlugin !== "kru") return;
+    kruApi.getClassrooms()
+      .then((res: any) => {
+        const items = res?.data?.items || [];
+        setClassroomItems(
+          items.map((item: any) => ({
+            id: item.id,
+            name: item.name,
+            grade_level: item.grade_level,
+            semester: item.semester,
+            academic_year: item.academic_year,
+          }))
+        );
+      })
+      .catch(() => {
+        setClassroomItems([]); // Fail silently
       });
   }, [activePlugin]);
 
@@ -299,14 +326,14 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                   {/* Expanded */}
                   {studentMgmtOpen && !collapsed && (
                     <div className="ml-3 mt-1 pl-3 border-l-2 border-slate-200 space-y-0.5">
-                      {courseLibItems.map((course) => {
+                      {classroomItems.map((classroom) => {
                         const isActive =
-                          pathname === `/plugins/kru/workspace/${course.id}/${course.year}/students`;
+                          pathname === `/plugins/kru/workspace/${classroom.id}/${classroom.academic_year}/students`;
                         return (
                           <button
-                            key={course.id}
+                            key={classroom.id}
                             onClick={() =>
-                              router.push(`/plugins/kru/workspace/${course.id}/${course.year}/students`)
+                              router.push(`/plugins/kru/workspace/${classroom.id}/${classroom.academic_year}/students`)
                             }
                             className={cn(
                               "w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-left",
@@ -315,16 +342,10 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                                 : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
                             )}
                           >
-                            <span
-                              className="w-5 h-5 rounded flex items-center justify-center text-xs flex-shrink-0"
-                              style={{ backgroundColor: `${course.color}18` }}
-                            >
-                              {course.icon}
-                            </span>
                             <span className="flex-1 min-w-0">
-                              <span className="block truncate">{course.name}</span>
+                              <span className="block truncate">{classroom.name}</span>
                               <span className="block text-[10px] text-slate-400">
-                                {course.grade} · เทอม {course.semester}
+                                เทอม {classroom.semester} · {classroom.academic_year}
                               </span>
                             </span>
                           </button>
@@ -352,16 +373,16 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                   {/* Collapsed — emoji icons only */}
                   {studentMgmtOpen && collapsed && (
                     <div className="mt-1 space-y-0.5">
-                      {courseLibItems.map((course) => (
+                      {classroomItems.map((classroom) => (
                         <button
-                          key={course.id}
+                          key={classroom.id}
                           onClick={() =>
-                            router.push(`/plugins/kru/workspace/${course.id}/${course.year}/students`)
+                            router.push(`/plugins/kru/workspace/${classroom.id}/${classroom.academic_year}/students`)
                           }
-                          title={course.name}
+                          title={classroom.name}
                           className="flex items-center justify-center rounded-md p-2 w-full text-sm transition-all duration-150 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                         >
-                          {course.icon}
+                          👥
                         </button>
                       ))}
                     </div>

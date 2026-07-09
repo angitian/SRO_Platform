@@ -4,7 +4,7 @@ Database Configuration for PostgreSQL
 
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
-from sqlalchemy import text
+from sqlalchemy import text, event
 import logging
 
 from .settings import settings
@@ -30,6 +30,14 @@ else:
         future=True,
         connect_args={"timeout": 3},
     )
+
+    # Enable foreign keys constraint for SQLite
+    @event.listens_for(engine.sync_engine, "connect")
+    def set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
 
 # Create async session factory
 AsyncSessionLocal = async_sessionmaker(

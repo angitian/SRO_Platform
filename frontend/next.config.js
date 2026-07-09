@@ -1,10 +1,20 @@
 const nextConfig = {
   reactStrictMode: true,
+  output: "standalone",
   eslint: {
     ignoreDuringBuilds: true,
   },
   typescript: {
     ignoreBuildErrors: true,
+  },
+  async rewrites() {
+    const backendUrl = process.env.BACKEND_URL || "http://localhost:8000";
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${backendUrl}/api/:path*`,
+      },
+    ];
   },
   experimental: {
     optimizePackageImports: ["lucide-react", "@radix-ui/react-icons"],

@@ -7,7 +7,7 @@ Reference: docs/API_DOCUMENTATION.md#authentication-endpoints
 Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
 
-from sqlalchemy import Column, String, Text, Integer, Float, DateTime, Boolean, ForeignKey, JSON, Enum as SQLEnum, UniqueConstraint
+from sqlalchemy import Column, String, Text, Integer, Float, DateTime, Boolean, ForeignKey, JSON, Enum as SQLEnum, UniqueConstraint, Numeric
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime, timezone
@@ -16,6 +16,7 @@ import uuid
 import logging
 
 from app.database.base import Base
+from app.models.project import Project  # noqa: F401 — referenced by AcademicContext relationship
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +154,11 @@ class AcademicContext(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    
     # Relationships
     school = relationship("School", back_populates="academic_contexts")
+    project = relationship("Project")
     lesson_plans = relationship("LessonPlan", back_populates="academic_context")
     learning_objectives = relationship("LearningObjective", back_populates="academic_context")
 
@@ -273,8 +277,9 @@ class AssessmentItem(Base):
     __tablename__ = "assessment_items"
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    lesson_plan_id = Column(UUID(as_uuid=True), ForeignKey("lesson_plans.id"))
-    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"))
+    lesson_plan_id = Column(UUID(as_uuid=True), ForeignKey("lesson_plans.id", ondelete="SET NULL"), nullable=True)
+    document_id = Column(String(36), nullable=True)  # SQLite: store UUID as TEXT
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id", ondelete="SET NULL"), nullable=True)
     learning_objective_id = Column(UUID(as_uuid=True), ForeignKey("learning_objectives.id"))
     
     # Assessment content
@@ -311,6 +316,42 @@ class AssessmentItem(Base):
     extraction_confidence = Column(Float)
     source_text = Column(Text)
     position_in_lesson = Column(Integer)
+
+    # ── Universal Academic Dimensions (Open API Filter Keys) ──────
+    subject_area_code = Column(String(10), index=True, nullable=True)  # e.g. T01, MA, SC
+    subject_area_name_th = Column(String(100), nullable=True)
+    grade_level = Column(String(5), index=True, nullable=True)  # P1-P6, M1-M6
+    obec_indicator_code = Column(String(30), index=True, nullable=True)  # e.g. ต 1.1 ป.3/2
+    obec_indicator_text = Column(Text, nullable=True)
+    difficulty_label = Column(String(20), index=True, nullable=True)  # easy, medium, hard
+
+    # ── Atomic Question Content (from AI Pipeline) ────────────────
+    question_no = Column(Integer, nullable=True)  # order in source document
+    question_body = Column(Text, nullable=True)  # cleaned question body
+    question_type_v2 = Column(String(30), nullable=True)  # MULTIPLE_CHOICE, UNSCRAMBLE, etc.
+    choices = Column(JSON, nullable=True)  # structured choices (JSONB in PostgreSQL via migration)
+    correct_answer_explain = Column(Text, nullable=True)
+
+    # ── Context Flattening Fields ─────────────────────────────────
+    has_parent_context = Column(Boolean, default=False, nullable=False)
+    parent_context_type = Column(String(20), nullable=True)  # text, table, image, mixed
+    parent_context_markdown = Column(Text, nullable=True)
+    parent_image_b64 = Column(Text, nullable=True)  # Base64 inline (PDF source only)
+    parent_image_url = Column(Text, nullable=True)  # URL path (image source)
+
+    # ── Schema v1.2 Fields ─────────────────────────────────────────
+    question_body_hash = Column(String(64), nullable=True, index=True)
+    choices_reference = Column(String(100), nullable=True)
+    bloom_level = Column(String(30), nullable=True, index=True)
+    obec_indicators = Column(JSON, nullable=True)
+    associated_objects = Column(JSON, nullable=True)
+
+    # ── Pipeline Audit Fields ─────────────────────────────────────
+    parser_pipeline_version = Column(String(30), default="atomic-v1.0.0", nullable=True)
+    extraction_batch_id = Column(UUID(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), nullable=True)
+    ai_confidence_score = Column(Numeric(4, 3), nullable=True)
+    raw_extracted_json = Column(JSON, nullable=True)  # JSONB in PostgreSQL via migration
+    review_status = Column(String(20), default="pending_review", index=True, nullable=False)
     
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -321,6 +362,7 @@ class AssessmentItem(Base):
     teacher = relationship("Teacher", back_populates="assessment_items")
     learning_objective = relationship("LearningObjective", back_populates="assessment_items")
     student_performances = relationship("StudentPerformance", back_populates="assessment_item")
+    exam_batch = relationship("ExamBatch", back_populates="assessment_items", foreign_keys=[extraction_batch_id])
 
 
 class Student(Base):
@@ -661,3 +703,104 @@ class ClassroomSubject(Base):
 
     # Relationships
     classroom = relationship("Classroom", back_populates="subjects")
+
+
+class ExamBatch(Base):
+    """Exam extraction batch tracking (Schema v1.2)"""
+    __tablename__ = "exam_batches"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    source_filename = Column(String(500), nullable=False)
+    document_id = Column(UUID(as_uuid=True), nullable=True)
+    lesson_plan_id = Column(UUID(as_uuid=True), nullable=True)
+    teacher_id = Column(UUID(as_uuid=True), nullable=True)
+    status = Column(String(30), default="pending", nullable=False, index=True)
+    pipeline_version = Column(String(30), default="spatial-graph-v1.0.0", nullable=True)
+    layout_type = Column(String(30), nullable=True)
+    total_items_extracted = Column(Integer, nullable=True)
+    raw_llm_response = Column(JSON, nullable=True)
+    filtered_telemetry = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    # Relationships
+    assessment_items = relationship("AssessmentItem", back_populates="exam_batch", foreign_keys="AssessmentItem.extraction_batch_id")
+    llm_usage_logs = relationship("LLMUsageLog", back_populates="exam_batch")
+
+
+class TaxonomyCache(Base):
+    """SHA256-based taxonomy cache for Bloom/OBEC analysis results"""
+    __tablename__ = "taxonomy_cache"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    question_body_hash = Column(String(64), nullable=False, unique=True, index=True)
+    bloom_level = Column(String(30), nullable=True)
+    obec_indicators = Column(JSON, nullable=True)
+    source = Column(String(30), default="LLM_ANALYSIS", nullable=False)
+    llm_model = Column(String(100), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class LLMUsageLog(Base):
+    """LLM usage telemetry for billing and monitoring"""
+    __tablename__ = "llm_usage_log"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    exam_batch_id = Column(UUID(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider = Column(String(50), nullable=False)
+    model = Column(String(100), nullable=False)
+    task_type = Column(String(50), nullable=False, index=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    total_tokens = Column(Integer, nullable=True)
+    estimated_cost_usd = Column(Numeric(10, 6), nullable=True)
+    estimated_cost_thb = Column(Numeric(10, 4), nullable=True)
+    latency_ms = Column(Integer, nullable=True)
+    success = Column(Boolean, default=True, nullable=False)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+
+    # Relationships
+    exam_batch = relationship("ExamBatch", back_populates="llm_usage_logs")
+
+
+class KruAssessmentMap(Base):
+    """Operational mapping: teacher ↔ assessment item (per-classroom usage)"""
+    __tablename__ = "kru_assessment_maps"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+
+    # ── Teacher side ───────────────────────────────────────────────
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id", ondelete="CASCADE"), nullable=False, index=True)
+    classroom_id = Column(UUID(as_uuid=True), ForeignKey("classrooms.id", ondelete="SET NULL"), nullable=True, index=True)
+    academic_context_id = Column(UUID(as_uuid=True), ForeignKey("academic_contexts.id", ondelete="SET NULL"), nullable=True)
+
+    # ── Exam item side (central repository — read-only reference) ──
+    exam_item_id = Column(UUID(as_uuid=True), ForeignKey("assessment_items.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    # ── Usage context ───────────────────────────────────────────────
+    usage_type = Column(String(30), default="online_exam", nullable=False)
+    display_order = Column(Integer, nullable=True)
+    custom_points = Column(Numeric(5, 2), nullable=True)
+    is_shuffled = Column(Boolean, default=False)
+
+    # ── Lifecycle ───────────────────────────────────────────────────
+    assigned_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    # ── Relationships ─────────────────────────────────────────────
+    teacher = relationship("Teacher")
+    classroom = relationship("Classroom")
+    exam_item = relationship("AssessmentItem")
+
+    __table_args__ = (
+        UniqueConstraint("teacher_id", "exam_item_id", "usage_type", name="uq_kru_map_teacher_item_usage"),
+    )

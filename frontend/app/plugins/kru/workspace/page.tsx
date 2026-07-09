@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useState, useEffect, Suspense, useRef, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
@@ -16,15 +16,20 @@ import {
   X,
   Users,
   Trash2,
+  Key,
+  BarChart2,
+  Eye,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
 import { setDecryptionKey } from "@/lib/pdpa-utils";
 import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
-import { postgresApi } from "@/lib/api";
+import { postgresApi, clearApiCache } from "@/lib/api";
 import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/kru-education";
 import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
 import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
+import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
+import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";
 
 // ── Bilingual Mappings ───────────────────────────────────────────────────────
 const BLOOM_LEVELS: Record<string, string> = {
@@ -63,6 +68,7 @@ interface Course {
   year: string;
   semester: string;
   studentCount: number;
+  projectId?: string;
   color: string;
 }
 
@@ -76,10 +82,13 @@ interface LessonPlan {
 interface UploadedFile {
   id: string;
   filename: string;
+  examName?: string;
+  totalItems?: number;
+  linkedPlanId?: string;
   uploadTime: string;
   uploader: string;
   fileSize: string;
-  status: "uploaded" | "pending_extract" | "extracted" | "verified";
+  status: "uploaded" | "pending_extract" | "extracted" | "verified" | "completed" | "failed";
   linkedPlanIds?: string[];
   linkedExamIds?: string[];
   examType?: string;
@@ -87,6 +96,14 @@ interface UploadedFile {
   weekNo?: string;
   className?: string;
   scoreName?: string;
+  subject_area?: string;
+  grade_label?: string;
+  exam_title?: string;
+  academic_year?: string;
+  semester?: string;
+  obec_coverage?: any;
+  metadata?: any;
+  doc_metadata?: any;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -112,17 +129,28 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [examName, setExamName] = useState("");
   const [examType, setExamType] = useState("");
   const [editedScanFields, setEditedScanFields] = useState<Partial<AssessmentScanResponse>>({});
+  type FieldSource = "exam" | "plan" | "course" | "manual";
+  const [fieldSources, setFieldSources] = useState<Record<string, FieldSource>>({});
   const [dragOverExam, setDragOverExam] = useState(false);
 
   // ── Wave 2 analysis state ──
   const [wave2Loading, setWave2Loading] = useState(false);
-  const [wave2Result, setWave2Result] = useState<{ exam_items: any[]; obec_coverage: any } | null>(null);
+  const [wave2Result, setWave2Result] = useState<{ exam_items: any[]; obec_coverage: any; saved_to_db?: number; total_items_extracted?: number } | null>(null);
   const [wave2Error, setWave2Error] = useState<string | null>(null);
 
   // ── Exam detail modal ──
   const [examDetailId, setExamDetailId] = useState<string | null>(null);
   const [examDetailData, setExamDetailData] = useState<any>(null);
   const [editedItems, setEditedItems] = useState<any[]>([]);
+
+  // Preview States for Exam Renderer
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewQuestions, setPreviewQuestions] = useState<any[]>([]);
+
+  const handlePreviewExam = () => {
+    setPreviewQuestions(editedItems);
+    setIsPreviewOpen(true);
+  };
   const [editedMetadata, setEditedMetadata] = useState<{
     subject_area: string;
     grade_label: string;
@@ -130,6 +158,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     exam_title: string;
     academic_year: string;
     semester: string;
+    linkedPlanId?: string;
   }>({
     subject_area: "",
     grade_label: "",
@@ -141,7 +170,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<number | null>(null);
   const examPreviewUrlRef = useRef<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [itemsPerPage, setItemsPerPage] = useState(() => {
+    try {
+      const saved = localStorage.getItem('kru_itemsPerPage');
+      const value = saved ? parseInt(saved, 10) : 10;
+      console.log("[DEBUG] Loaded itemsPerPage from localStorage:", value);
+      return value;
+    } catch (e) {
+      console.log("[DEBUG] Failed to load itemsPerPage from localStorage:", e);
+      return 10;
+    }
+  });
 
   // ── AI Auto-Mapping helpers ──
   const normalizeDifficulty = (val: any): string => {
@@ -168,6 +207,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     const detailItems = (examDetailData?.exam_items?.length > 0)
       ? examDetailData.exam_items
       : (wave2Result?.exam_items || examDetailData?.wave2Result?.exam_items || []);
+    console.log("[DEBUG] Initializing editedItems, detailItems length:", detailItems.length);
     if (detailItems.length > 0) {
       // Resolve subject for micro-skills
       const rawSubject = (
@@ -185,13 +225,26 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const microSkills = (MICRO_SKILLS_BY_SUBJECT as Record<string, string[]>)[subjectKey] ||
         (MICRO_SKILLS_BY_SUBJECT as Record<string, string[]>)["foreign_language"] || [];
 
-      setEditedItems(detailItems.map((it: any) => ({
-        ...it,
-        difficulty_level: normalizeDifficulty(it.difficulty_level),
-        language_skills: (it.language_skills && it.language_skills.length > 0)
-          ? it.language_skills
-          : suggestSkills(it.bloom_level || "understand", microSkills),
-      })));
+      setEditedItems(detailItems.map((it: any, idx: number) => {
+        const qType = (it.question_type || it.type || "multiple_choice").toLowerCase();
+        const choices = it.choices || it.options || {};
+        console.log(`[DEBUG] Item ${idx} - qType: ${qType}, choices:`, choices);
+        // Add default choices for multiple choice if missing
+        const effectiveChoices = (qType === "multiple_choice" && (!choices || Object.keys(choices).length === 0))
+          ? { A: "", B: "", C: "", D: "" }
+          : choices;
+        console.log(`[DEBUG] Item ${idx} - effectiveChoices:`, effectiveChoices);
+
+        return {
+          ...it,
+          question_type: qType, // Normalize question_type to lowercase
+          difficulty_level: normalizeDifficulty(it.difficulty_level),
+          language_skills: (it.language_skills && it.language_skills.length > 0)
+            ? it.language_skills
+            : suggestSkills(it.bloom_level || "understand", microSkills),
+          choices: effectiveChoices,
+        };
+      }));
     }
   }, [examDetailData?.exam_items, wave2Result?.exam_items, examDetailData?.wave2Result?.exam_items]);
 
@@ -205,6 +258,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       exam_title: examDetailData.exam_title || "",
       academic_year: examDetailData.academic_year || "",
       semester: examDetailData.semester || "",
+      linkedPlanId: examDetailData?.linkedPlanId || examDetailData?.linked_plan_id || undefined,
     });
     setCurrentPage(1);
   }, [examDetailData]);
@@ -217,6 +271,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [answerKeyMap, setAnswerKeyMap] = useState<Record<number, string>>({});
   const answerKeyRefs = useRef<Array<HTMLElement | null>>([]);
   const [answerKeySaved, setAnswerKeySaved] = useState(false);
+  const [answerKeyDbItems, setAnswerKeyDbItems] = useState<any[]>([]);
+  const [answerKeyTypeOverrides, setAnswerKeyTypeOverrides] = useState<Record<number, string>>({});
 
   const setAnswerKey = (idx: number, val: string) => {
     setAnswerKeyMap(prev => ({ ...prev, [idx]: val }));
@@ -320,7 +376,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         const items = (res as any)?.data?.items || [];
         const found = items.find((c: any) => c.id === courseId);
         if (found) {
-          setCourse({
+          const loadedCourse = {
             id: found.id,
             name: found.name,
             subject: found.subject_area,
@@ -337,8 +393,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             year: found.academic_year || "2567",
             semester: found.semester || "1",
             studentCount: found.class_size || 0,
+            projectId: found.project_id || undefined,
             color: "#3b82f6",
-          });
+          };
+          console.log("[ID-VALIDATION] workspace course loaded:", { id: loadedCourse.id, projectId: loadedCourse.projectId });
+          setCourse(loadedCourse);
         }
       } catch {
         // Fail silently
@@ -366,6 +425,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Only show missing-field warnings for fields that have UI inputs in the exam scan preview
   const EXAM_SCAN_FIELDS = ["subject_area", "grade_label", "academic_year", "semester", "exam_title", "total_items"];
 
+  // Source badge helper for exam metadata fields
+  const renderSourceBadge = (field: string, value: any) => {
+    const src = fieldSources[field];
+    if (!value || value === "" || value === 0 || value === null) {
+      return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">กรอกเอง</span>;
+    }
+    if (src === "exam") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">จากข้อสอบ</span>;
+    if (src === "plan") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">จากแผน</span>;
+    if (src === "course") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600">จากการ์ดวิชา</span>;
+    return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">กรอกเอง</span>;
+  };
+
   // ── Auto-fill editedScanFields from Course Context on load ──
   useEffect(() => {
     if (course.id) {
@@ -376,6 +447,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         academic_year: prev.academic_year || course.year || null,
         semester: prev.semester || course.semester || null,
       }));
+      setFieldSources(prev => {
+        const next: Record<string, FieldSource> = { ...prev };
+        if (!next.subject_area && (SUBJECT_EN_TO_THAI[course.subject] || course.subject)) next.subject_area = "course";
+        if (!next.grade_label && course.grade) next.grade_label = "course";
+        if (!next.academic_year && course.year) next.academic_year = "course";
+        if (!next.semester && course.semester) next.semester = "course";
+        return next;
+      });
     }
   }, [course.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -384,8 +463,19 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [documents, setDocuments] = useState<UploadedFile[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
 
+  // Helper: fetch real assessment item count for a document by document_id.
+  const fetchActualItemCount = useCallback(async (doc: UploadedFile): Promise<number | null> => {
+    try {
+      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined);
+      return (res as any)?.data?.total ?? 0;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!courseId) return;
+    clearApiCache();
     let cancelled = false;
     async function loadWorkspace() {
       setLoadingWorkspace(true);
@@ -402,26 +492,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             status: (lp.processing_status as LessonPlan["status"]) || "pending",
           })));
         }
-        // Fetch documents
-        const docRes = await kruApi.getDocuments(undefined, 100);
-        const docItems = (docRes as any)?.data?.documents || [];
-        if (!cancelled) {
-          setDocuments(docItems.map((doc: any) => ({
-            id: doc.id,
-            filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
-            uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleString("th-TH") : "",
-            uploader: "",
-            fileSize: doc.file_size ? `${(doc.file_size / 1024 / 1024).toFixed(1)} MB` : "",
-            status: mapDocStatus(doc.processing_status),
-            linkedPlanIds: [],
-            linkedExamIds: [],
-            examType: "",
-            planName: "",
-            weekNo: "",
-            className: "",
-            scoreName: "",
-          })));
-        }
+        // Documents are fetched by refreshDocuments after course.projectId is loaded
+        // to avoid showing documents from other courses during the initial flash period.
       } catch {
         if (!cancelled) {
           setLessonPlans([]);
@@ -434,6 +506,33 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     loadWorkspace();
     return () => { cancelled = true; };
   }, [courseId]);
+
+  // Fetch assessment items from DB when answerKeyExamId changes
+  useEffect(() => {
+    if (!answerKeyExamId) {
+      setAnswerKeyDbItems([]);
+      return;
+    }
+    const sd = (() => {
+      try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); }
+      catch { return null; }
+    })();
+    const doc = documents.find(d => d.id === answerKeyExamId);
+    const planId = sd?.linkedPlanId || doc?.linkedPlanId || linkedPlanId;
+    if (planId) {
+      kruApi.getAssessmentItems(planId, answerKeyExamId).then((res: any) => {
+        const dbItems = res?.data?.items || [];
+        setAnswerKeyDbItems(dbItems);
+      }).catch(() => setAnswerKeyDbItems([]));
+    } else if (answerKeyExamId) {
+      kruApi.getAssessmentItems(undefined, answerKeyExamId).then((res: any) => {
+        const dbItems = res?.data?.items || [];
+        setAnswerKeyDbItems(dbItems);
+      }).catch(() => setAnswerKeyDbItems([]));
+    } else {
+      setAnswerKeyDbItems([]);
+    }
+  }, [answerKeyExamId, linkedPlanId, documents]);
 
   // ── Auto-refresh polling ──
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -457,27 +556,65 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   const refreshDocuments = useCallback(async () => {
     try {
-      const docRes = await kruApi.getDocuments(undefined, 100);
+      console.log("[ID-VALIDATION] refreshDocuments projectId=", course.projectId);
+      if (!course.projectId) {
+        console.log("[ID-VALIDATION] refreshDocuments skipped: projectId not loaded yet");
+        return;
+      }
+      const docRes = await kruApi.getDocuments(course.projectId, 100);
       const docItems = (docRes as any)?.data?.documents || [];
-      setDocuments(docItems.map((doc: any) => ({
+      console.log("[ID-VALIDATION] documents fetched count=", docItems.length, "projectId=", course.projectId);
+      const initialDocs = docItems.map((doc: any) => ({
         id: doc.id,
         filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
-        uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleString("th-TH") : "",
+        examName: doc.metadata?.exam_name || doc.doc_metadata?.exam_name || "",
+        totalItems: doc.metadata?.total_items || doc.doc_metadata?.total_items || 0,
+        linkedPlanId: doc.metadata?.linked_plan_id || doc.doc_metadata?.linked_plan_id || "",
+        uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleDateString("th-TH") : "",
         uploader: "",
         fileSize: doc.file_size ? `${(doc.file_size / 1024 / 1024).toFixed(1)} MB` : "",
         status: mapDocStatus(doc.processing_status),
         linkedPlanIds: [],
         linkedExamIds: [],
-        examType: "",
+        examType: doc.metadata?.exam_type || doc.doc_metadata?.exam_type || "",
         planName: "",
         weekNo: "",
         className: "",
         scoreName: "",
-      })));
+        subject_area: doc.metadata?.subject_area || doc.doc_metadata?.subject_area || "",
+        grade_label: doc.metadata?.grade_label || doc.doc_metadata?.grade_label || "",
+        exam_title: doc.metadata?.exam_title || doc.doc_metadata?.exam_title || "",
+        academic_year: doc.metadata?.academic_year || doc.doc_metadata?.academic_year || "",
+        semester: doc.metadata?.semester || doc.doc_metadata?.semester || "",
+        obec_coverage: doc.metadata?.obec_coverage || doc.doc_metadata?.obec_coverage || null,
+        metadata: doc.metadata || doc.doc_metadata || {},
+      }));
+      setDocuments(initialDocs);
+      // Fetch real assessment item counts in parallel and update UI
+      const countPromises = initialDocs.map(async (doc: UploadedFile) => {
+        const actual = await fetchActualItemCount(doc);
+        return { id: doc.id, actual };
+      });
+      const counts = await Promise.all(countPromises);
+      setDocuments(prev => prev.map(doc => {
+        const found = counts.find(c => c.id === doc.id);
+        if (found && found.actual !== null && found.actual !== undefined) {
+          return { ...doc, totalItems: found.actual };
+        }
+        return doc;
+      }));
     } catch {
       // silent
     }
-  }, []);
+  }, [course.projectId, fetchActualItemCount]);
+
+  // Call refreshDocuments when course.projectId is loaded
+  useEffect(() => {
+    if (course.projectId) {
+      console.log("[ID-VALIDATION] course.projectId loaded, triggering refreshDocuments");
+      refreshDocuments();
+    }
+  }, [course.projectId, refreshDocuments]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([refreshLessonPlans(), refreshDocuments()]);
@@ -503,7 +640,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     const hasPending = lessonPlans.some(
       p => p.status === "pending" || p.status === "processing"
     ) || documents.some(
-      d => d.status === "pending_extract" || d.status === "uploaded"
+      d => d.status === "pending_extract"
     );
     if (hasPending) {
       startPolling();
@@ -514,9 +651,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   }, [lessonPlans, documents, startPolling, stopPolling]);
 
   function mapDocStatus(status?: string): UploadedFile["status"] {
-    if (status === "completed" || status === "verified") return "verified";
-    if (status === "processing" || status === "pending") return "pending_extract";
-    if (status === "extracted" || status === "needs_review") return "extracted";
+    const s = (status || "").toLowerCase();
+    if (s === "verified") return "verified";
+    if (s === "completed") return "completed";
+    if (s === "processing" || s === "pending") return "pending_extract";
+    if (s === "extracted" || s === "needs_review") return "extracted";
+    if (s === "failed") return "failed";
     return "uploaded";
   }
 
@@ -665,30 +805,19 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const academicContextId = courseId;
       if (!academicContextId) throw new Error("ไม่พบ course ที่เปิดอยู่");
 
-      // 2. Resolve project UUID
-      let projectId = "";
-      try {
-        const projRes = await postgresApi.get('projects/');
-        const projects = projRes.data?.projects || projRes.data?.items || [];
-        if (projects.length > 0 && projects[0].id) {
-          projectId = projects[0].id;
-        } else {
-          const newProj = await postgresApi.post('projects/', {
-            name: "KRU Default",
-            plugin_type: "kru",
-            description: "Default project for KRU lesson plans",
-          });
-          projectId = newProj.data?.id || "";
-        }
-      } catch {
-        // fallback: let backend handle it
+      // 2. Use the course's dedicated project
+      const projectId = course.projectId;
+      console.log("[ID-VALIDATION] upload lesson plan projectId=", projectId);
+      if (!projectId) {
+        throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
 
       // 3. Upload document
       const formData = new FormData();
       formData.append("file", selectedFile);
-      if (projectId) formData.append("project_id", projectId);
+      formData.append("project_id", projectId);
       const docRes = await kruApi.uploadDocument(formData);
+      console.log("[ID-VALIDATION] upload lesson plan response documentId=", docRes.data?.id);
       const documentId = docRes.data?.id;
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
 
@@ -744,6 +873,31 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setExamUploadSuccess(null);
     setExamScanResult(null);
     setExamScanError(null);
+    setEditedScanFields({});
+    setFieldSources({});
+    setWave2Result(null);
+    // Re-apply plan auto-fill if a plan is already linked
+    if (linkedPlanId) {
+      applyPlanAutoFill(linkedPlanId);
+    }
+    // Re-apply course context auto-fill
+    if (course.id) {
+      setEditedScanFields(prev => ({
+        ...prev,
+        subject_area: prev.subject_area || SUBJECT_EN_TO_THAI[course.subject] || course.subject || null,
+        grade_label: prev.grade_label || course.grade || null,
+        academic_year: prev.academic_year || course.year || null,
+        semester: prev.semester || course.semester || null,
+      }));
+      setFieldSources(prev => {
+        const next: Record<string, FieldSource> = { ...prev };
+        if (!next.subject_area && (SUBJECT_EN_TO_THAI[course.subject] || course.subject)) next.subject_area = "course";
+        if (!next.grade_label && course.grade) next.grade_label = "course";
+        if (!next.academic_year && course.year) next.academic_year = "course";
+        if (!next.semester && course.semester) next.semester = "course";
+        return next;
+      });
+    }
     if (file) {
       // Auto-trigger Wave 1 scan (regex + LLM fallback)
       handleExamScan(file);
@@ -758,16 +912,42 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const res = await kruApi.scanAssessment(file);
       const data = res.data as AssessmentScanResponse;
       setExamScanResult(data);
-      // Merge scan results with prev (prev || scan_value — don't overwrite auto-filled values with null)
-      setEditedScanFields(prev => ({
-        ...prev,
-        subject_area: prev.subject_area || data.subject_area || null,
-        grade_label: prev.grade_label || data.grade_label || null,
-        exam_title: data.exam_title || prev.exam_title || null,
-        total_items: data.total_items || prev.total_items || 0,
-        academic_year: prev.academic_year || data.academic_year || null,
-        semester: prev.semester || data.semester || null,
-      }));
+      // Priority merge: scan (exam) → linked plan → course card → empty (manual)
+      const planRaw = linkedPlanId ? lessonPlansRaw.find((lp: any) => lp.id === linkedPlanId) : null;
+      const planValues = {
+        subject_area: planRaw?.subject_area ? (SUBJECT_EN_TO_THAI[planRaw.subject_area] || planRaw.subject_area) : null,
+        grade_label: planRaw?.grade_level ? GRADE_OPTIONS[planRaw.grade_level - 1] : null,
+        academic_year: planRaw?.academic_year || null,
+        semester: planRaw?.semester || null,
+      };
+      const courseValues = {
+        subject_area: SUBJECT_EN_TO_THAI[course.subject] || course.subject || null,
+        grade_label: course.grade || null,
+        academic_year: course.year || null,
+        semester: course.semester || null,
+      };
+      const newSrc: Record<string, FieldSource> = {};
+      const conf = data.confidence || {};
+      const resolve = (field: string, scanVal: any, planVal: any, courseVal: any) => {
+        const scanConf = conf[field] ?? 0;
+        if (scanVal && scanConf >= 0.75) { newSrc[field] = "exam"; return scanVal; }
+        if (planVal) { newSrc[field] = "plan"; return planVal; }
+        if (courseVal) { newSrc[field] = "course"; return courseVal; }
+        newSrc[field] = "manual"; return null;
+      };
+      setEditedScanFields({
+        subject_area: resolve("subject_area", data.subject_area, planValues.subject_area, courseValues.subject_area),
+        grade_label: resolve("grade_label", data.grade_label, planValues.grade_label, courseValues.grade_label),
+        academic_year: resolve("academic_year", data.academic_year, planValues.academic_year, courseValues.academic_year),
+        semester: resolve("semester", data.semester, planValues.semester, courseValues.semester),
+        exam_title: data.exam_title || null,
+        total_items: data.total_items || 0,
+      });
+      const examTitleConf = conf.exam_title ?? 0;
+      const totalItemsConf = conf.total_items ?? 0;
+      newSrc.exam_title = data.exam_title && examTitleConf >= 0.75 ? "exam" : "manual";
+      newSrc.total_items = data.total_items && totalItemsConf >= 0.75 ? "exam" : "manual";
+      setFieldSources(newSrc);
     } catch (err: any) {
       setExamScanError(err?.response?.data?.detail || err.message || "สกัดข้อมูลไม่สำเร็จ");
     } finally {
@@ -784,31 +964,52 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setExamUploadError(null);
     setExamUploadSuccess(null);
     try {
-      let projectId = "";
-      try {
-        const projRes = await postgresApi.get('projects/');
-        const projects = projRes.data?.projects || projRes.data?.items || [];
-        if (projects.length > 0 && projects[0].id) projectId = projects[0].id;
-      } catch { /* fallback */ }
+      const projectId = course.projectId;
+      console.log("[ID-VALIDATION] upload exam projectId=", projectId);
+      if (!projectId) {
+        throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
+      }
 
       const formData = new FormData();
       formData.append("file", examFile);
-      if (projectId) formData.append("project_id", projectId);
+      formData.append("project_id", projectId);
       formData.append("force_new", "true");
       const docRes = await kruApi.uploadDocument(formData);
       const documentId = docRes.data?.id;
+      console.log("[ID-VALIDATION] upload exam response documentId=", documentId);
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
+
+      // Save custom exam name and type to the database
+      try {
+        // First fetch current metadata to preserve existing fields like obec_coverage
+        const currentDoc = documents.find((d: any) => d.id === documentId);
+        const existingMetadata = currentDoc?.metadata || {};
+        
+        await kruApi.updateDocument(documentId, {
+          metadata: {
+            ...existingMetadata, // Preserve existing metadata including obec_coverage
+            is_exam: true,
+            exam_name: examName || editedScanFields.exam_title || examFile.name.replace(/\.[^/.]+$/, ""),
+            exam_title: examName || editedScanFields.exam_title || "",
+            exam_type: examType || "อื่นๆ",
+            linked_plan_id: linkedPlanId
+          }
+        });
+      } catch (metaErr) {
+        console.error("Failed to save document metadata:", metaErr);
+      }
 
       // Always persist to localStorage so examDocs filter recognizes this file as an exam
       const persistData = { ...(examScanResult || {}), ...editedScanFields, examName, examType, linkedPlanId, wave2Result };
       localStorage.setItem(`examScan_${documentId}`, JSON.stringify(persistData));
+      console.log("[ID-VALIDATION] localStorage saved key=", `examScan_${documentId}`);
 
       // ── Trigger Wave 2 after upload if a lesson plan is linked ──
       if (linkedPlanId) {
         const planRaw = lessonPlansRaw.find((lp: any) => lp.id === linkedPlanId);
         const indicatorIds: string[] = planRaw?.obec_indicator_ids || [];
         // Run Wave 2 in background (non-blocking) using the original examFile
-        handleWave2Analysis(examFile, editedScanFields, planRaw, indicatorIds).then(() => {
+        handleWave2Analysis(examFile, editedScanFields, planRaw, indicatorIds, documentId).then(() => {
           // Persist Wave 2 result to localStorage after it completes
           setWave2Result(prev => {
             if (prev) {
@@ -817,6 +1018,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             }
             return prev;
           });
+          // Refresh documents to reflect DB status and item count
+          refreshDocuments();
         });
       }
 
@@ -824,7 +1027,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setExamFile(null);
       setExamScanResult(null);
       setExamScanError(null);
+      setWave2Result(null);
       setEditedScanFields({});
+      setFieldSources({});
       setExamName("");
       setExamType("");
       setLinkedPlanId(null);
@@ -855,17 +1060,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setScoreUploadError(null);
     setScoreUploadSuccess(null);
     try {
-      let projectId = "";
-      try {
-        const projRes = await postgresApi.get('projects/');
-        const projects = projRes.data?.projects || projRes.data?.items || [];
-        if (projects.length > 0 && projects[0].id) projectId = projects[0].id;
-      } catch { /* fallback */ }
+      const projectId = course.projectId;
+      console.log("[ID-VALIDATION] upload score projectId=", projectId);
+      if (!projectId) {
+        throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
+      }
 
       const formData = new FormData();
       formData.append("file", scoreFile);
-      if (projectId) formData.append("project_id", projectId);
+      formData.append("project_id", projectId);
       const docRes = await kruApi.uploadDocument(formData);
+      console.log("[ID-VALIDATION] upload score response documentId=", docRes.data?.id);
       const documentId = docRes.data?.id;
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
 
@@ -882,18 +1087,26 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   };
 
   // ── Filter documents by file type for each tab ──
-  // examDocs: only PDFs/DOCXs that have a scan result in localStorage (uploaded via exam tab)
-  const examDocs = documents.filter(d =>
-    /\.(pdf|docx)$/i.test(d.filename) &&
-    typeof window !== "undefined" &&
-    !!localStorage.getItem(`examScan_${d.id}`)
-  );
+  // examDocs: PDFs/DOCXs that have exam metadata, are marked as exam in DB, are saved in local storage,
+  // OR have status completed/verified/extracted and do not look like a lesson plan (case-insensitive)
+  const examDocs = documents.filter(d => {
+    const statusLower = d.status?.toLowerCase() || "";
+    const hasExamMetadata = !!(d.examName || d.examType || d.linkedPlanId || d.metadata?.is_exam || d.doc_metadata?.is_exam);
+    const hasLocalScan = typeof window !== 'undefined' && !!localStorage.getItem(`examScan_${d.id}`);
+    const isOldExam = (statusLower === "completed" || statusLower === "verified" || statusLower === "extracted") && 
+                      !(d.filename.includes("แผนการสอน") || d.filename.toLowerCase().includes("plan"));
+    return /\.(pdf|docx)$/i.test(d.filename) && (hasExamMetadata || hasLocalScan || isOldExam);
+  });
   const scoreDocs = documents.filter(d => /\.(csv|xlsx)$/i.test(d.filename));
   // lessonDocs: PDFs/DOCXs/TXTs that are NOT exam files
-  const lessonDocs = documents.filter(d =>
-    /\.(pdf|docx|txt)$/i.test(d.filename) &&
-    !(typeof window !== "undefined" && !!localStorage.getItem(`examScan_${d.id}`))
-  );
+  const lessonDocs = documents.filter(d => {
+    const statusLower = d.status?.toLowerCase() || "";
+    const hasExamMetadata = !!(d.examName || d.examType || d.linkedPlanId || d.metadata?.is_exam || d.doc_metadata?.is_exam);
+    const hasLocalScan = typeof window !== 'undefined' && !!localStorage.getItem(`examScan_${d.id}`);
+    const isOldExam = (statusLower === "completed" || statusLower === "verified" || statusLower === "extracted") && 
+                      !(d.filename.includes("แผนการสอน") || d.filename.toLowerCase().includes("plan"));
+    return /\.(pdf|docx|txt)$/i.test(d.filename) && !(hasExamMetadata || hasLocalScan || isOldExam);
+  });
 
   // ── Drag-and-drop handlers for exam dropzone ──
   const handleExamDragOver = (e: React.DragEvent) => {
@@ -917,19 +1130,35 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setExamUploadSuccess(null);
       setExamScanResult(null);
       setExamScanError(null);
+      setEditedScanFields({});
+      setFieldSources({});
       handleExamScan(file);
     }
   };
 
   // ── Auto-fill form fields when a lesson plan is linked (prev || new pattern) ──
-  // Only fills subject_area + grade_label from plan; academic_year + semester come from course context
+  // Fills subject_area + grade_label + academic_year + semester from plan when available
   const applyPlanAutoFill = (planId: string) => {
     const raw = lessonPlansRaw.find((lp: any) => lp.id === planId);
     if (!raw) return;
-    setEditedScanFields((prev: any) => ({
+    const planSubject = SUBJECT_EN_TO_THAI[raw.subject_area] || raw.subject_area || null;
+    const planGrade = raw.grade_level ? GRADE_OPTIONS[raw.grade_level - 1] : null;
+    const planYear = raw.academic_year || null;
+    const planSemester = raw.semester || null;
+    setFieldSources(prev => {
+      const next: Record<string, FieldSource> = { ...prev };
+      if (!next.subject_area && planSubject) next.subject_area = "plan";
+      if (!next.grade_label && planGrade) next.grade_label = "plan";
+      if (!next.academic_year && planYear) next.academic_year = "plan";
+      if (!next.semester && planSemester) next.semester = "plan";
+      return next;
+    });
+    setEditedScanFields(prev => ({
       ...prev,
-      subject_area: prev.subject_area || SUBJECT_EN_TO_THAI[raw.subject_area] || raw.subject_area || null,
-      grade_label: prev.grade_label || (raw.grade_level ? GRADE_OPTIONS[raw.grade_level - 1] : null),
+      subject_area: prev.subject_area || planSubject,
+      grade_label: prev.grade_label || planGrade,
+      academic_year: prev.academic_year || planYear,
+      semester: prev.semester || planSemester,
     }));
   };
 
@@ -939,6 +1168,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     fields: Partial<AssessmentScanResponse>,
     planRaw?: any,
     indicatorIds?: string[],
+    documentId?: string,
   ) => {
     setWave2Loading(true);
     setWave2Error(null);
@@ -954,8 +1184,22 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       if (indicatorIds && indicatorIds.length > 0) {
         formData.append("obec_indicator_ids", JSON.stringify(indicatorIds));
       }
-      const res = await kruApi.scanAssessmentWave2(formData);
-      const data = res.data as { exam_items: any[]; obec_coverage: any; total_items_extracted: number };
+      const res = await kruApi.scanAssessmentWave2(
+        formData,
+        documentId,
+        planRaw?.id
+      );
+      const data = res.data as { exam_items: any[]; obec_coverage: any; total_items_extracted: number; saved_to_db?: number; wave_used?: number };
+      
+      // Diagnostic: Log Wave 2 response
+      console.log("[KRU] Wave 2 response received:", {
+        exam_items_count: data.exam_items?.length || 0,
+        obec_coverage: data.obec_coverage,
+        total_items_extracted: data.total_items_extracted,
+        saved_to_db: data.saved_to_db,
+        sample_item: data.exam_items?.[0] || null
+      });
+      
       setWave2Result(data);
       // Update examScanResult with exam_items for the detail modal
       if (examScanResult) {
@@ -1000,6 +1244,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     if (status === "uploaded") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200"><CheckCircle className="w-3 h-3" />อัพโหลดแล้ว</span>;
     if (status === "pending_extract") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700 border border-amber-200"><Clock className="w-3 h-3" />รอสกัดข้อมูล</span>;
     if (status === "extracted") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 border border-blue-200"><AlertCircle className="w-3 h-3" />สกัดแล้ว-รอยืนยัน</span>;
+    if (status === "completed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200"><CheckCircle className="w-3 h-3" />บันทึกลงคลังแล้ว</span>;
+    if (status === "failed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700 border border-red-200"><AlertTriangle className="w-3 h-3" />ล้มเหลว</span>;
     return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200"><CheckCircle className="w-3 h-3" />ยืนยันแล้ว</span>;
   };
 
@@ -1008,6 +1254,16 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     ? examDetailData.exam_items
     : (wave2Result?.exam_items || examDetailData?.wave2Result?.exam_items || []);
   const detailCoverage = wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage;
+
+  // Diagnostic: Log computed display values
+  console.log("[KRU] Computed display values:", {
+    detailItems_count: detailItems.length,
+    detailCoverage,
+    examDetailData_exam_items_count: examDetailData?.exam_items?.length || 0,
+    wave2Result_exam_items_count: wave2Result?.exam_items?.length || 0,
+    examDetailData_wave2Result_obec_coverage: examDetailData?.wave2Result?.obec_coverage,
+    wave2Result_obec_coverage: wave2Result?.obec_coverage
+  });
 
   // Resolve subject key: from examDetailData, editedScanFields, or course context
   const detailSubjectKey = (
@@ -1194,7 +1450,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
               <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4 flex items-center gap-2">
                 📋 สถานะแผนการสอน
-                {documents.some(d => d.status === "pending_extract" || d.status === "uploaded") && (
+                {documents.some(d => d.status === "pending_extract") && (
                   <span className="inline-flex w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="กำลังโหลดสถานะ..." />
                 )}
               </p>
@@ -1332,10 +1588,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-xs text-gray-500 mb-0.5">สาระ</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">สาระ</label>
+                        {renderSourceBadge("subject_area", editedScanFields.subject_area)}
+                      </div>
                       <select
                         value={editedScanFields.subject_area || ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, subject_area: e.target.value }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, subject_area: e.target.value })); setFieldSources(prev => ({ ...prev, subject_area: "manual" })); }}
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       >
                         <option value="">-- เลือก --</option>
@@ -1343,10 +1602,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs text-gray-500 mb-0.5">ระดับชั้น</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">ระดับชั้น</label>
+                        {renderSourceBadge("grade_label", editedScanFields.grade_label)}
+                      </div>
                       <select
                         value={editedScanFields.grade_label || ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, grade_label: e.target.value }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, grade_label: e.target.value })); setFieldSources(prev => ({ ...prev, grade_label: "manual" })); }}
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       >
                         <option value="">-- เลือก --</option>
@@ -1354,29 +1616,38 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                       </select>
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-xs text-gray-500 mb-0.5">ชื่อข้อสอบ</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">ชื่อข้อสอบ</label>
+                        {renderSourceBadge("exam_title", editedScanFields.exam_title)}
+                      </div>
                       <input
                         type="text"
                         value={editedScanFields.exam_title || ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, exam_title: e.target.value }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, exam_title: e.target.value })); setFieldSources(prev => ({ ...prev, exam_title: "manual" })); }}
                         placeholder="ชื่อข้อสอบ"
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-gray-500 mb-0.5">จำนวนข้อ</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">จำนวนข้อ</label>
+                        {renderSourceBadge("total_items", editedScanFields.total_items)}
+                      </div>
                       <input
                         type="number"
                         value={editedScanFields.total_items ?? ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, total_items: parseInt(e.target.value) || 0 }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, total_items: parseInt(e.target.value) || 0 })); setFieldSources(prev => ({ ...prev, total_items: "manual" })); }}
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-gray-500 mb-0.5">ภาคเรียน</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">ภาคเรียน</label>
+                        {renderSourceBadge("semester", editedScanFields.semester)}
+                      </div>
                       <select
                         value={editedScanFields.semester || ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, semester: e.target.value }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, semester: e.target.value })); setFieldSources(prev => ({ ...prev, semester: "manual" })); }}
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       >
                         <option value="">-- เลือก --</option>
@@ -1385,11 +1656,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                       </select>
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-xs text-gray-500 mb-0.5">ปีการศึกษา</label>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="block text-xs text-gray-500">ปีการศึกษา</label>
+                        {renderSourceBadge("academic_year", editedScanFields.academic_year)}
+                      </div>
                       <input
                         type="text"
                         value={editedScanFields.academic_year || ""}
-                        onChange={(e) => setEditedScanFields(prev => ({ ...prev, academic_year: e.target.value }))}
+                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, academic_year: e.target.value })); setFieldSources(prev => ({ ...prev, academic_year: "manual" })); }}
                         placeholder="เช่น 2567"
                         className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                       />
@@ -1428,7 +1702,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
               )}
               {wave2Result && !wave2Loading && (
                 <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 space-y-1">
-                  <div>✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items.length} ข้อ</div>
+                  <div>
+                    ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ
+                    {typeof wave2Result.saved_to_db === "number" && (
+                      <span className="ml-1">(บันทึกลงคลัง {wave2Result.saved_to_db} ข้อ)</span>
+                    )}
+                  </div>
                   {wave2Result.obec_coverage && (
                     <div>
                       📊 ความครอบคลุม OBEC: {wave2Result.obec_coverage.covered} ครอบคลุม, {wave2Result.obec_coverage.partial} บางส่วน, {wave2Result.obec_coverage.missing} ไม่พบ (จาก {wave2Result.obec_coverage.total} ตัวชี้วัด)
@@ -1520,7 +1799,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
             {/* ── Right Column (lg:col-span-7): Smart Datatable ── */}
             <div className="lg:col-span-7 bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">📊 คลังข้อสอบ</p>
+              <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">📊 คลังข้อสอบ</p>
+                <div className="flex items-center gap-3 text-[11px] text-gray-400 font-medium">
+                  <span className="flex items-center gap-1"><Eye className="w-3.5 h-3.5" /> ตรวจ/ดูข้อมูล</span>
+                  <span className="flex items-center gap-1"><Key className="w-3.5 h-3.5" /> บันทึกเฉลย</span>
+                  <span className="flex items-center gap-1"><BarChart2 className="w-3.5 h-3.5" /> นำเข้าคะแนน</span>
+                  <span className="flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> ลบ</span>
+                </div>
+              </div>
               {examDocs.length === 0 ? (
                 <div className="text-center py-12 text-gray-400 text-sm">
                   <FileText className="w-10 h-10 mx-auto mb-2 opacity-40" />
@@ -1532,7 +1819,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                     <thead>
                       <tr className="border-b border-gray-200">
                         <th className="text-left py-2 px-3 text-xs font-bold text-gray-500">ชื่อชุดข้อสอบ</th>
-                        <th className="text-center py-2 px-3 text-xs font-bold text-gray-500 whitespace-nowrap">จำนวนข้อ</th>
                         <th className="text-left py-2 px-3 text-xs font-bold text-gray-500 whitespace-nowrap">วันที่บันทึก</th>
                         <th className="text-center py-2 px-3 text-xs font-bold text-gray-500">สถานะ</th>
                         <th className="text-right py-2 px-3 text-xs font-bold text-gray-500">การจัดการ</th>
@@ -1550,27 +1836,126 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                               <div className="flex items-center gap-2">
                                 <FileText className="w-4 h-4 text-gray-400 shrink-0" />
                                 <div className="min-w-0">
-                                  <p className="text-sm font-medium text-gray-800 truncate">{scanData?.examName || item.filename}</p>
-                                  {scanData?.examType && <p className="text-xs text-blue-500">{scanData.examType}</p>}
+                                  <p className="text-sm font-medium text-gray-800 truncate">{item.examName || item.exam_title || scanData?.examName || item.filename}</p>
+                                  <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-0.5">
+                                    {(scanData?.examType || item.examType) && <span>{scanData?.examType || item.examType}</span>}
+                                    {(scanData?.examType || item.examType) && <span>·</span>}
+                                    <span>
+                                      {((item.totalItems && item.totalItems > 0 ? item.totalItems : null) ?? scanData?.total_items ?? "—")} ข้อ
+                                    </span>
+                                  </div>
                                 </div>
                               </div>
-                            </td>
-                            <td className="text-center py-3 px-3 text-sm text-gray-600">
-                              {scanData?.total_items || "—"}
                             </td>
                             <td className="py-3 px-3 text-xs text-gray-400 whitespace-nowrap">{item.uploadTime}</td>
                             <td className="text-center py-3 px-3">{getStatusBadge(item.status)}</td>
                             <td className="py-3 px-3">
-                              <div className="flex items-center justify-end gap-2">
+                              <div className="flex items-center justify-end gap-1.5">
                                 <button
-                                  onClick={() => {
+                                  onClick={async () => {
+                                    const planId = item.linkedPlanId || undefined;
+                                    const docId = item.id;
+                                    try {
+                                      const assRes = await kruApi.getAssessmentItems(planId, docId);
+                                      const dbItems = (assRes as any)?.data?.items || [];
+                                      setPreviewQuestions(dbItems);
+                                      setEditedMetadata(prev => ({
+                                        ...prev,
+                                        exam_title: item.examName || item.exam_title || item.filename || ""
+                                      }));
+                                      setIsPreviewOpen(true);
+                                    } catch (err) {
+                                      console.warn("Failed to load preview items:", err);
+                                    }
+                                  }}
+                                  className="px-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold rounded-lg transition-all border border-blue-200 flex items-center gap-1 shrink-0 whitespace-nowrap"
+                                  title="พรีวิวข้อสอบ"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>พรีวิวข้อสอบ</span>
+                                </button>
+                                <button
+                                  onClick={async () => {
                                     setExamDetailId(item.id);
+
+                                    // Try database first, then fall back to localStorage draft
+                                    const draftData = (() => {
+                                      try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); }
+                                      catch { return null; }
+                                    })();
+
+                                    try {
+                                      // Prioritize document-specific linked plan only; never fall back to
+                                      // global linkedPlanId to avoid cross-document contamination.
+                                      const docId = item.id;
+                                      const planId = item.linkedPlanId || undefined;
+                                      const assRes = await kruApi.getAssessmentItems(planId, docId);
+                                      const dbItems = (assRes as any)?.data?.items || [];
+                                      const dbObecCoverage = (assRes as any)?.data?.obec_coverage || null;
+                                      
+                                      // Diagnostic: Log DB load
+                                      console.log("[KRU] Loaded from DB:", {
+                                        docId,
+                                        planId,
+                                        dbItems_count: dbItems.length,
+                                        dbObecCoverage,
+                                        sample_item: dbItems[0] || null
+                                      });
+                                      
+                                      if (dbItems.length > 0) {
+                                          setExamDetailData({
+                                            ...scanData,
+                                            examName: item.examName || scanData?.examName || item.filename,
+                                            examType: item.examType || scanData?.examType || "",
+                                            subject_area: item.subject_area || scanData?.subject_area || "",
+                                            grade_label: item.grade_label || scanData?.grade_label || "",
+                                            exam_title: item.exam_title || scanData?.exam_title || "",
+                                            academic_year: item.academic_year || scanData?.academic_year || "",
+                                            semester: item.semester || scanData?.semester || "",
+                                            linkedPlanId: planId,
+                                            wave2Result: { obec_coverage: dbObecCoverage || item.obec_coverage || null },
+                                            exam_items: dbItems.map((it: any) => ({
+                                              title: it.title,
+                                              question_text: it.question_text,
+                                              question_type: it.question_type,
+                                              options: it.options || {},
+                                              choices: it.choices || it.options || {},
+                                              correct_answer: it.correct_answer,
+                                              assessment_type: it.assessment_type,
+                                              max_points: it.max_points,
+                                              difficulty_level: it.difficulty_level,
+                                              cognitive_demand: it.cognitive_demand,
+                                              bloom_level: it.bloom_level || it.cognitive_demand,
+                                              assessed_skills: it.assessed_skills || [],
+                                              language_skills: it.assessed_skills || [],
+                                              curriculum_standards: it.curriculum_standards || [],
+                                              obec_indicators: it.curriculum_standards || [],
+                                              suggested_indicators: it.curriculum_standards || [],
+                                            })),
+                                            total_items: dbItems.length,
+                                          });
+                                          setWave2Result({ obec_coverage: dbObecCoverage || item.obec_coverage || null });
+                                          return;
+                                        }
+                                    } catch (err) {
+                                      console.warn("Failed to fetch assessment items from DB:", err);
+                                    }
+
+                                    // Fallback to localStorage draft when DB is empty
+                                    if (draftData) {
+                                      setExamDetailData(draftData);
+                                      setWave2Result(draftData?.wave2Result || null);
+                                      return;
+                                    }
+
+                                    // Nothing in DB or localStorage — use minimal scan metadata
                                     setExamDetailData(scanData);
                                     setWave2Result(scanData?.wave2Result || null);
                                   }}
-                                  className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium rounded-lg transition-all whitespace-nowrap"
+                                  className="p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-all"
+                                  title="ตรวจ/ดูข้อมูล"
                                 >
-                                  📝 ตรวจ/ดูข้อมูล
+                                  <Eye className="w-4 h-4" />
                                 </button>
                                 <button
                                   onClick={() => {
@@ -1579,9 +1964,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                                     setAnswerKeySaved(false);
                                     setActiveMode("answer_key");
                                   }}
-                                  className="px-2.5 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-700 text-xs font-medium rounded-lg transition-all whitespace-nowrap"
+                                  className="p-2 bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition-all"
+                                  title="บันทึกเฉลย"
                                 >
-                                  🔑 บันทึกเฉลย
+                                  <Key className="w-4 h-4" />
                                 </button>
                                 <button
                                   onClick={() => {
@@ -1589,13 +1975,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                                     setSelectedExamCheckboxes([item.id]);
                                     setActiveMode("performance");
                                   }}
-                                  className="px-2.5 py-1.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 text-xs font-medium rounded-lg transition-all whitespace-nowrap"
+                                  className="p-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 rounded-lg transition-all"
+                                  title="นำเข้าคะแนน"
                                 >
-                                  📊 นำเข้าคะแนน
+                                  <BarChart2 className="w-4 h-4" />
                                 </button>
                                 <button
                                   onClick={async () => {
-                                    if (!confirm(`ลบข้อสอบ "${scanData?.examName || item.filename}" ออกจากคลัง?`)) return;
+                                    if (!confirm(`ลบข้อสอบ "${item.examName || scanData?.examName || item.filename}" ออกจากคลัง?`)) return;
                                     try {
                                       await kruApi.deleteDocument(item.id);
                                       localStorage.removeItem(`examScan_${item.id}`);
@@ -1604,9 +1991,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                                       alert("ไม่สามารถลบข้อสอบได้");
                                     }
                                   }}
-                                  className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-medium rounded-lg transition-all whitespace-nowrap"
+                                  className="p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg transition-all"
+                                  title="ลบ"
                                 >
-                                  🗑️ ลบ
+                                  <Trash2 className="w-4 h-4" />
                                 </button>
                               </div>
                             </td>
@@ -1618,33 +2006,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                 </div>
               )}
             </div>
-
-            {/* Recovery: PDFs not yet marked as exams (e.g. test5 that lost localStorage) */}
-            {lessonDocs.filter(d => /\.(pdf|docx)$/i.test(d.filename)).length > 0 && (
-              <div className="mt-4 border-t border-gray-100 pt-4">
-                <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">📎 ไฟล์ที่ยังไม่ได้ทำเครื่องหมายเป็นข้อสอบ</p>
-                <div className="space-y-1.5">
-                  {lessonDocs.filter(d => /\.(pdf|docx)$/i.test(d.filename)).map((item) => (
-                    <div key={item.id} className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="w-4 h-4 text-gray-400 shrink-0" />
-                        <span className="text-sm text-gray-600 truncate">{item.filename}</span>
-                      </div>
-                      <button
-                        onClick={() => {
-                          const stub = { examName: item.filename, examType: "", total_items: 0, linkedPlanId: null, wave2Result: null };
-                          localStorage.setItem(`examScan_${item.id}`, JSON.stringify(stub));
-                          setDocuments(prev => [...prev]);
-                        }}
-                        className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0"
-                      >
-                        📥 ทำเครื่องหมายเป็นข้อสอบ
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -1661,6 +2022,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                     setAnswerKeyExamId(e.target.value || null);
                     setAnswerKeyMap({});
                     setAnswerKeySaved(false);
+                    setAnswerKeyTypeOverrides({});
+                    setAnswerKeyDbItems([]);
                   }}
                   className="flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
                 >
@@ -1669,14 +2032,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                     const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); } catch { return null; } })();
                     return (
                       <option key={item.id} value={item.id}>
-                        {sd?.examName || item.filename}
+                        {sd?.examName || item.examName || item.filename}
                       </option>
                     );
                   })}
                 </select>
                 {answerKeyExamId && (
                   <button
-                    onClick={() => {
+                    onClick={async () => {
+                      // Always prefer localStorage draft (most recent scan data)
                       const sd = (() => {
                         try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); }
                         catch { return null; }
@@ -1685,6 +2049,65 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                         setExamDetailId(answerKeyExamId);
                         setExamDetailData(sd);
                         setWave2Result(sd?.wave2Result || null);
+                        return;
+                      }
+                      // Fallback to DB if no localStorage draft
+                      try {
+                        const doc = documents.find((d: any) => d.id === answerKeyExamId);
+                        // Use only the document's own linked plan; never fall back to
+                        // global linkedPlanId to avoid cross-document contamination.
+                        const planId = doc?.linkedPlanId || undefined;
+                        const docId = answerKeyExamId || undefined;
+                        const assRes = await kruApi.getAssessmentItems(planId, docId);
+                        const dbItems = (assRes as any)?.data?.items || [];
+                        const dbObecCoverage = (assRes as any)?.data?.obec_coverage || null;
+                        
+                        // Diagnostic: Log DB load (answer key mode)
+                        console.log("[KRU] Loaded from DB (answer key mode):", {
+                          docId,
+                          planId,
+                          dbItems_count: dbItems.length,
+                          dbObecCoverage,
+                          sample_item: dbItems[0] || null
+                        });
+                        
+                        if (dbItems.length > 0) {
+                          setExamDetailId(answerKeyExamId);
+                          const dbDoc = documents.find((d: any) => d.id === answerKeyExamId);
+                          setExamDetailData({
+                            examName: dbDoc?.examName || dbDoc?.filename || "",
+                            examType: dbDoc?.examType || "",
+                            subject_area: dbDoc?.subject_area || "",
+                            grade_label: dbDoc?.grade_label || "",
+                            exam_title: dbDoc?.exam_title || "",
+                            academic_year: dbDoc?.academic_year || "",
+                            semester: dbDoc?.semester || "",
+                            linkedPlanId: planId,
+                            wave2Result: { obec_coverage: dbObecCoverage || dbDoc?.obec_coverage || null },
+                            exam_items: dbItems.map((it: any) => ({
+                              title: it.title,
+                              question_text: it.question_text,
+                              question_type: it.question_type,
+                              options: it.options || {},
+                              choices: it.choices || it.options || {},
+                              correct_answer: it.correct_answer,
+                              assessment_type: it.assessment_type,
+                              max_points: it.max_points,
+                              difficulty_level: it.difficulty_level,
+                              cognitive_demand: it.cognitive_demand,
+                              bloom_level: it.bloom_level || it.cognitive_demand,
+                              assessed_skills: it.assessed_skills || [],
+                              language_skills: it.assessed_skills || [],
+                              curriculum_standards: it.curriculum_standards || [],
+                              obec_indicators: it.curriculum_standards || [],
+                              suggested_indicators: it.curriculum_standards || [],
+                            })),
+                            total_items: dbItems.length,
+                          });
+                          setWave2Result({ obec_coverage: dbObecCoverage || dbDoc?.obec_coverage || null });
+                        }
+                      } catch (err) {
+                        console.warn("Failed to fetch from DB:", err);
                       }
                     }}
                     className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 shadow-sm"
@@ -1713,7 +2136,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             {answerKeyExamId ? (
               (() => {
                 const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); } catch { return null; } })();
-                const items = sd?.wave2Result?.exam_items || sd?.exam_items || [];
+                const localItems = sd?.wave2Result?.exam_items || sd?.exam_items || [];
+                // Prefer DB items, fallback to localStorage draft
+                const items = answerKeyDbItems.length > 0
+                  ? answerKeyDbItems.map((it: any) => ({
+                      ...it,
+                      question_type: it.question_type || "multiple_choice",
+                      choices: it.options || {},
+                    }))
+                  : localItems;
                 if (items.length === 0) {
                   return (
                     <div className="text-center py-12 text-gray-400 text-sm bg-gray-50 rounded-xl border border-gray-100">
@@ -1725,7 +2156,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                 const col1 = items.slice(0, half);
                 const col2 = items.slice(half);
                 const renderAnswerInput = (item: any, idx: number) => {
-                  const qType = item.question_type || "multiple_choice";
+                  const qType = answerKeyTypeOverrides[idx] || item.question_type || "multiple_choice";
                   const val = answerKeyMap[idx] || "";
                   if (qType === "multiple_choice") {
                     const rawChoices = item.choices && typeof item.choices === "object" ? item.choices : {};
@@ -1822,18 +2253,27 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                   <div className="space-y-2">
                     {colItems.map((item, ci) => {
                       const idx = startIdx + ci;
-                      const qType = item.question_type || "multiple_choice";
+                      const effectiveType = answerKeyTypeOverrides[idx] || item.question_type || "multiple_choice";
+                      const typeLabel = { multiple_choice: "ปรนัย", true_false: "ถูก/ผิด", short_answer: "เติมคำ", essay: "อัตนัย" };
+                      const typeColor = {
+                        multiple_choice: "bg-blue-50 text-blue-700 border-blue-200",
+                        true_false: "bg-gray-50 text-gray-700 border-gray-200",
+                        short_answer: "bg-purple-50 text-purple-700 border-purple-200",
+                        essay: "bg-amber-50 text-amber-700 border-amber-200",
+                      };
                       return (
                         <div key={idx} className="flex items-center gap-3 bg-white border border-gray-200 rounded-lg px-3 py-2">
                           <span className="text-xs font-bold text-gray-600 shrink-0 w-6 text-right">{idx + 1}</span>
-                          <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                            qType === "multiple_choice" ? "bg-blue-100 text-blue-700" :
-                            qType === "short_answer" ? "bg-purple-100 text-purple-700" :
-                            qType === "essay" ? "bg-amber-100 text-amber-700" :
-                            "bg-gray-100 text-gray-700"
-                          }`}>
-                            {qType === "multiple_choice" ? "ปรนัย" : qType === "short_answer" ? "เติมคำ" : qType === "essay" ? "อัตนัย" : "ถูก/ผิด"}
-                          </span>
+                          <select
+                            value={effectiveType}
+                            onChange={(e) => setAnswerKeyTypeOverrides(prev => ({ ...prev, [idx]: e.target.value }))}
+                            className={`shrink-0 text-[10px] rounded px-1 py-0.5 border outline-none focus:ring-1 focus:ring-amber-400 ${typeColor[effectiveType as keyof typeof typeColor] || typeColor.multiple_choice}`}
+                          >
+                            <option value="multiple_choice">{typeLabel.multiple_choice}</option>
+                            <option value="true_false">{typeLabel.true_false}</option>
+                            <option value="short_answer">{typeLabel.short_answer}</option>
+                            <option value="essay">{typeLabel.essay}</option>
+                          </select>
                           <div className="flex-1 min-w-0">
                             {renderAnswerInput(item, idx)}
                           </div>
@@ -2004,7 +2444,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                     <div className="flex items-center gap-3 min-w-0">
                       <FileText className="w-4 h-4 text-gray-400 shrink-0" />
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-gray-800 truncate">{item.filename}</p>
+                        <p className="text-sm font-medium text-gray-800 truncate">{item.examName || item.filename}</p>
                         <p className="text-xs text-gray-400">{item.uploadTime} · {item.fileSize}</p>
                         {item.scoreName && <p className="text-xs text-emerald-500 font-medium">{item.scoreName}</p>}
                       </div>
@@ -2035,7 +2475,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
               {/* File info */}
               <div className="bg-gray-50 rounded-xl p-4 mb-4 space-y-2">
-                <div className="flex justify-between text-sm"><span className="text-gray-500">ชื่อไฟล์</span><span className="font-medium text-gray-800">{popupItem.filename}</span></div>
+                <div className="flex justify-between text-sm"><span className="text-gray-500">ชื่อไฟล์</span><span className="font-medium text-gray-800">{popupItem.examName || popupItem.filename}</span></div>
                 <div className="flex justify-between text-sm"><span className="text-gray-500">อัพโหลดเมื่อ</span><span className="font-medium text-gray-800">{popupItem.uploadTime}</span></div>
                 <div className="flex justify-between text-sm"><span className="text-gray-500">ผู้บันทึก</span><span className="font-medium text-gray-800">{popupItem.uploader}</span></div>
                 <div className="flex justify-between text-sm"><span className="text-gray-500">ขนาดไฟล์</span><span className="font-medium text-gray-800">{popupItem.fileSize}</span></div>
@@ -2068,7 +2508,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                   <>
                     <div>
                       <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อชุดข้อสอบ</label>
-                      <input type="text" defaultValue={popupItem.filename.replace(".pdf","").replace(".docx","")} className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
+                      <input type="text" defaultValue={popupItem.examName || popupItem.filename.replace(".pdf","").replace(".docx","")} className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-gray-600 mb-1">ประเภทการสอบ</label>
@@ -2609,6 +3049,25 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                           className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
                         />
                       </div>
+                      <div className="col-span-3">
+                        <label className="block text-xs text-gray-500 mb-1">ผูกกับแผนการสอน</label>
+                        <select
+                          value={editedMetadata.linkedPlanId || ""}
+                          onChange={(e) => {
+                            const planId = e.target.value || null;
+                            setEditedMetadata(prev => ({ ...prev, linkedPlanId: planId || undefined }));
+                            console.log("[DEBUG] Selected lesson plan:", planId);
+                          }}
+                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                        >
+                          <option value="">-- เลือกแผนการสอน --</option>
+                          {lessonPlans.map((lp) => (
+                            <option key={lp.id} value={lp.id}>
+                              {lp.title} ({lp.status})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <div>
                         <label className="block text-xs text-gray-500 mb-1">ประเภทการสอบ</label>
                         <input
@@ -2664,19 +3123,26 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                     <div className="space-y-4 mb-5">
                       <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">📝 รายโจทย์ข้อสอบ (แก้ไขได้)</h3>
 
-                      {/* Pagination Controls — Top */}
-                      {totalPages > 1 && (
-                        <div className="flex items-center justify-between py-2 px-1 bg-gray-50 rounded-lg">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-gray-500">ข้อต่อหน้า:</span>
-                            {[5, 10, 20].map(n => (
-                              <button key={n}
-                                onClick={() => { setItemsPerPage(n); setCurrentPage(1); }}
-                                className={`px-2 py-1 rounded text-xs font-medium transition-all ${itemsPerPage === n ? "bg-blue-600 text-white" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}
-                              >{n}</button>
-                            ))}
-                            <span className="text-xs text-gray-400 ml-2">รวม {editedItems.length} ข้อ · หน้า {currentPage}/{totalPages}</span>
-                          </div>
+                      {/* Items Per Page Selector — Always visible when there are items */}
+                      <div className="flex items-center justify-between py-2 px-1 bg-gray-50 rounded-lg">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-gray-500">ข้อต่อหน้า:</span>
+                          {[5, 10, 20].map(n => (
+                            <button key={n}
+                              onClick={() => {
+                                setItemsPerPage(n);
+                                setCurrentPage(1);
+                                try {
+                                  localStorage.setItem('kru_itemsPerPage', n.toString());
+                                } catch {}
+                              }}
+                              className={`px-2 py-1 rounded text-xs font-medium transition-all ${itemsPerPage === n ? "bg-blue-600 text-white" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}
+                            >{n}</button>
+                          ))}
+                          <span className="text-xs text-gray-400 ml-2">รวม {editedItems.length} ข้อ · หน้า {currentPage}/{totalPages}</span>
+                        </div>
+                        {/* Page Navigation — Only visible when totalPages > 1 */}
+                        {totalPages > 1 && (
                           <div className="flex items-center gap-1">
                             <button disabled={currentPage === 1}
                               onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
@@ -2692,8 +3158,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                               className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                             >▶</button>
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
                       {pagedItems.map((item: any, pageIdx: number) => {
                         const idx = pageStart + pageIdx;
@@ -2703,22 +3169,22 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                             <span className="text-xs font-bold text-gray-600">ข้อ {idx + 1}</span>
                             <div className="flex items-center gap-2">
                               <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                                item.question_type === "multiple_choice" ? "bg-blue-100 text-blue-700" :
-                                item.question_type === "short_answer" ? "bg-purple-100 text-purple-700" :
-                                item.question_type === "essay" ? "bg-amber-100 text-amber-700" :
+                                (item.question_type || "").toLowerCase() === "multiple_choice" ? "bg-blue-100 text-blue-700" :
+                                (item.question_type || "").toLowerCase() === "short_answer" ? "bg-purple-100 text-purple-700" :
+                                (item.question_type || "").toLowerCase() === "essay" ? "bg-amber-100 text-amber-700" :
                                 "bg-gray-100 text-gray-700"
                               }`}>
-                                {item.question_type === "multiple_choice" ? "ปรนัย" :
-                                 item.question_type === "short_answer" ? "เติมคำ" :
-                                 item.question_type === "essay" ? "อัตนัย" :
-                                 item.question_type === "true_false" ? "ถูก/ผิด" : "ไม่ระบุ"}
+                                {(item.question_type || "").toLowerCase() === "multiple_choice" ? "ปรนัย" :
+                                 (item.question_type || "").toLowerCase() === "short_answer" ? "เติมคำ" :
+                                 (item.question_type || "").toLowerCase() === "essay" ? "อัตนัย" :
+                                 (item.question_type || "").toLowerCase() === "true_false" ? "ถูก/ผิด" : "ไม่ระบุ"}
                               </span>
-                              <button
-                                onClick={() => setPdfPreviewOpen(idx)}
-                                className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1"
+                              <span
+                                className="text-xs text-gray-400 flex items-center gap-1 cursor-not-allowed"
+                                title="อยู่ระหว่างพัฒนา"
                               >
-                                🖼️ ดูภาพต้นฉบับ
-                              </button>
+                                🖼️ ดูภาพต้นฉบับ (อยู่ระหว่างพัฒนา)
+                              </span>
                             </div>
                           </div>
                           <div className="grid grid-cols-12 gap-4">
@@ -2731,7 +3197,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                                 placeholder="โจทย์คำถาม"
                                 rows={3}
                               />
-                              {(item.question_type === "multiple_choice" || item.question_type === "true_false") && item.choices && typeof item.choices === "object" && Object.keys(item.choices).length > 0 && (
+                              {((item.question_type || "").toLowerCase() === "multiple_choice" || (item.question_type || "").toLowerCase() === "true_false") && item.choices && typeof item.choices === "object" && Object.keys(item.choices).length > 0 && (
                                 <div className="space-y-1">
                                   {Object.entries(item.choices).map(([key, val]) => (
                                     <div
@@ -2865,21 +3331,33 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                                   {detailCoverage?.indicators?.length > 0 ? (
                                     <div className="space-y-1">
                                       {detailCoverage.indicators.map((ind: any, ti: number) => (
-                                        <label key={ti} className="flex items-center gap-1 text-xs">
+                                        <label key={ti} className="flex items-start gap-2 text-xs py-1 hover:bg-gray-50 rounded px-1 cursor-pointer">
                                           <input
                                             type="checkbox"
-                                            checked={(item.suggested_indicators || []).includes(ind.indicator_number)}
+                                            checked={
+                                              (item.suggested_indicators || []).includes(ind.id) ||
+                                              (item.suggested_indicators || []).includes(ind.indicator_group_id) ||
+                                              (item.suggested_indicators || []).includes(ind.indicator_number)
+                                            }
                                             onChange={(e) => {
                                               const current = item.suggested_indicators || [];
+                                              const targetId = ind.id || ind.indicator_group_id || ind.indicator_number;
                                               if (e.target.checked) {
-                                                updateItem(idx, "suggested_indicators", [...current, ind.indicator_number]);
+                                                updateItem(idx, "suggested_indicators", [...current, targetId]);
                                               } else {
-                                                updateItem(idx, "suggested_indicators", current.filter((x: string) => x !== ind.indicator_number));
+                                                updateItem(idx, "suggested_indicators", current.filter((x: string) => 
+                                                  x !== ind.id && x !== ind.indicator_group_id && x !== ind.indicator_number
+                                                ));
                                               }
                                             }}
-                                            className="text-indigo-600"
+                                            className="text-indigo-600 mt-0.5"
                                           />
-                                          <span className="text-gray-700">{ind.indicator_number}</span>
+                                          <span className="text-gray-700">
+                                            <strong>
+                                              {ind.standard_code || ""} {ind.grade || ""}/{ind.indicator_number}:
+                                            </strong>{" "}
+                                            {ind.indicator_description}
+                                          </span>
                                         </label>
                                       ))}
                                     </div>
@@ -2943,7 +3421,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                   )}
 
                   {/* Strict pre-save validation */}
-                  {!(examDetailData?.linkedPlanId || linkedPlanId) && (
+                  {!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId) && (
                     <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">
                       ⚠️ ยังไม่ได้ผูกแผนการสอนหลัก — กรุณาเลือกแผนในคอลัมน์ซ้ายก่อนบันทึก
                     </div>
@@ -2971,45 +3449,96 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
                       🔑 ไปบันทึกเฉลย
                     </button>
                     <button
-                      disabled={!(examDetailData?.linkedPlanId || linkedPlanId)}
+                      disabled={!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId)}
                       onClick={async () => {
-                        const existing = (() => {
-                          try { return JSON.parse(localStorage.getItem(`examScan_${examDetailId}`) || "{}"); }
-                          catch { return {}; }
-                        })();
-                        const updated = {
-                          ...existing,
-                          ...editedMetadata,
-                          exam_items: editedItems,
-                          wave2Result: existing.wave2Result
-                            ? { ...existing.wave2Result, exam_items: editedItems }
-                            : null,
-                        };
-                        localStorage.setItem(`examScan_${examDetailId}`, JSON.stringify(updated));
-                        setExamDetailData(updated);
+                        const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
+                        if (!planId) return;
 
-                        // Update document status to "completed" in backend
                         try {
-                          await kruApi.updateDocument(examDetailId, { processing_status: "completed" });
-                          const docRes = await kruApi.getDocuments(courseId, 100);
-                          const docItems = (docRes as any)?.data?.documents || [];
-                          setDocuments(docItems.map((doc: any) => ({
-                            id: doc.id,
-                            filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
-                            uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleString("th-TH") : "",
-                            uploader: "",
-                            fileSize: doc.file_size ? `${(doc.file_size / 1024 / 1024).toFixed(1)} MB` : "",
-                            status: mapDocStatus(doc.processing_status),
-                            linkedPlanIds: [],
-                            linkedExamIds: [],
-                            examType: "",
-                            planName: "",
-                            weekNo: "",
-                            className: "",
-                            scoreName: "",
-                          })));
-                        } catch (err) {
-                          console.error("Failed to update document status:", err);
+                          // Save assessment items to database via bulk API
+                          console.log("[DEBUG] Saving assessment items with OBEC indicators:", obecSelection.indicatorIds);
+                          const response = await kruApi.bulkCreateAssessmentItems({
+                            lesson_plan_id: planId,
+                            academic_context_id: courseId || undefined,
+                            document_id: examDetailId || undefined,
+                            items: editedItems.map((it: any, idx: number) => {
+                              const itemData = {
+                                title: it.title || `Question ${idx + 1}`,
+                                question_text: it.question_text || it.question || "",
+                                question_type: it.question_type || it.type || "multiple_choice",
+                                options: it.options || it.choices || [],
+                                correct_answer: it.correct_answer || it.answer || "",
+                                assessment_type: it.assessment_type || "summative",
+                                max_points: it.max_points || it.max_score || it.points || 1.0,
+                                difficulty_level: it.difficulty_level || "medium",
+                                cognitive_demand: it.cognitive_demand || it.bloom_level || "understand",
+                                assessed_skills: it.assessed_skills || it.language_skills || [],
+                                curriculum_standards: it.curriculum_standards || it.obec_indicators || it.suggested_indicators || obecSelection.indicatorIds || [],
+                                position_in_lesson: idx + 1,
+                              };
+                              console.log(`[DEBUG] Item ${idx} curriculum_standards:`, itemData.curriculum_standards);
+                              return itemData;
+                            }),
+                          });
+
+                          // Check if all items were saved successfully
+                          const savedCount = response?.data?.saved || 0;
+                          const totalCount = response?.data?.total || editedItems.length;
+                          const errors = response?.data?.errors || [];
+
+                          if (savedCount < totalCount) {
+                            console.error(`[ERROR] Only ${savedCount}/${totalCount} items saved. Errors:`, errors);
+                            alert(`บันทึกข้อสอบไม่สำเร็จบางส่วน: ${savedCount}/${totalCount} ข้อ\n\nรายละเอียด:\n${errors.map((e: any) => `ข้อที่ ${e.index + 1}: ${e.message}`).join('\n')}`);
+                            return; // Don't proceed if save failed
+                          }
+
+                          console.log(`[DEBUG] Successfully saved ${savedCount}/${totalCount} assessment items`);
+
+                          // Store custom exam name and item count in document metadata (preserve original filename)
+                          const customExamName = editedMetadata.exam_title || examDetailData?.examName || examDetailData?.exam_title || examDetailData?.exam_name || "";
+                          if (examDetailId && customExamName) {
+                            try {
+                              await kruApi.updateDocument(examDetailId, {
+                                processing_status: "completed",
+                                metadata: {
+                                  exam_name: customExamName,
+                                  exam_type: examDetailData?.examType || "",
+                                  total_items: editedItems.length,
+                                  linked_plan_id: planId,
+                                  subject_area: editedMetadata.subject_area || examDetailData?.subject_area || "",
+                                  grade_label: editedMetadata.grade_label || examDetailData?.grade_label || "",
+                                  exam_title: customExamName,
+                                  academic_year: editedMetadata.academic_year || examDetailData?.academic_year || "",
+                                  semester: editedMetadata.semester || examDetailData?.semester || "",
+                                  obec_coverage: wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage || null,
+                                }
+                              });
+                              // Optimistically update local state so UI reflects immediately
+                              setDocuments(prev => prev.map(d =>
+                                d.id === examDetailId
+                                  ? { ...d, examName: customExamName, examType: examDetailData?.examType || "", totalItems: editedItems.length, status: "verified" }
+                                  : d
+                              ));
+                            } catch (err) {
+                              console.warn("Failed to update document exam name metadata:", err);
+                            }
+                          }
+
+                          // Clear localStorage draft after successful DB save
+                          if (examDetailId) {
+                            localStorage.removeItem(`examScan_${examDetailId}`);
+                          }
+
+                          // Refresh documents list from all user projects (courseId is academic_context, not project_id)
+                          // refreshDocuments will also fetch real assessment item counts
+                          await refreshDocuments();
+
+                          // Close modal
+                          setExamDetailId(null);
+                          setExamDetailData(null);
+                        } catch (err: any) {
+                          console.error("Failed to save assessment items:", err);
+                          alert(err?.response?.data?.detail || "บันทึกข้อสอบไม่สำเร็จ");
                         }
                       }}
                       className={`flex-1 font-semibold text-sm py-2.5 rounded-xl transition-all ${
@@ -3056,6 +3585,25 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           </Card>
         </div>
       )}
+
+      {/* Exam Preview Modal */}
+      <Modal open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
+        <ModalContent className="max-w-6xl w-[95vw] max-h-[90vh] overflow-hidden flex flex-col p-6">
+          <ModalHeader className="pb-4 border-b border-muted">
+            <ModalTitle className="text-xl flex items-center gap-2">
+              <FileText className="h-5 w-5 text-primary" />
+              ตัวอย่างข้อสอบจำลอง: {editedMetadata.exam_title || "Exam Preview"}
+            </ModalTitle>
+          </ModalHeader>
+          
+          <div className="flex-1 overflow-y-auto mt-4 pr-1">
+            <ExamSheetRenderer 
+              initialQuestions={previewQuestions} 
+              examName={editedMetadata.exam_title || "Exam Preview"}
+            />
+          </div>
+        </ModalContent>
+      </Modal>
     </div>
   );
 }

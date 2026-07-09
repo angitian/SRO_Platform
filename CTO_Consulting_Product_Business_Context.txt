@@ -1,0 +1,124 @@
+# CTO Consulting Preparation: Product & Business Context
+
+## Executive Summary
+KRU Workspace V2.8 is an educational data processing platform designed for Thai teachers to upload lesson plans, extract structured learning data, and align with OBEC curriculum standards. The system targets 1,000 initial users with a focus on school computer labs and personal laptop usage patterns.
+
+## Core User Flow
+
+### 1. Document Upload Pipeline (2-Wave Architecture)
+**Entry Point**: `/upload` page with drag-and-drop file uploader
+
+**Wave 1 - Document Ingestion**:
+- Teacher uploads lesson plan files (PDF, DOCX, TXT)
+- File routed to selected project context
+- Plugin selection (KRU/PAPER) triggers extraction pipeline
+- Document stored in `documents` table with metadata tracking
+
+**Wave 2 - Structured Extraction**:
+- Background task triggers `KRUDocumentProcessor`
+- LLM-based extraction via `lesson_plan_parser.py`
+- Parsed data populates KRU domain models:
+  - `LessonPlan` (core metadata, OBEC binding fields)
+  - `LearningObjective` (Bloom's taxonomy alignment)
+  - `AssessmentItem` (rubric, scoring criteria)
+- Processing status tracked: `pending` → `processing` → `completed`/`failed`
+
+### 2. OBEC Curriculum Binding Pipeline
+**Unique ID System**: OBEC indicators stored in SQLite `obec_curriculum.db` with normalized structure
+
+**Binding Process**:
+- Automatic matching via `obec_db.get_indicators()` with filters:
+  - `subject_area` (normalized mapping: math→คณิตศาสตร์, science→วิทยาศาสตร์)
+  - `grade_level` (1-12)
+  - `curriculum_year` (e.g., 2560)
+  - `strand_name`, `standard_code`
+- Lesson plan fields populated:
+  - `obec_strand_name` (e.g., "จำนวนและพีชคณิต")
+  - `obec_standard_codes` (JSON array: ["ค1.1", "ค1.2"])
+  - `obec_indicator_ids` (JSON array: ["ม1_ค1.1_G01"])
+  - `obec_curriculum_year` (integer)
+
+**Human-in-the-Loop Verification**:
+- `PUT /kru/lesson-plans/{id}/verify` endpoint
+- Teachers can patch extracted OBEC mappings
+- Validation score tracked for quality assurance
+
+### 3. Student Performance Tracking
+**Data Flow**:
+- Student records created with PDPA encryption (see Security section)
+- Performance data linked to: `StudentPerformance` model
+- Relationships: `student_id` → `lesson_plan_id` → `assessment_item_id` → `learning_objective_id`
+- Analytics engine generates: strengths, weaknesses, improvement suggestions
+
+**Performance Metrics**:
+- Score tracking (raw, percentage, normalized)
+- Performance levels: `EXCELLENT`, `GOOD`, `SATISFACTORY`, `NEEDS_IMPROVEMENT`, `UNSATISFACTORY`
+- Risk assessment: critical, high, medium, low thresholds
+- Trend analysis: consistency scoring, improvement rates
+
+## Usage Patterns & Business Model
+
+### Target User Segments
+**Primary**: Thai K-12 teachers (public/private schools)
+- School computer lab usage (shared devices)
+- Personal laptop usage (individual teachers)
+- Estimated initial scale: 1,000 users
+
+**Secondary**: School administrators
+- School mode enabled via `School.school_mode_enabled` flag
+- Bulk encryption key management
+- Curriculum standard configuration
+
+### Usage Context
+**Device Constraints**:
+- School labs: Shared computers, limited internet
+- Personal laptops: Variable hardware specs
+- Browser-based access (Chrome/Edge recommended)
+
+**Session Patterns**:
+- Batch upload workflows (multiple lesson plans)
+- Review/edit cycles (HITL verification)
+- Report generation (PDF export via `pdf_exporter.py`)
+
+### Business Model Implications
+**Scalability Requirements**:
+- Concurrent processing: Background task queue (Celery + Redis)
+- Database optimization: Indexed fields on high-traffic queries
+- File storage: Document upload limits, processing timeouts
+
+**Multi-Tenancy Considerations**:
+- School-level isolation: `school_id` foreign keys throughout
+- Teacher-level permissions: RBAC via `require_school_access`, `require_classroom_access`
+- Plugin settings: User-specific plugin configurations
+
+## Key Business Metrics (Technical Proxies)
+**Adoption Tracking**:
+- Active teachers: `Teacher.is_active = true`
+- Lesson plans processed: `LessonPlan.processing_status = 'completed'`
+- OBEC binding rate: `LessonPlan.obec_indicator_ids` not null
+
+**Quality Metrics**:
+- Extraction confidence: `LessonPlan.extraction_confidence` (0.0-1.0)
+- Validation scores: `LessonPlan.validation_score`
+- HITL verification rate: Verified vs. total lesson plans
+
+**Engagement Metrics**:
+- Student performance records: `StudentPerformance` count
+- Assessment items created: `AssessmentItem` count
+- Learning objectives extracted: `LearningObjective` count
+
+## Technical Debt & Risks
+**Known Limitations**:
+- OBEC DB is SQLite (read-only) - may need migration to PostgreSQL for production
+- Enum fields changed to String for flexibility (type safety trade-off)
+- SRO entity relationships temporarily disabled (commented out in models)
+
+**Scalability Concerns**:
+- LLM extraction latency (background task queue critical)
+- Large file processing (memory constraints)
+- Real-time analytics (performance tracker complexity)
+
+**Data Quality Dependencies**:
+- Lesson plan format consistency (parser fragility)
+- OBEC indicator mapping accuracy (manual verification needed)
+- Teacher input completeness (optional fields impact analytics)

@@ -7,8 +7,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { FileUploader } from "@/components/upload/file-uploader";
-import { FileText, CheckCircle, AlertCircle, FolderOpen, Loader2, Info, Zap, ArrowLeft, GraduationCap, FileSearch } from "lucide-react";
+import { FileText, CheckCircle, AlertCircle, FolderOpen, Loader2, Info, Zap, ArrowLeft, GraduationCap, FileSearch, Eye } from "lucide-react";
 import { apiFetch, apiUpload } from "@/lib/api/client";
+import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
+import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";
 
 interface Project {
   id: string;
@@ -23,6 +25,7 @@ interface PluginSetting {
 }
 
 interface UploadedEntry {
+  id?: string;
   name: string;
   ok: boolean;
   error?: string;
@@ -37,6 +40,35 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
   const [pluginSettings, setPluginSettings] = useState<PluginSetting[]>([]);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [pluginsLoading, setPluginsLoading] = useState(true);
+
+  // Preview States
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [previewDocName, setPreviewDocName] = useState("");
+  const [previewQuestions, setPreviewQuestions] = useState<any[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+
+  const handlePreviewExam = async (docId: string, docName: string) => {
+    setPreviewDocId(docId);
+    setPreviewDocName(docName);
+    setIsPreviewOpen(true);
+    setPreviewLoading(true);
+    setPreviewError("");
+    setPreviewQuestions([]);
+    try {
+      const res = await apiFetch<{ items?: any[] }>(`/kru/assessment-items?document_id=${docId}`);
+      if (res.items && res.items.length > 0) {
+        setPreviewQuestions(res.items);
+      } else {
+        setPreviewError("ยังไม่พบข้อมูลข้อสอบสำหรับเอกสารนี้ การประมวลผลเบื้องหลังอาจกำลังทำงานอยู่ กรุณารอสักครู่แล้วลองใหม่อีกครั้ง");
+      }
+    } catch (err: any) {
+      setPreviewError(err?.message || "โหลดข้อมูลข้อสอบไม่สำเร็จ");
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   // Load or auto-create default project
   useEffect(() => {
@@ -101,9 +133,9 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
         selectedPlugins.forEach((plugin) => form.append("plugin_types", plugin));
       }
       onProgress(40);
-      await apiUpload("/documents/upload", form);
+      const doc = await apiUpload<{ id: string } & any>("/documents/upload", form);
       onProgress(100);
-      setUploadedFiles((prev) => [...prev, { name: file.name, ok: true }]);
+      setUploadedFiles((prev) => [...prev, { id: doc.id, name: file.name, ok: true }]);
     },
     [selectedProjectId, selectedPlugins]
   );
@@ -255,7 +287,20 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
                   <FileText className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                   <span className="flex-1 text-sm truncate">{entry.name}</span>
                   {entry.ok ? (
-                    <CheckCircle className="h-4 w-4 text-green-600 flex-shrink-0" />
+                    <div className="flex items-center gap-2">
+                      {entry.id && (
+                        <Button 
+                          variant="outline" 
+                          size="sm" 
+                          className="h-7 text-xs gap-1.5"
+                          onClick={() => handlePreviewExam(entry.id!, entry.name)}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          ดูข้อสอบ
+                        </Button>
+                      )}
+                      <CheckCircle className="h-4 w-4 text-green-600 flex-shrink-0" />
+                    </div>
                   ) : (
                     <span className="text-xs text-destructive flex items-center gap-1">
                       <AlertCircle className="h-3 w-3" />
@@ -296,6 +341,49 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
           ))}
         </CardContent>
       </Card>
+
+      {/* Exam Preview Modal */}
+      <Modal open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
+        <ModalContent className="max-w-6xl w-[95vw] max-h-[90vh] overflow-hidden flex flex-col p-6">
+          <ModalHeader className="pb-4 border-b border-muted">
+            <ModalTitle className="text-xl flex items-center gap-2">
+              <FileText className="h-5 w-5 text-primary" />
+              ตัวอย่างข้อสอบจำลอง: {previewDocName}
+            </ModalTitle>
+          </ModalHeader>
+          
+          <div className="flex-1 overflow-y-auto mt-4 pr-1">
+            {previewLoading ? (
+              <div className="flex flex-col items-center justify-center py-20 gap-3">
+                <Loader2 className="h-10 w-10 animate-spin text-primary" />
+                <p className="text-sm text-muted-foreground">กำลังโหลดและวิเคราะห์ข้อสอบ...</p>
+              </div>
+            ) : previewError ? (
+              <div className="flex flex-col items-center justify-center py-20 text-center gap-3">
+                <AlertCircle className="h-12 w-12 text-amber-500" />
+                <div className="max-w-md">
+                  <h4 className="font-semibold text-base">การประมวลผลข้อสอบยังไม่เสร็จสิ้น</h4>
+                  <p className="text-sm text-muted-foreground mt-2">{previewError}</p>
+                </div>
+                <Button 
+                  variant="outline" 
+                  size="sm" 
+                  className="mt-4 gap-2"
+                  onClick={() => handlePreviewExam(previewDocId!, previewDocName)}
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  ดึงข้อมูลใหม่ (Refresh)
+                </Button>
+              </div>
+            ) : (
+              <ExamSheetRenderer 
+                initialQuestions={previewQuestions} 
+                examName={previewDocName}
+              />
+            )}
+          </div>
+        </ModalContent>
+      </Modal>
     </div>
   );
 }

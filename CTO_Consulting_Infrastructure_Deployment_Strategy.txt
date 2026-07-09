@@ -1,0 +1,505 @@
+# CTO Consulting Preparation: Infrastructure & Deployment Strategy
+
+## Executive Summary
+KRU Workspace V2.8 currently operates in a local development environment using SQLite, with a clear migration path to PostgreSQL-based cloud production deployment. The infrastructure is containerized using Docker Compose with health checks, backup strategies, and reverse proxy configuration. The deployment strategy prioritizes cost-effectiveness and high stability for the target 1,000 initial users.
+
+## Current Environment
+
+### Local Development Setup
+**Database**: SQLite (file-based)
+- Location: `backend/test.db` (802KB)
+- WAL mode enabled for performance
+- Connection timeout: 3 seconds
+- Async operations via `aiosqlite`
+
+**Runtime**:
+- Frontend: Next.js dev server (port 3000)
+- Backend: FastAPI dev server (port 8000)
+- Hot reload enabled for both services
+- Debug mode enabled
+
+**Limitations**:
+- Single-user development only
+- No persistent backup strategy
+- No SSL/TLS encryption
+- No horizontal scaling
+
+## Production Deployment Architecture
+
+### Containerized Services
+**Docker Compose Configuration** (`docker-compose.yml`):
+
+**Service Stack**:
+1. **PostgreSQL 15** (Database)
+   - Image: `postgres:15-alpine`
+   - Port: 5432
+   - Volume: `postgresql_data` (persistent)
+   - Health check: `pg_isready` (10s interval)
+   - Tuning: max_connections=200, shared_buffers=256MB
+
+2. **FastAPI Backend** (API Server)
+   - Image: Custom build (Dockerfile)
+   - Port: 8000
+   - Depends: PostgreSQL (health check)
+   - Health check: `curl -f http://localhost:8000/health`
+   - Environment: Production mode
+
+3. **Next.js Frontend** (Web Server)
+   - Image: Custom build (Dockerfile)
+   - Port: 3000
+   - Depends: PostgreSQL, Backend (health checks)
+   - Environment: Production mode
+
+4. **Nginx Reverse Proxy** (Load Balancer)
+   - Image: `nginx:alpine`
+   - Ports: 80 (HTTP), 443 (HTTPS)
+   - SSL: Certificate mounting from `frontend/ssl/`
+   - Config: `frontend/nginx.conf`
+
+5. **PostgreSQL Backup** (Backup Service)
+   - Image: `postgres:15-alpine`
+   - Schedule: Daily at 2 AM
+   - Retention: 7 days
+   - Volume: `postgresql_backups`
+
+### Network Configuration
+**Bridge Network**: `sro-network`
+- Internal service communication
+- Isolated from external networks
+- Service discovery via Docker DNS
+
+## Database Migration Strategy
+
+### Current State
+**Development Database**: SQLite
+- Schema: SQLAlchemy models
+- Migrations: Alembic (configured)
+- Data: Test data only
+
+### Production Database: PostgreSQL 15
+**Migration Path**:
+1. **Schema Migration**:
+   - Run Alembic migrations on PostgreSQL
+   - Verify all indexes and constraints
+   - Test foreign key relationships
+
+2. **Data Migration**:
+   - Export SQLite data (if any production data exists)
+   - Import to PostgreSQL via `psql`
+   - Validate data integrity
+
+3. **OBEC Database Migration**:
+   - Current: SQLite (`obec/obec_curriculum.db`)
+   - Target: PostgreSQL table or separate service
+   - ETL script: `scripts/obec_etl_processor.py`
+
+### PostgreSQL Configuration
+**Performance Tuning** (from docker-compose.yml):
+```yaml
+max_connections: 200
+shared_buffers: 256MB
+effective_cache_size: 1GB
+maintenance_work_mem: 64MB
+checkpoint_completion_target: 0.9
+wal_buffers: 16MB
+default_statistics_target: 100
+random_page_cost: 1.1
+effective_io_concurrency: 200
+work_mem: 2621kB
+min_wal_size: 1GB
+max_wal_size: 4GB
+```
+
+**Connection Pooling**:
+- SQLAlchemy async engine
+- Pool size: Configurable via `settings.db_pool_size`
+- Max overflow: Configurable via `settings.db_max_overflow`
+- Pool timeout: Configurable via `settings.db_pool_timeout`
+
+## Deployment Environments
+
+### Development Environment
+**Configuration**: `docker-compose.dev.yml`
+- PostgreSQL: Hardcoded credentials (development only)
+- Backend: Volume mount for hot reload
+- Frontend: Volume mount for hot reload
+- No backup service
+- No SSL/TLS
+
+**Startup Workflow**:
+```bash
+docker-compose -f docker-compose.dev.yml up -d
+```
+
+### Production Environment
+**Configuration**: `docker-compose.yml`
+- PostgreSQL: Environment variable credentials
+- Backend: Production build (no volume mounts)
+- Frontend: Production build (no volume mounts)
+- Backup service enabled
+- SSL/TLS via Nginx
+
+**Startup Workflow**:
+```bash
+docker-compose up -d
+```
+
+## Cloud Deployment Options
+
+### Option 1: Single VPS (Cost-Effective)
+**Provider**: DigitalOcean, Linode, or similar
+**Specifications**:
+- CPU: 2-4 cores
+- RAM: 4-8 GB
+- Storage: 40-80 GB SSD
+- Cost: ~$20-40/month
+
+**Pros**:
+- Lowest cost
+- Simple setup
+- Full control
+- Suitable for 1,000 users
+
+**Cons**:
+- Single point of failure
+- Manual scaling
+- Limited redundancy
+
+**Deployment Steps**:
+1. Provision VPS with Ubuntu 22.04
+2. Install Docker and Docker Compose
+3. Clone repository
+4. Configure environment variables (`.env.production`)
+5. Generate SSL certificates (Let's Encrypt)
+6. Run `docker-compose up -d`
+7. Configure firewall (UFW)
+8. Set up monitoring (optional)
+
+### Option 2: Managed Cloud Services (High Stability)
+**Provider**: AWS, Google Cloud, or Azure
+**Services**:
+- **Compute**: ECS/EKS or Cloud Run (container orchestration)
+- **Database**: RDS PostgreSQL (managed database)
+- **Storage**: S3/GCS (file storage)
+- **Load Balancer**: ALB/Cloud Load Balancing
+- **CDN**: CloudFront/Cloud CDN
+
+**Pros**:
+- High availability
+- Auto-scaling
+- Managed backups
+- Global CDN
+
+**Cons**:
+- Higher cost (~$100-200/month)
+- Complex setup
+- Vendor lock-in
+- Overkill for 1,000 users
+
+**Deployment Steps**:
+1. Set up VPC and subnets
+2. Create RDS PostgreSQL instance
+3. Configure ECS/EKS cluster
+4. Build and push container images (ECR/GCR)
+5. Configure load balancer and SSL
+6. Set up CI/CD pipeline
+7. Configure monitoring and alerting
+
+### Option 3: Hybrid Approach (Recommended)
+**Provider**: DigitalOcean App Platform or similar PaaS
+**Services**:
+- **App Platform**: Containerized deployment
+- **Managed Database**: PostgreSQL (managed)
+- **Object Storage**: Spaces/S3 (file storage)
+- **CDN**: Built-in CDN
+
+**Pros**:
+- Balanced cost (~$50-80/month)
+- Managed infrastructure
+- Easy scaling
+- Good stability
+
+**Cons**:
+- Limited customization
+- Vendor dependency
+- Potential cost overage
+
+**Deployment Steps**:
+1. Create app in App Platform
+2. Link managed PostgreSQL database
+3. Configure environment variables
+4. Connect GitHub repository
+5. Configure build settings
+6. Deploy and test
+7. Set up custom domain and SSL
+
+## Backup & Disaster Recovery
+
+### Database Backup Strategy
+**Automated Backups**:
+- Schedule: Daily at 2 AM
+- Retention: 7 days (configurable)
+- Method: `pg_dump` via backup service
+- Storage: Docker volume `postgresql_backups`
+
+**Backup Script** (`scripts/backup.sh`):
+```bash
+pg_dump -U postgres -d sro_app > /backups/sro_app_$(date +%Y%m%d).sql
+```
+
+**Offsite Backup** (Recommended):
+- Sync backups to cloud storage (S3/Spaces)
+- Use `rclone` or similar tool
+- Encrypt backups before upload
+
+### Disaster Recovery Plan
+**Recovery Scenarios**:
+1. **Database Corruption**:
+   - Restore from latest backup
+   - Replay WAL logs if available
+   - Estimated RTO: 1-2 hours
+
+2. **Server Failure**:
+   - Spin up new server
+   - Restore from offsite backup
+   - Update DNS records
+   - Estimated RTO: 4-8 hours
+
+3. **Data Loss**:
+   - Restore from point-in-time recovery (if available)
+   - Manual data reconstruction
+   - Estimated RTO: 1-2 days
+
+## Monitoring & Observability
+
+### Health Checks
+**Service Health**:
+- PostgreSQL: `pg_isready` (10s interval)
+- Backend: `/health` endpoint (15s interval)
+- Frontend: Nginx health check
+
+**Application Monitoring** (Planned):
+- Request latency tracking
+- Error rate monitoring
+- Database query performance
+- Background task status
+
+### Logging Strategy
+**Current Implementation**:
+- Python logging (backend)
+- Console logs (frontend)
+- Docker container logs
+
+**Recommended Enhancements**:
+- Centralized logging (ELK stack or CloudWatch)
+- Structured logging (JSON format)
+- Log retention policy (30 days)
+- Alert on critical errors
+
+## Security Hardening
+
+### Network Security
+**Firewall Rules**:
+- Allow: HTTP (80), HTTPS (443), SSH (22)
+- Deny: All other ports
+- Rate limiting on API endpoints
+
+**SSL/TLS**:
+- Let's Encrypt certificates (free)
+- Auto-renewal via certbot
+- HSTS header enabled
+- Strong cipher suites
+
+### Application Security
+**Environment Variables**:
+- `.env.production` for secrets
+- Never commit to git
+- Rotate secrets regularly
+- Use secret management service (optional)
+
+**Container Security**:
+- Non-root user in containers
+- Minimal base images (alpine)
+- Regular security updates
+- Vulnerability scanning
+
+## Scaling Strategy
+
+### Vertical Scaling (Current)
+**Resource Allocation**:
+- CPU: 2-4 cores
+- RAM: 4-8 GB
+- Database: Optimized configuration
+- Suitable for: 1,000 users
+
+### Horizontal Scaling (Future)
+**Load Balancing**:
+- Nginx reverse proxy
+- Multiple backend instances
+- Session affinity (if needed)
+- Auto-scaling based on load
+
+**Database Scaling**:
+- Read replicas for read-heavy workloads
+- Connection pooling (PgBouncer)
+- Query optimization
+- Caching layer (Redis)
+
+**Frontend Scaling**:
+- CDN for static assets
+- Edge computing (Next.js edge runtime)
+- Image optimization
+- Code splitting
+
+## Cost Optimization
+
+### Current Cost Estimates
+**Option 1 (VPS)**: $20-40/month
+- VPS: $20/month
+- Domain: $10/year
+- SSL: Free (Let's Encrypt)
+- Backup storage: $5/month
+- **Total**: ~$30-45/month
+
+**Option 2 (Managed Cloud)**: $100-200/month
+- Compute: $50-80/month
+- Database: $30-50/month
+- Storage: $10-20/month
+- Load balancer: $20-30/month
+- **Total**: ~$110-180/month
+
+**Option 3 (Hybrid)**: $50-80/month
+- App Platform: $30-50/month
+- Managed Database: $15-25/month
+- Storage: $5-10/month
+- **Total**: ~$50-85/month
+
+### Cost Optimization Strategies
+**Database**:
+- Use connection pooling
+- Optimize queries
+- Archive old data
+- Use read replicas selectively
+
+**Compute**:
+- Auto-scale based on traffic
+- Use spot instances (non-critical workloads)
+- Optimize container images (smaller size)
+- Enable caching
+
+**Storage**:
+- Compress backups
+- Use lifecycle policies
+- Delete old logs
+- Use CDN for static assets
+
+## Deployment Pipeline
+
+### CI/CD Strategy (Recommended)
+**Git Workflow**:
+- Main branch: Production
+- Develop branch: Staging
+- Feature branches: Development
+
+**Pipeline Steps**:
+1. **Build**: Build container images
+2. **Test**: Run unit and integration tests
+3. **Security Scan**: Scan for vulnerabilities
+4. **Deploy to Staging**: Deploy to staging environment
+5. **E2E Tests**: Run Playwright tests
+6. **Deploy to Production**: Deploy to production
+7. **Smoke Tests**: Verify critical functionality
+
+**Tools**:
+- GitHub Actions (CI/CD)
+- Docker Hub/ECR (container registry)
+- Playwright (E2E testing)
+- Sentry (error tracking)
+
+## Migration Checklist
+
+### Pre-Migration
+- [ ] Review and update environment variables
+- [ ] Generate SSL certificates
+- [ ] Configure DNS records
+- [ ] Set up monitoring and alerting
+- [ ] Test backup and recovery procedures
+- [ ] Security audit (penetration testing)
+- [ ] Performance testing (load testing)
+
+### Migration Execution
+- [ ] Deploy to staging environment
+- [ ] Run full test suite
+- [ ] Migrate database to PostgreSQL
+- [ ] Verify data integrity
+- [ ] Update DNS to point to production
+- [ ] Monitor for errors and issues
+- [ ] Rollback plan if needed
+
+### Post-Migration
+- [ ] Set up regular backups
+- [ ] Configure log aggregation
+- [ ] Set up performance monitoring
+- [ ] Document infrastructure
+- [ ] Train team on new infrastructure
+- [ ] Establish runbooks for common issues
+
+## Risk Assessment
+
+### Technical Risks
+**Database Migration**:
+- Risk: Data loss or corruption
+- Mitigation: Full backup before migration
+- Impact: High
+
+**Downtime**:
+- Risk: Service interruption during migration
+- Mitigation: Blue-green deployment
+- Impact: Medium
+
+**Performance**:
+- Risk: Poor performance under load
+- Mitigation: Load testing before launch
+- Impact: Medium
+
+### Operational Risks
+**Cost Overrun**:
+- Risk: Cloud costs exceed budget
+- Mitigation: Cost monitoring and alerts
+- Impact: Medium
+
+**Security Breach**:
+- Risk: Unauthorized access to data
+- Mitigation: Security hardening and monitoring
+- Impact: High
+
+**Vendor Lock-in**:
+- Risk: Dependency on specific cloud provider
+- Mitigation: Use containerized deployment
+- Impact: Low
+
+## Recommendations
+
+### Immediate Actions (Pre-Launch)
+1. **Complete PostgreSQL Migration**: Migrate from SQLite to PostgreSQL
+2. **Implement SSL/TLS**: Configure Let's Encrypt certificates
+3. **Set Up Backups**: Configure automated backup strategy
+4. **Security Hardening**: Implement firewall rules and security best practices
+5. **Performance Testing**: Load test with 1,000 concurrent users
+
+### Short-Term (Post-Launch)
+1. **Monitoring**: Set up application monitoring and alerting
+2. **CI/CD Pipeline**: Implement automated deployment pipeline
+3. **Documentation**: Document infrastructure and runbooks
+4. **Cost Monitoring**: Set up cost alerts and optimization
+5. **Disaster Recovery**: Test backup and recovery procedures
+
+### Long-Term (Scaling)
+1. **Horizontal Scaling**: Implement load balancing and auto-scaling
+2. **Database Optimization**: Implement read replicas and caching
+3. **CDN Integration**: Deploy static assets to CDN
+4. **Multi-Region Deployment**: Deploy to multiple regions for redundancy
+5. **Advanced Monitoring**: Implement APM and distributed tracing
+
+## Conclusion
+KRU Workspace V2.8 is well-positioned for cloud deployment with a containerized architecture and clear migration path. The recommended approach is the hybrid option (Option 3) for balanced cost and stability, with a gradual migration to managed cloud services (Option 2) as user base grows beyond 1,000 users. The infrastructure prioritizes cost-effectiveness while maintaining high stability through containerization, automated backups, and reverse proxy configuration.

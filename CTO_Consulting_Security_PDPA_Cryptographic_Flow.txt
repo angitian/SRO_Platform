@@ -1,0 +1,323 @@
+# CTO Consulting Preparation: Security & PDPA Cryptographic Flow
+
+## Executive Summary
+KRU Workspace V2.8 implements Zero-Knowledge Encryption for student data compliance with Thai PDPA regulations. The system uses AES-256-GCM encryption on the client-side (browser) before data transmission, ensuring the backend never has access to plaintext student personal information.
+
+## Zero-Knowledge Encryption Architecture
+
+### Core Principle
+**Data-at-Rest Encryption**: Student PII (Personally Identifiable Information) is encrypted in the browser using teacher/school-managed encryption keys. The backend stores only encrypted blobs and anonymized identifiers.
+
+### Encryption Pipeline
+
+#### 1. Key Generation & Distribution
+**Teacher-Level Keys**:
+- Generated via `ClientEncryption.generateKey()` in `frontend/lib/encryption.ts`
+- 256-bit random key (32 bytes) using `crypto.getRandomValues()`
+- Stored in browser localStorage: `teacher_encryption_keys`
+- Exportable as `.key` file via `KeyStorage.exportKeyFile()`
+- Import mechanism: `KeyStorage.importKeyFile()` for key recovery
+
+**School-Level Keys**:
+- Similar generation process
+- Stored in localStorage: `school_encryption_keys`
+- Used for school-wide encryption when `School.school_mode_enabled = true`
+- Hierarchical key versioning: `encryption_key_version`, `school_encryption_key_version`
+
+#### 2. Client-Side Encryption (Browser)
+**Encryption Module**: `frontend/lib/encryption.ts` (ClientEncryption class)
+
+**Algorithm**: AES-256-GCM (Galois/Counter Mode)
+- Key length: 256 bits
+- Nonce length: 96 bits (12 bytes)
+- Authenticated encryption (confidentiality + integrity)
+
+**Encryption Flow**:
+```typescript
+// 1. Generate nonce
+const nonce = crypto.getRandomValues(new Uint8Array(12));
+
+// 2. Import key for AES-GCM
+const cryptoKey = await crypto.subtle.importKey(
+  'raw',
+  key.buffer,
+  { name: 'AES-GCM' },
+  false,
+  ['encrypt']
+);
+
+// 3. Encrypt plaintext
+const encrypted = await crypto.subtle.encrypt(
+  { name: 'AES-GCM', iv: nonce },
+  cryptoKey,
+  plaintextBuffer
+);
+
+// 4. Return base64-encoded { ciphertext, nonce }
+```
+
+**Encrypted Data Format**:
+```typescript
+interface EncryptedData {
+  ciphertext: string;  // Base64-encoded ciphertext
+  nonce: string;       // Base64-encoded nonce
+}
+```
+
+#### 3. Anonymized ID Generation
+**Purpose**: Searchable identifier without revealing PII
+
+**Algorithm**: HMAC-SHA256 + Base32 encoding
+```typescript
+async generateAnonymizedId(studentId: string, key: Uint8Array): Promise<string> {
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    key.buffer,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  
+  const signature = await crypto.subtle.sign('HMAC', cryptoKey, studentIdBuffer);
+  const hash = new Uint8Array(signature);
+  const bytes = hash.slice(0, 10);  // First 10 bytes
+  return base32Encode(bytes);  // Base32 encoding
+}
+```
+
+**Properties**:
+- Deterministic: Same student_id + key = same anonymized_id
+- Reversible only with encryption key
+- Searchable: Used for database queries
+- Format: Base32 string (e.g., "ABC123DEF456")
+
+#### 4. Data Storage Schema
+**Student Model** (`backend/plugins/kru/models.py`):
+
+**Searchable/Indexed Fields** (Plaintext):
+- `student_id` (String, unique, indexed) - Original student ID
+- `anonymized_id` (String, unique, indexed) - HMAC-generated ID
+- `grade_level`, `classroom` - Non-sensitive academic data
+- `school_id`, `teacher_id` - Foreign keys for access control
+
+**Encrypted Fields** (Ciphertext):
+- `encrypted_name` (Text) - Full name (first + last)
+- `encrypted_student_id` (Text) - Redundant encrypted student ID
+- `encryption_key_version` (Integer) - Key version for rotation
+
+**Key Versioning**:
+- `encryption_key_version`: Teacher key version
+- `school_encryption_key_version`: School key version
+- Supports key rotation without data migration
+
+#### 5. Client-Side Decryption
+**Decryption Flow**:
+```typescript
+async decrypt(encrypted: EncryptedData, key: Uint8Array): Promise<string> {
+  const ciphertext = Uint8Array.from(atob(encrypted.ciphertext), ...);
+  const nonce = Uint8Array.from(atob(encrypted.nonce), ...);
+  
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    key.buffer,
+    { name: 'AES-GCM' },
+    false,
+    ['decrypt']
+  );
+  
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: nonce },
+    cryptoKey,
+    ciphertext.buffer
+  );
+  
+  return decoder.decode(decrypted);
+}
+```
+
+**Display Logic** (`frontend/lib/pdpa-utils.ts`):
+```typescript
+export function getDisplayName(
+  anonymizedId: string,
+  realName?: string
+): string {
+  if (hasDecryptionKey() && realName) {
+    return realName;  // Show actual name if key present
+  }
+  return anonymizedId;  // Show anonymized ID otherwise
+}
+```
+
+**UI Indicators**:
+- 🔴 badge: No decryption key (anonymized view)
+- 🔓 badge: Decryption key available (plaintext view)
+
+## Backend Security Layer
+
+### Server-Side Encryption Service
+**Module**: `backend/app/services/encryption.py` (EncryptionService class)
+
+**Purpose**: Server-side operations for key management (not student data)
+
+**Capabilities**:
+- Key generation: `generate_key()` - 256-bit random key
+- Key derivation: `derive_key()` - HKDF-SHA256 from master key
+- API key encryption: Separate from student data encryption
+- Key verification: `hash_key()`, `verify_key()` for key validation
+
+**Note**: This service is NOT used for student PII encryption - it's for API key management only.
+
+### Database Security
+**Access Control**:
+- Row-Level Security (RLS) policies enabled via Alembic migration
+- RBAC: `require_school_access`, `require_classroom_access` dependencies
+- Teacher-scoped queries: Automatic user context injection
+
+**Field-Level Protection**:
+- Encrypted fields stored as TEXT (no indexing on ciphertext)
+- Anonymized fields indexed for searchability
+- Key version fields tracked for rotation support
+
+## Key Management Lifecycle
+
+### Key Generation
+**Trigger**: Teacher registration or school setup
+**Location**: Client-side browser (Web Crypto API)
+**Storage**: localStorage (teacher_encryption_keys, school_encryption_keys)
+**Backup**: Manual export via `.key` file download
+
+### Key Distribution
+**Teacher Keys**:
+- Stored locally in teacher's browser
+- Not transmitted to backend (zero-knowledge)
+- Exportable for backup/recovery
+
+**School Keys**:
+- Distributed to authorized teachers via secure file transfer
+- Stored in teacher's browser localStorage
+- Used for school-wide encryption operations
+
+### Key Rotation
+**Mechanism**:
+- Increment `encryption_key_version` field
+- Re-encrypt data with new key (client-side)
+- Maintain old key version for backward compatibility
+- Gradual migration strategy
+
+**Implementation Status**:
+- Schema supports key versioning
+- Rotation logic not yet implemented
+- Requires migration script for production
+
+## PDPA Compliance Considerations
+
+### Data Minimization
+**Stored PII**:
+- Student name (encrypted)
+- Student ID (encrypted + anonymized)
+- DOB, gender (not currently encrypted - TODO)
+
+**Non-PII Data**:
+- Academic performance (scores, grades)
+- Assessment responses
+- Learning analytics
+
+### Right to Erasure
+**Implementation**:
+- Delete student record → cascades to performances
+- Encrypted data deletion (ciphertext removal)
+- Anonymized ID cannot be reversed without key
+
+### Data Portability
+**Export Format**:
+- Encrypted data export (requires key for decryption)
+- Anonymized analytics export (no key required)
+- PDF reports with redacted PII
+
+### Consent Management
+**Teacher Consent**:
+- `TeacherConsent` model for data processing consent
+- Consent tracking per plugin (KRU/PAPER)
+- Consent revocation handling
+
+## Security Risks & Mitigations
+
+### Client-Side Risks
+**Key Loss**:
+- Risk: Browser localStorage cleared → key lost
+- Mitigation: Manual `.key` file backup workflow
+- Recovery: Re-encryption with new key (data loss for old records)
+
+**XSS Attacks**:
+- Risk: Malicious script steals encryption key from localStorage
+- Mitigation: CSP headers, input sanitization
+- Impact: Key theft → decrypt all student data
+
+**MITM Attacks**:
+- Risk: Intercept encrypted data during transmission
+- Mitigation: HTTPS/TLS encryption
+- Impact: Ciphertext capture (useless without key)
+
+### Backend Risks
+**Database Compromise**:
+- Risk: Attacker accesses database
+- Mitigation: Encrypted fields useless without keys
+- Impact: Anonymized IDs exposed (limited PII)
+
+**Insider Threat**:
+- Risk: Admin accesses encrypted data
+- Mitigation: Zero-knowledge architecture (keys not on server)
+- Impact: Cannot decrypt student PII
+
+### Key Management Risks
+**Weak Key Generation**:
+- Risk: Predictable keys
+- Mitigation: Web Crypto API (CSPRNG)
+- Status: Implemented correctly
+
+**Key Reuse**:
+- Risk: Same key used across multiple schools
+- Mitigation: Per-teacher/per-school key generation
+- Status: Implemented correctly
+
+## Cryptographic Module Status
+
+### Deprecated Module
+**File**: `frontend/lib/aes-gcm.ts`
+**Status**: DEPRECATED (marked for migration)
+**Reason**: Format incompatibility with new `ClientEncryption` class
+**Migration Plan**: Update `students/page.tsx` to use `ClientEncryption`
+
+### Current Implementation
+**File**: `frontend/lib/encryption.ts`
+**Status**: ACTIVE
+**Algorithm**: AES-256-GCM (Web Crypto API)
+**Key Management**: localStorage + file export/import
+**Anonymization**: HMAC-SHA256 + Base32
+
+## Audit Trail & Logging
+**Security Events**:
+- Key generation events (client-side only)
+- Encryption/decryption operations (client-side only)
+- Key import/export events (client-side only)
+
+**Server Logs**:
+- Authentication events
+- Access control violations
+- Data access attempts (anonymized IDs only)
+
+**Note**: Detailed encryption operations are not logged on server (zero-knowledge principle).
+
+## Compliance Checklist
+- [x] Client-side encryption before transmission
+- [x] AES-256-GCM algorithm (NIST-approved)
+- [x] Anonymized ID generation for searchability
+- [x] Key versioning support for rotation
+- [x] Zero-knowledge architecture (keys not on server)
+- [x] RBAC for data access control
+- [x] RLS policies for multi-tenancy
+- [ ] Key rotation implementation
+- [ ] DOB/gender encryption
+- [ ] Automated key backup workflow
+- [ ] Security audit log review
+- [ ] Penetration testing

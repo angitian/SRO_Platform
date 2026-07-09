@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Pencil,
   Trash2,
+  Calendar,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,9 @@ interface Course {
   plans: number;
   verifiedPlans: number;
   exams: number;
+  savedExams: number;
   scores: number;
+  projectId?: string;
   color: string;
 }
 
@@ -48,13 +51,13 @@ const gradeLabel = (gl: number | null, al: string | null): string => {
   return `ป.${gl}`;
 };
 
-function getCourseStatus(course: Course): { label: string; color: string; bg: string } {
+function getCourseStatus(course: Course): { label: string; color: string; bg: string; dot: string } {
   const total = course.plans + course.exams + course.scores;
   const verified = course.verifiedPlans + course.exams + course.scores;
-  if (total === 0) return { label: "ยังไม่มีข้อมูล", color: "text-gray-500", bg: "bg-gray-100" };
-  if (verified === total) return { label: "ครบถ้วน", color: "text-emerald-600", bg: "bg-emerald-50" };
-  if (verified >= total / 2) return { label: "กำลังดำเนินการ", color: "text-amber-600", bg: "bg-amber-50" };
-  return { label: "เริ่มต้น", color: "text-red-600", bg: "bg-red-50" };
+  if (total === 0) return { label: "ยังไม่มีข้อมูล", color: "text-slate-600", bg: "bg-slate-50 border-slate-100", dot: "bg-slate-400" };
+  if (verified === total) return { label: "ครบถ้วน", color: "text-emerald-700", bg: "bg-emerald-50/70 border-emerald-100", dot: "bg-emerald-500" };
+  if (verified >= total / 2) return { label: "กำลังดำเนินการ", color: "text-amber-700", bg: "bg-amber-50/70 border-amber-100", dot: "bg-amber-500" };
+  return { label: "เริ่มต้น", color: "text-red-700", bg: "bg-red-50/70 border-red-100", dot: "bg-red-500" };
 }
 
 // ── Main Page ──────────────────────────────────────────────────────────────
@@ -111,10 +114,13 @@ export default function CourseLibraryPage() {
           studentCount: item.class_size || 0,
           plans: item.lesson_plans_count || 0,
           verifiedPlans: item.verified_lesson_plans_count || 0,
-          exams: 0,
-          scores: 0,
+          exams: item.assessments_count || 0,
+          savedExams: item.saved_assessments_count || 0,
+          scores: item.student_performances_count || 0,
+          projectId: item.project_id || undefined,
           color: colors[idx % colors.length],
         }));
+        console.log("[ID-VALIDATION] courses loaded:", mapped.map(c => ({ id: c.id, name: c.name, projectId: c.projectId })));
         setCourses(mapped);
       } catch (err: any) {
         setCoursesError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
@@ -159,10 +165,12 @@ export default function CourseLibraryPage() {
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
-        plans: 0,
-        verifiedPlans: 0,
-        exams: 0,
-        scores: 0,
+        plans: item.lesson_plans_count || 0,
+        verifiedPlans: item.verified_lesson_plans_count || 0,
+        exams: item.assessments_count || 0,
+        savedExams: item.saved_assessments_count || 0,
+        scores: item.student_performances_count || 0,
+        projectId: item.project_id || undefined,
         color: colors[idx % colors.length],
       }));
       setCourses(mapped);
@@ -226,10 +234,12 @@ export default function CourseLibraryPage() {
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
-        plans: 0,
-        verifiedPlans: 0,
-        exams: 0,
-        scores: 0,
+        plans: item.lesson_plans_count || 0,
+        verifiedPlans: item.verified_lesson_plans_count || 0,
+        exams: item.assessments_count || 0,
+        savedExams: item.saved_assessments_count || 0,
+        scores: item.student_performances_count || 0,
+        projectId: item.project_id || undefined,
         color: colors[idx % colors.length],
       }));
       setCourses(mapped);
@@ -285,18 +295,18 @@ export default function CourseLibraryPage() {
         </div>
 
         {/* Course Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
           {/* Add New Course Card */}
           <Card
             onClick={() => setShowNewCourseModal(true)}
-            className="cursor-pointer border-2 border-dashed border-blue-200 hover:border-blue-400 hover:bg-blue-50/20 transition-all group"
+            className="cursor-pointer border-2 border-dashed border-slate-200 hover:border-blue-500 hover:bg-gradient-to-br hover:from-blue-50/50 hover:to-white hover:-translate-y-1 hover:shadow-lg transition-all duration-300 group flex flex-col justify-center min-h-[240px]"
           >
-            <CardContent className="flex flex-col items-center justify-center py-12">
-              <div className="w-14 h-14 bg-blue-50 group-hover:bg-blue-100 rounded-2xl flex items-center justify-center mb-3 transition-colors">
-                <Plus className="w-7 h-7 text-blue-500" />
+            <CardContent className="flex flex-col items-center justify-center p-6 text-center">
+              <div className="w-12 h-12 bg-slate-50 group-hover:bg-blue-50 group-hover:scale-110 rounded-2xl flex items-center justify-center mb-3 transition-all duration-300 shadow-sm border border-slate-100">
+                <Plus className="w-6 h-6 text-slate-400 group-hover:text-blue-600 transition-colors" />
               </div>
-              <p className="font-semibold text-gray-700">สร้างวิชาเรียนใหม่</p>
-              <p className="text-xs text-gray-400 mt-1">เพิ่มวิชาเรียนลงระบบ</p>
+              <p className="font-semibold text-slate-700 group-hover:text-blue-700 transition-colors">สร้างวิชาเรียนใหม่</p>
+              <p className="text-xs text-slate-400 mt-1">เพิ่มวิชาเรียนลงระบบ</p>
             </CardContent>
           </Card>
 
@@ -326,71 +336,96 @@ export default function CourseLibraryPage() {
               <Card
                 key={course.id}
                 onClick={() => handleSelectCourse(course)}
-                className="cursor-pointer hover:shadow-lg transition-all group overflow-hidden"
+                className="cursor-pointer hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 group overflow-hidden border-2 relative flex flex-col justify-between"
+                style={{
+                  backgroundColor: `${course.color}15`,
+                  borderColor: `${course.color}45`,
+                }}
               >
-                <div className="p-5">
-                  <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div
-                        className="w-10 h-10 rounded-xl flex items-center justify-center text-lg"
-                        style={{ backgroundColor: `${course.color}15` }}
-                      >
-                        {SUBJECT_ICON[course.subject] || "📚"}
+                <div className="p-5 flex flex-col h-full justify-between gap-4">
+                  <div>
+                    {/* Top Row: Icon, Title and Edit/Delete buttons */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0 shadow-sm border border-black/5"
+                          style={{ backgroundColor: `${course.color}25` }}
+                        >
+                          {SUBJECT_ICON[course.subject] || "📚"}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h3 className="font-bold text-slate-800 group-hover:text-blue-600 transition-colors text-[16px] leading-tight" title={course.name}>
+                            {course.name}
+                          </h3>
+                        </div>
                       </div>
-                      <div>
-                        <h3 className="font-bold text-gray-900 group-hover:text-blue-600 transition-colors">
-                          {course.name}
-                        </h3>
-                        <p className="text-xs text-gray-500">
-                          {SUBJECT_TH[course.subject]} · {course.grade}
-                        </p>
+                      
+                      {/* Edit/Delete overlay buttons */}
+                      <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleOpenEdit(course); }}
+                          className="p-1.5 rounded-lg bg-white/90 hover:bg-blue-50 text-slate-500 hover:text-blue-600 transition-all border border-slate-100 hover:border-blue-200"
+                          title="แก้ไข"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); handleOpenDelete(course); }}
+                          className="p-1.5 rounded-lg bg-white/90 hover:bg-red-55 text-slate-500 hover:text-red-600 transition-all border border-slate-100 hover:border-red-200"
+                          title="ลบ"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleOpenEdit(course); }}
-                        className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-gray-100 hover:bg-blue-100 text-gray-500 hover:text-blue-600"
-                        title="แก้ไข"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); handleOpenDelete(course); }}
-                        className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-gray-100 hover:bg-red-100 text-gray-500 hover:text-red-600"
-                        title="ลบ"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                      <Badge className={`text-xs ${status.bg} ${status.color} border-0`}>
+
+                    {/* Second Row: Subject Info and Status Badge */}
+                    <div className="flex items-center justify-between gap-2 mt-3 flex-wrap">
+                      <p className="text-xs text-slate-700 font-semibold">
+                        {SUBJECT_TH[course.subject]} · {course.grade}
+                      </p>
+                      
+                      <Badge className={`text-xs font-semibold px-2 py-0.5 rounded-full border flex items-center gap-1 shadow-sm ${status.bg} ${status.color}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${status.dot} ${status.label === "กำลังดำเนินการ" ? "animate-pulse" : ""}`} />
                         {status.label}
                       </Badge>
                     </div>
+
+                    {/* Metadata Layout (Academic year, Student count with icons) */}
+                    <div className="grid grid-cols-2 gap-2 mt-4 text-xs text-slate-500 bg-white/90 p-2.5 rounded-xl border border-slate-100/50">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">ภาคเรียน {course.semester}/{course.year}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">นักเรียน {course.studentCount} คน</span>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="text-xs text-gray-500 mb-4">
-                    <p>ปีการศึกษา {course.year} เทอม {course.semester}</p>
-                    <p className="mt-0.5">นักเรียน {course.studentCount} คน</p>
-                  </div>
+                  {/* Bottom Progress and Entry Link */}
+                  <div>
+                    {/* Progress Badges */}
+                    <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium pt-1">
+                      <span className="flex items-center justify-center gap-1 flex-1 py-1.5 rounded-lg bg-blue-50/60 text-blue-700 border border-blue-100/40">
+                        <FileText className="w-3.5 h-3.5 text-blue-500" />
+                        แผน {course.verifiedPlans}/{course.plans}
+                      </span>
+                      <span className="flex items-center justify-center gap-1 flex-1 py-1.5 rounded-lg bg-violet-50/60 text-violet-700 border border-violet-100/40">
+                        <GraduationCap className="w-3.5 h-3.5 text-violet-500" />
+                        ข้อสอบ {course.savedExams}/{course.exams}
+                      </span>
+                      <span className="flex items-center justify-center gap-1 flex-1 py-1.5 rounded-lg bg-emerald-50/60 text-emerald-700 border border-emerald-100/40">
+                        <Users className="w-3.5 h-3.5 text-emerald-500" />
+                        คะแนน {course.scores}
+                      </span>
+                    </div>
 
-                  {/* Progress Badges */}
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 text-blue-700">
-                      <FileText className="w-3 h-3" />
-                      แผน {course.verifiedPlans}/{course.plans}
-                    </span>
-                    <span className="flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700">
-                      <GraduationCap className="w-3 h-3" />
-                      ข้อสอบ {course.exams}
-                    </span>
-                    <span className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700">
-                      <Users className="w-3 h-3" />
-                      คะแนน {course.scores}
-                    </span>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t flex items-center justify-between">
-                    <span className="text-xs text-gray-400">คลิกเพื่อเข้าทำงาน</span>
-                    <ArrowRight className="w-4 h-4 text-gray-400 group-hover:text-blue-600 transition-colors" />
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <span className="text-xs text-slate-400 group-hover:text-blue-500 transition-colors font-medium">คลิกเพื่อเข้าทำงาน</span>
+                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all" />
+                    </div>
                   </div>
                 </div>
               </Card>

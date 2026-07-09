@@ -1,0 +1,520 @@
+# CTO Consulting Preparation: Tech Stack & Architecture
+
+## Executive Summary
+KRU Workspace V2.8 follows a decoupled microservices-inspired architecture with Next.js (frontend) and FastAPI (backend) as independent services. The codebase demonstrates AI-assisted development (Vibe Coding) with clear separation of concerns following Single Responsibility Principle (SRP), though some technical debt exists from rapid prototyping.
+
+## Architecture Overview
+
+### System Topology
+```
+┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
+│   Next.js 14    │────▶│   Nginx Proxy   │────▶│   FastAPI       │
+│   Frontend      │     │   (Reverse)     │     │   Backend       │
+│   Port: 3000    │     │   Port: 80/443  │     │   Port: 8000    │
+└─────────────────┘     └─────────────────┘     └────────┬────────┘
+                                                          │
+                                                          ▼
+                                                   ┌──────────────┐
+                                                   │ PostgreSQL 15│
+                                                   │ Port: 5432   │
+                                                   └──────────────┘
+```
+
+### Communication Patterns
+- **Frontend → Backend**: REST API via `apiFetch()` wrapper (Axios-based)
+- **Real-time**: WebSocket connections via `socket.io-client`
+- **Background Tasks**: Celery + Redis (configured but not fully utilized)
+- **File Upload**: Multipart form data to FastAPI endpoints
+
+## Frontend Architecture (Next.js 14)
+
+### Technology Stack
+**Framework**: Next.js 14.2.5 (App Router architecture)
+- Runtime: Node.js >=18.0.0
+- Rendering: Server-side rendering (SSR) + Client-side rendering (CSR)
+- Styling: TailwindCSS 3.4.1 + shadcn/ui components
+
+**Core Dependencies**:
+- `react` 18.3.1, `react-dom` 18.3.1
+- `axios` 1.6.7 (HTTP client)
+- `socket.io-client` 4.7.4 (WebSocket)
+- `zustand` 4.5.1 (state management)
+- `crypto-js` 4.2.0 (legacy encryption - deprecated)
+- `dexie` 4.4.3 (IndexedDB wrapper)
+- `xlsx` 0.18.5 (Excel parsing)
+- `recharts` 2.15.4 (data visualization)
+
+**UI Components**:
+- `@radix-ui/*` (headless UI primitives)
+- `lucide-react` 0.344.0 (icon library)
+- `react-hook-form` 7.51.0 (form management)
+- `zod` 3.22.4 (schema validation)
+
+### Directory Structure
+```
+frontend/
+├── app/                          # Next.js App Router
+│   ├── admin/                    # Admin dashboard
+│   ├── agents/                   # AI agent interfaces
+│   ├── analysis/                 # Analytics views
+│   ├── dashboard/                # Main dashboard
+│   ├── documents/                # Document management
+│   ├── login/                    # Authentication
+│   ├── onboarding/               # User onboarding
+│   ├── plugins/                  # Plugin-specific pages
+│   ├── register/                 # Registration
+│   ├── settings/                 # User settings
+│   ├── upload/                   # File upload interface
+│   ├── layout.tsx                # Root layout
+│   ├── page.tsx                  # Home page
+│   └── globals.css               # Global styles
+├── components/                   # Reusable components
+│   ├── accessibility/            # A11y components
+│   ├── agent-analytics/         # Agent analytics UI
+│   ├── agents/                   # Agent-related components
+│   ├── analysis/                 # Analysis components
+│   ├── charts/                   # Chart components
+│   ├── debate/                   # Debate UI components
+│   ├── forms/                    # Form components
+│   ├── graph/                    # Graph visualization
+│   ├── i18n/                     # Internationalization
+│   ├── kru/                      # KRU plugin components
+│   │   ├── analytics-dashboard.tsx
+│   │   ├── course-card.tsx
+│   │   ├── hitl-panel.tsx
+│   │   ├── kru-layout.tsx
+│   │   ├── upload/               # Upload components
+│   │   └── tabs/                 # Tab navigation
+│   ├── layout/                   # Layout components
+│   ├── processing/               # Processing indicators
+│   ├── students/                 # Student management
+│   ├── ui/                       # shadcn/ui components
+│   ├── upload/                   # File uploaders
+│   └── visualization/            # Data visualization
+├── lib/                          # Utility libraries
+│   ├── aes-gcm.ts                # DEPRECATED encryption
+│   ├── api/                      # API client modules
+│   ├── api.ts                    # Main API client
+│   ├── auth.ts                   # Authentication utilities
+│   ├── constants/                # Application constants
+│   ├── encryption.ts             # NEW encryption module
+│   ├── excel-parser.ts           # Excel parsing
+│   ├── hooks/                    # Custom React hooks
+│   ├── i18n/                     # i18n utilities
+│   ├── keyStorage.ts             # Key management
+│   ├── kru-api.ts                # KRU-specific API
+│   ├── logger.ts                 # Logging utilities
+│   ├── pdpa-utils.ts             # PDPA compliance
+│   ├── smart-mapping.ts          # Smart mapping logic
+│   ├── store/                    # Zustand stores
+│   ├── token-generator.ts       # Token generation
+│   ├── utils.ts                  # General utilities
+│   └── websocket.ts              # WebSocket client
+├── types/                        # TypeScript type definitions
+├── public/                       # Static assets
+├── e2e/                          # Playwright E2E tests
+├── playwright.config.ts          # Playwright configuration
+├── next.config.js                # Next.js configuration
+├── tailwind.config.ts            # TailwindCSS configuration
+└── package.json                 # Dependencies
+```
+
+### Key Frontend Patterns
+**State Management**:
+- Zustand for global state (lightweight, no boilerplate)
+- Local component state for UI interactions
+- Server state via API calls (no server state management)
+
+**API Communication**:
+- Centralized API client in `lib/api.ts`
+- Type-safe requests with TypeScript interfaces
+- Error handling with retry logic
+- Multipart file upload support
+
+**Component Organization**:
+- Feature-based grouping (kru/, agents/, analysis/)
+- Shared UI components in `ui/` (shadcn/ui)
+- Domain-specific components in feature folders
+
+**Security**:
+- Client-side encryption (Web Crypto API)
+- PDPA compliance utilities
+- Key management in localStorage
+- XSS protection via CSP headers
+
+## Backend Architecture (FastAPI)
+
+### Technology Stack
+**Framework**: FastAPI 0.104+ (Python 3.11+)
+- Async/await support (ASGI)
+- Automatic OpenAPI documentation
+- Pydantic v2 for validation
+- Dependency injection system
+
+**Core Dependencies**:
+- `uvicorn[standard]` 0.24+ (ASGI server)
+- `sqlalchemy[asyncio]` 2.0+ (ORM)
+- `asyncpg` 0.29+ (PostgreSQL async driver)
+- `alembic` 1.12+ (Database migrations)
+- `pydantic[email]` 2.0+ (Data validation)
+- `python-jose[cryptography]` 3.3+ (JWT tokens)
+- `passlib[bcrypt]` 1.7.4 (Password hashing)
+- `redis` 5.0.0 (Caching/task queue)
+- `celery` 5.3.0 (Background tasks)
+- `cryptography` 41.0+ (Crypto operations)
+- `apscheduler` 3.10.0 (Scheduled tasks)
+- `pymupdf` 1.23.0 (PDF processing)
+- `python-docx` 1.1.0 (DOCX processing)
+
+### Directory Structure
+```
+backend/
+├── app/                          # Main application
+│   ├── api/                      # API layer
+│   │   ├── dependencies/         # FastAPI dependencies
+│   │   ├── middleware/           # Custom middleware
+│   │   ├── router.py             # API router aggregator
+│   │   └── v1/                   # API v1 endpoints
+│   │       ├── admin/            # Admin endpoints
+│   │       ├── agents.py         # Agent endpoints
+│   │       ├── analysis.py       # Analysis endpoints
+│   │       ├── analytics/        # Analytics endpoints
+│   │       ├── auth.py           # Authentication
+│   │       ├── curriculum/       # Curriculum endpoints
+│   │       ├── debate.py         # Debate endpoints
+│   │       ├── documents.py      # Document management
+│   │       ├── encryption/       # Encryption endpoints
+│   │       ├── extraction_runs.py # Extraction tracking
+│   │       ├── kru/              # KRU plugin endpoints
+│   │       │   └── router.py     # KRU router (98KB - large file)
+│   │       ├── monitoring.py     # System monitoring
+│   │       ├── plugins.py        # Plugin management
+│   │       ├── projects.py       # Project management
+│   │       ├── sro.py            # SRO endpoints
+│   │       ├── student_performances/ # Student performance
+│   │       ├── students/         # Student management
+│   │       ├── teacher_consents/ # Teacher consent
+│   │       ├── teacher_profile.py # Teacher profile
+│   │       ├── user_plugins.py   # User plugin settings
+│   │       └── users.py          # User management
+│   ├── config/                   # Configuration
+│   │   ├── database.py           # Database configuration
+│   │   └── settings.py           # Application settings
+│   ├── core/                     # Core business logic
+│   ├── database/                 # Database utilities
+│   ├── main.py                   # FastAPI application entry
+│   ├── models/                   # SQLAlchemy models
+│   │   ├── base.py               # Base model
+│   │   ├── document.py           # Document model
+│   │   ├── entity.py             # Entity model
+│   │   ├── extraction_run.py     # Extraction run model
+│   │   ├── knowledge_graph.py    # Knowledge graph model
+│   │   ├── plugin.py             # Plugin model
+│   │   ├── project.py            # Project model
+│   │   ├── sro.py                # SRO model
+│   │   ├── teacher_profile.py    # Teacher profile model
+│   │   ├── text_chunk.py         # Text chunk model
+│   │   ├── user.py               # User model
+│   │   └── user_plugin_setting.py # User plugin settings
+│   ├── schemas/                  # Pydantic schemas
+│   ├── services/                 # Business logic services
+│   │   ├── agent_service.py      # Agent service
+│   │   ├── analysis_service.py   # Analysis service
+│   │   ├── auth_service.py       # Authentication service
+│   │   ├── debate_service.py     # Debate service
+│   │   ├── document_service.py   # Document service
+│   │   ├── encryption.py         # Encryption service
+│   │   ├── extraction_service.py # Extraction service
+│   │   ├── llm/                  # LLM integration
+│   │   ├── monitoring_service.py # Monitoring service
+│   │   ├── plugin_service.py     # Plugin service
+│   │   ├── postgresql_utils.py   # PostgreSQL utilities
+│   │   ├── project_service.py    # Project service
+│   │   ├── sro_service.py        # SRO service
+│   │   └── user_service.py       # User service
+│   ├── scheduler.py              # Task scheduler
+│   └── utils/                    # Utility functions
+├── alembic/                      # Database migrations
+│   ├── versions/                 # Migration scripts
+│   ├── env.py                    # Alembic environment
+│   └── script.py.mako            # Migration template
+├── core_system/                 # Core system components
+│   ├── agent_core/               # Agent framework
+│   │   ├── agents/               # Agent implementations
+│   │   ├── alerts/               # Alert system
+│   │   └── performance_monitor.py # Performance monitoring
+│   └── sro_core/                 # SRO processing core
+│       ├── chunker.py           # Text chunking
+│       ├── entity_resolver.py    # Entity resolution
+│       ├── graph_builder.py      # Knowledge graph builder
+│       ├── graph_analytics.py    # Graph analytics
+│       └── quality_control.py    # Quality control
+├── plugins/                      # Plugin system
+│   ├── base/                     # Base plugin infrastructure
+│   ├── kru/                      # KRU plugin
+│   │   ├── analytics_engine.py   # Analytics engine (40KB)
+│   │   ├── assessment_analyzer.py # Assessment analyzer (25KB)
+│   │   ├── curriculum_importer.py # Curriculum importer
+│   │   ├── document_processor.py # Document processor (25KB)
+│   │   ├── education_entities.py # Education entities (35KB)
+│   │   ├── kru_plugin.py         # KRU plugin main (23KB)
+│   │   ├── lesson_plan_parser.py # Lesson plan parser (57KB)
+│   │   ├── models.py             # KRU models (30KB)
+│   │   ├── obec_db.py            # OBEC database interface
+│   │   ├── performance_tracker.py # Performance tracker (55KB)
+│   │   ├── prompts.py            # LLM prompts (31KB)
+│   │   ├── report_generator.py   # Report generator (76KB)
+│   │   ├── schemas.py            # KRU schemas (38KB)
+│   │   ├── sro_extractor.py      # SRO extractor (32KB)
+│   │   └── templates/            # Report templates
+│   └── paper/                    # Paper plugin (empty)
+├── scripts/                      # Utility scripts
+├── tests/                        # Test suite
+├── alembic.ini                   # Alembic configuration
+├── requirements.txt              # Python dependencies
+└── main.py                       # Application entry point
+```
+
+### Key Backend Patterns
+**Layered Architecture**:
+- **API Layer**: FastAPI routers (`app/api/v1/`)
+- **Service Layer**: Business logic (`app/services/`)
+- **Data Layer**: SQLAlchemy models (`app/models/`)
+- **Plugin Layer**: Domain-specific logic (`plugins/`)
+
+**Dependency Injection**:
+- FastAPI dependency system for database sessions
+- Custom dependencies for authentication/authorization
+- Service layer injection for testability
+
+**Async/Await Pattern**:
+- Async database operations (SQLAlchemy 2.0 async)
+- Async file I/O operations
+- Async external API calls (LLM services)
+
+**Plugin Architecture**:
+- Base plugin infrastructure (`plugins/base/`)
+- Domain-specific plugins (KRU, Paper)
+- Plugin configuration via YAML files
+- Dynamic plugin loading
+
+### Database Schema
+**Core Models** (`app/models/`):
+- `User` - User accounts
+- `Document` - Document storage
+- `Entity` - Named entities
+- `SRO` - Subject-Relationship-Object triples
+- `TextChunk` - Document chunks
+- `ExtractionRun` - Extraction job tracking
+- `KnowledgeGraph` - Knowledge graph edges
+- `Plugin` - Plugin metadata
+- `Project` - Project management
+- `UserPluginSetting` - User plugin preferences
+
+**KRU Models** (`plugins/kru/models.py`):
+- `School` - School information
+- `Teacher` - Teacher profiles
+- `AcademicContext` - Academic context metadata
+- `LessonPlan` - Lesson plan data
+- `LearningObjective` - Learning objectives
+- `AssessmentItem` - Assessment items
+- `Student` - Student records (with encryption)
+- `StudentPerformance` - Performance data
+- `Classroom` - Classroom information
+- `KRUSRORelationship` - KRU-specific SROs
+
+**Database Technology**:
+- Development: SQLite (local file-based)
+- Production: PostgreSQL 15 (configured)
+- Migrations: Alembic (version control)
+- Connection pooling: SQLAlchemy async engine
+
+## Plugin System Architecture
+
+### Plugin Structure
+**Base Plugin** (`plugins/base/`):
+- Abstract base class for plugins
+- Common plugin interface
+- Configuration management
+- Lifecycle hooks
+
+**KRU Plugin** (`plugins/kru/`):
+- Educational domain extraction
+- OBEC curriculum integration
+- Student performance tracking
+- Report generation
+
+**Paper Plugin** (`plugins/paper/`):
+- Academic paper processing
+- Research domain extraction
+- Citation management
+- (Currently empty - placeholder)
+
+### Plugin Configuration
+**Configuration Files** (`config/plugins/`):
+- `kru_plugin.yaml` - KRU plugin settings
+- `paper_plugin.yaml` - Paper plugin settings
+- `plugin_defaults.yaml` - Default settings
+
+**Dynamic Loading**:
+- Plugin discovery via configuration
+- Runtime plugin registration
+- Plugin-specific API routes
+- Plugin-specific database models
+
+## Code Quality Assessment
+
+### Strengths (AI-Assisted Development)
+**Separation of Concerns**:
+- Clear layer boundaries (API/Service/Data)
+- Feature-based component organization
+- Plugin architecture for domain isolation
+
+**Type Safety**:
+- TypeScript strict mode in frontend
+- Pydantic validation in backend
+- Type definitions for API contracts
+
+**Modern Patterns**:
+- Async/await throughout
+- Dependency injection
+- Functional programming utilities
+- Immutable state patterns
+
+### Technical Debt (Rapid Prototyping Artifacts)
+**Large Files** (SRP Violations):
+- `plugins/kru/router.py` (98KB) - Should be split
+- `plugins/kru/report_generator.py` (76KB) - Should be split
+- `plugins/kru/lesson_plan_parser.py` (57KB) - Should be split
+- `plugins/kru/performance_tracker.py` (55KB) - Should be split
+
+**Deprecated Code**:
+- `frontend/lib/aes-gcm.ts` - Marked deprecated, not migrated
+- Enum fields changed to String (type safety trade-off)
+- Commented-out relationships in models
+
+**Incomplete Features**:
+- Celery + Redis configured but not fully utilized
+- SRO entity relationships temporarily disabled
+- Key rotation logic not implemented
+- Paper plugin empty (placeholder)
+
+**Testing Coverage**:
+- E2E tests configured (Playwright)
+- Unit test structure exists but limited coverage
+- No integration tests documented
+
+## Integration Points
+
+### External Services
+**LLM Services** (via `app/services/llm/`):
+- OpenAI API integration
+- Prompt engineering templates
+- Response parsing and validation
+
+**OBEC Curriculum**:
+- SQLite database (`obec/obec_curriculum.db`)
+- Read-only interface via `obec_db.py`
+- ETL scripts for data import
+
+### File Processing
+**Document Processing**:
+- PDF parsing via `pymupdf`
+- DOCX parsing via `python-docx`
+- Excel parsing via `xlsx` (frontend)
+- Text chunking for LLM processing
+
+### Real-time Features
+**WebSocket** (`frontend/lib/websocket.ts`):
+- Real-time extraction updates
+- Live analytics streaming
+- Agent communication
+
+## Performance Considerations
+
+### Database Optimization
+**Indexing Strategy**:
+- Composite indexes on frequently queried fields
+- Unique constraints on key identifiers
+- Full-text search capabilities (PostgreSQL)
+
+**Query Optimization**:
+- Async database operations
+- Connection pooling (configured)
+- N+1 query prevention (eager loading)
+
+### Frontend Performance
+**Code Splitting**:
+- Next.js automatic code splitting
+- Dynamic imports for heavy components
+- Bundle analysis configured
+
+**State Management**:
+- Zustand (lightweight, no re-render overhead)
+- Local component state for UI
+- Server state caching
+
+### Caching Strategy
+**Redis Integration**:
+- Configured but not fully utilized
+- Planned for: session storage, query caching
+- Celery task queue backend
+
+## Security Architecture
+
+### Authentication & Authorization
+**JWT Tokens**:
+- Access tokens with expiration
+- Refresh token rotation
+- Token validation middleware
+
+**RBAC**:
+- Role-based access control
+- School-level permissions
+- Classroom-level permissions
+- User context injection
+
+### Data Security
+**Encryption**:
+- Client-side AES-256-GCM for student PII
+- TLS for data in transit
+- Database encryption at rest (PostgreSQL)
+
+**Input Validation**:
+- Pydantic schema validation
+- SQL injection prevention (ORM)
+- XSS protection (CSP headers)
+
+## Monitoring & Observability
+**Logging**:
+- Structured logging (Python logging)
+- Log levels: DEBUG, INFO, WARNING, ERROR
+- Request/response logging
+
+**Health Checks**:
+- Database health check endpoint
+- Service health monitoring
+- Container health checks (Docker)
+
+**Performance Monitoring**:
+- Request timing tracking
+- Database query performance
+- Background task monitoring
+
+## Scalability Assessment
+**Current Capacity**:
+- Target: 1,000 initial users
+- Database: PostgreSQL (production-ready)
+- Backend: FastAPI (async, high performance)
+- Frontend: Next.js (SSR, edge-ready)
+
+**Scaling Considerations**:
+- Horizontal scaling (stateless services)
+- Database read replicas (planned)
+- CDN for static assets (Next.js built-in)
+- Load balancing (Nginx configured)
+
+**Bottlenecks**:
+- LLM API latency (background tasks critical)
+- Large file processing (memory constraints)
+- Real-time WebSocket connections (connection limits)

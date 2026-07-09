@@ -218,6 +218,12 @@ export const cachedGet = async <T>(url: string, config?: unknown): Promise<T> =>
   }
 };
 
+// Helper to clear global api cache
+export const clearApiCache = () => {
+  cache.clear();
+  pendingRequests.clear();
+};
+
 // Optimistic update helper
 export const optimisticUpdate = async <T>(
   updateFn: () => Promise<T>,

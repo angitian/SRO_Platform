@@ -1,10 +1,11 @@
-﻿"use client";
+"use client";
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp, AlertTriangle, BarChart2, Filter, Loader2, SearchX, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { kruApi } from "@/lib/kru-api";
+import { SUBJECT_TH } from "@/lib/constants/kru-education";
 import { useApi } from "@/lib/hooks/useApi";
 import { TabLessonPlan } from "./tabs/tab-lesson-plan";
 import { TabAssessment } from "./tabs/tab-assessment";
@@ -76,21 +77,58 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
   const [contextOptions, setContextOptions]   = useState<{ academic_years: string[]; semesters: string[]; subject_areas: string[] }>({ academic_years: [], semesters: [], subject_areas: [] });
   const [optionsLoading, setOptionsLoading]   = useState(true);
 
-  const [hasTriedClsLoad, setHasTriedClsLoad] = useState(false);
-  const [hasTriedExLoad, setHasTriedExLoad] = useState(false);
+  // Local states for Classrooms API loading (to prevent infinite loops from useApi with inline fns)
+  const [classroomsRes, setClassroomsRes] = useState<any>(null);
+  const [clsLoading, setClsLoading] = useState(true);
 
-  // Load real classrooms and exams from backend
-  const { data: classroomsRes, loading: clsLoading } = useApi(() => {
-    setHasTriedClsLoad(true);
-    return kruApi.getClassrooms();
-  }, { silent: true, immediate: true });
-  const { data: examsRes, loading: exLoading } = useApi(() => {
-    if (!courseId) return Promise.resolve(null);
-    setHasTriedExLoad(true);
-    return kruApi.getAssessments(courseId);
-  }, { silent: true, immediate: !!courseId });
+  // Local states for Exams API loading
+  const [examsRes, setExamsRes] = useState<any>(null);
+  const [exLoading, setExLoading] = useState(false);
 
-  const classrooms: string[] = (classroomsRes as any)?.data || [];
+  // Load classrooms once on mount
+  useEffect(() => {
+    let cancelled = false;
+    setClsLoading(true);
+    kruApi.getClassrooms()
+      .then((res) => {
+        if (!cancelled) setClassroomsRes(res);
+      })
+      .catch((err) => {
+        console.error("Error loading classrooms:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setClsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load exams when appliedCourseId or courseId changes
+  const targetCourseId = appliedCourseId || courseId;
+  useEffect(() => {
+    if (!targetCourseId) {
+      setExamsRes(null);
+      return;
+    }
+    let cancelled = false;
+    setExLoading(true);
+    kruApi.getAssessments(targetCourseId)
+      .then((res) => {
+        if (!cancelled) setExamsRes(res);
+      })
+      .catch((err) => {
+        console.error("Error loading exams:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setExLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetCourseId]);
+
+  const classrooms: string[] = ((classroomsRes as any)?.data?.items || []).map((c: any) => c.name);
   const exams: Array<{ id: string; name: string }> = ((examsRes as any)?.data?.items || []).map((a: any) => ({
     id: a.id,
     name: a.name,
@@ -221,7 +259,7 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
                 >
                   <option value="">ทั้งหมด</option>
                   {contextOptions.subject_areas.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{SUBJECT_TH[s] || s}</option>
                   ))}
                 </select>
               </div>
@@ -310,7 +348,7 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
                 </div>
                 {clsOpen && (
                   <div className="px-3 py-2 bg-white border-t border-gray-100 space-y-1 max-h-36 overflow-y-auto">
-                    {clsLoading && !hasTriedClsLoad ? (
+                    {clsLoading && !classroomsRes ? (
                       <div className="flex items-center gap-2 text-gray-400 text-sm py-2">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" /> กำลังโหลด...
                       </div>
@@ -350,7 +388,7 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
                 </div>
                 {examOpen && (
                   <div className="px-3 py-2 bg-white border-t border-gray-100 space-y-1 max-h-36 overflow-y-auto">
-                    {exLoading && !hasTriedExLoad ? (
+                    {exLoading && !examsRes ? (
                       <div className="flex items-center gap-2 text-gray-400 text-sm py-2">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" /> กำลังโหลด...
                       </div>

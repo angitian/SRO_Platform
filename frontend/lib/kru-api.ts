@@ -56,18 +56,66 @@ export interface FullScanMetadata {
   duration_minutes: number | null;
 }
 
+export interface AssociatedObject {
+  type: 'image' | 'equation';
+  id: string;
+}
+
 export interface ScannedExamItem {
   question_number: number;
   question_text: string;
+  question_body?: string;
+  question_body_hash?: string;
   choices: Record<string, string>;
+  choices_reference?: string | null;
   correct_answer: string | null;
   question_type: string;
   difficulty_level: number;
-  bloom_level: string;
+  bloom_level: string | null;
   cognitive_demand: string;
   max_score: number;
   suggested_indicator: string | null;
   confidence_score: number;
+  associated_objects?: AssociatedObject[];
+  confidence?: string;
+}
+
+export interface LLMUsage {
+  prompt_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  estimated_cost_thb: number;
+}
+
+export interface TaxonomyResultItem {
+  question_no: string | null;
+  question_body_hash: string;
+  bloom_level: string;
+  obec_indicators: string[];
+  source: string;
+}
+
+export interface AnalyzeTaxonomyResponse {
+  batch_id: string;
+  total_questions: number;
+  cache_hits: number;
+  cache_misses: number;
+  results: TaxonomyResultItem[];
+  estimated_cost_usd: number;
+  estimated_cost_thb: number;
+}
+
+export interface LLMUsageSummaryResponse {
+  total_requests: number;
+  total_prompt_tokens: number;
+  total_output_tokens: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  total_cost_thb: number;
+  by_task_type: Record<string, { requests: number; tokens: number; cost_usd: number }>;
+  by_provider: Record<string, { requests: number; tokens: number; cost_usd: number }>;
+  recent_requests: Array<Record<string, any>>;
 }
 
 export interface AssessmentScanResponse {
@@ -139,11 +187,18 @@ export const kruApi = {
   analyzeExam: (formData: FormData) =>
     postgresApi.post('kru/exam-analyze', formData),
 
-  scanAssessmentWave2: (formData: FormData) =>
-    postgresApi.post('kru/scan-assessment-wave2', formData, {
+  scanAssessmentWave2: (
+    formData: FormData,
+    documentId?: string,
+    lessonPlanId?: string
+  ) => {
+    if (documentId) formData.append('document_id', documentId);
+    if (lessonPlanId) formData.append('lesson_plan_id', lessonPlanId);
+    return postgresApi.post('kru/scan-assessment-wave2', formData, {
       timeout: 120000,
       headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+    });
+  },
 
   // ── Lesson plan extraction ──
   extractLessonPlan: (payload: {
@@ -282,10 +337,35 @@ export const kruApi = {
     }),
 
   // ── Assessment items ──
-  getAssessmentItems: (lessonPlanId?: string) =>
+  getAssessmentItems: (lessonPlanId?: string, documentId?: string, academicContextId?: string) =>
     postgresApi.get('kru/assessment-items', {
-      params: lessonPlanId ? { lesson_plan_id: lessonPlanId } : undefined,
+      params: {
+        ...(lessonPlanId ? { lesson_plan_id: lessonPlanId } : {}),
+        ...(documentId ? { document_id: documentId } : {}),
+        ...(academicContextId ? { academic_context_id: academicContextId } : {}),
+      },
     }),
+
+  bulkCreateAssessmentItems: (payload: {
+    lesson_plan_id: string;
+    academic_context_id?: string;
+    document_id?: string;
+    items: Array<{
+      title: string;
+      question_text?: string;
+      question_type?: string;
+      options?: string[];
+      correct_answer?: string;
+      assessment_type: string;
+      max_points?: number;
+      difficulty_level?: string;
+      cognitive_demand?: string;
+      assessed_skills?: string[];
+      curriculum_standards?: string[];
+      position_in_lesson?: number;
+    }>;
+  }) =>
+    postgresApi.post('kru/assessment-items/bulk', payload),
 
   // ── Learning objectives ──
   getLearningObjectives: (lessonPlanId?: string) =>
@@ -296,7 +376,7 @@ export const kruApi = {
   // ── Documents ──
   getDocuments: (projectId?: string, size?: number) =>
     postgresApi.get('documents/', {
-      params: { ...(projectId ? { project_id: projectId } : {}), ...(size ? { size } : {}) },
+      params: { ...(projectId && typeof projectId === 'string' ? { project_id: projectId } : {}), ...(size ? { size } : {}) },
     }),
 
   deleteDocument: (id: string) =>
@@ -313,4 +393,22 @@ export const kruApi = {
 
   deleteLessonPlan: (id: string) =>
     postgresApi.delete(`kru/lesson-plans/${id}`),
+
+  // ── Schema v1.2 — Exam Ingestion Pipeline ──
+  attachImage: (itemId: string, payload: {
+    parent_image_b64?: string;
+    parent_image_url?: string;
+    parent_context_type?: string;
+  }) =>
+    postgresApi.patch(`kru/assessment-items/${itemId}/attach-image`, payload),
+
+  analyzeTaxonomy: (batchId: string, forceRefresh?: boolean) =>
+    postgresApi.post(`kru/assessment-items/${batchId}/analyze-taxonomy`, {
+      force_refresh: forceRefresh ?? false,
+    }),
+
+  getLLMUsageSummary: (days?: number) =>
+    postgresApi.get('kru/llm-usage-summary', {
+      params: days ? { days } : undefined,
+    }),
 };

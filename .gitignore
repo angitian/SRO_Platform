@@ -18,6 +18,8 @@ dist/
 **/.env.production
 **/.env.local
 **/.env.example
+!backend/.env.example
+!backend/.env.local
 
 # Debug
 npm-debug.log*
@@ -98,9 +100,9 @@ test-reports/
 #test*.py
 #test*.md
 debug_*.py
-check_*.py
+# check_*.py
 setup_*.py
-run_*.py
+# run_*.py
 *.test.db
 *.test.txt
 pytest.ini
@@ -108,3 +110,27 @@ test-results/
 
 # Documentation files
 #*.md
+
+# Test/debug scripts
+backend/check_*.py
+backend/delete_*.py
+backend/fix_*.py
+backend/verify_*.py
+backend/*.txt
+check_*.py
+scripts/check_*.py
+test_*.py
+
+# Migration runner scripts
+run_*.py
+
+# POC directories
+poc_exam_parser/
+poc_output/
+
+# Master blueprint
+master bp/
+
+# OBEC temp files
+obec/*.md
+obec/*.txt

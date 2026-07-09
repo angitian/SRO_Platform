@@ -20,6 +20,19 @@ from ..schemas.document import DocumentUpdate
 logger = logging.getLogger(__name__)
 
 
+def _to_uuid(value: Any) -> Any:
+    """Safely convert a string or UUID object to a UUID object for SQLAlchemy."""
+    if value is None:
+        return None
+    from uuid import UUID
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value))
+    except Exception:
+        return value
+
+
 class DocumentService:
     """Document service for document management operations"""
     
@@ -43,16 +56,27 @@ class DocumentService:
     ) -> Dict[str, Any]:
         """Get documents list with pagination and filtering"""
         
-        # Build query - user can only see documents from their own projects
-        query = select(Document).join(Project).where(
-            Project.owner_id == user_id,
-            Document.is_deleted == False,
-            Project.is_deleted == False
-        )
+        # Build query - user can only see documents from their own projects, unless they are a superuser
+        from app.models.user import User
+        user_res = await self.db.execute(select(User).where(User.id == _to_uuid(user_id)))
+        user_obj = user_res.scalar_one_or_none()
+        is_superuser = user_obj.is_superuser if user_obj else False
+
+        if is_superuser:
+            query = select(Document).join(Project).where(
+                Document.is_deleted == False,
+                Project.is_deleted == False
+            )
+        else:
+            query = select(Document).join(Project).where(
+                Project.owner_id == _to_uuid(user_id),
+                Document.is_deleted == False,
+                Project.is_deleted == False
+            )
         
         # Apply filters
         if project_id:
-            query = query.where(Document.project_id == project_id)
+            query = query.where(Document.project_id == _to_uuid(project_id))
         
         if search:
             search_filter = or_(
@@ -86,6 +110,7 @@ class DocumentService:
                     "file_size": doc.file_size,
                     "file_hash": doc.file_hash,
                     "processing_status": doc.processing_status,
+                    "metadata": doc.doc_metadata,
                     "created_at": doc.created_at,
                     "updated_at": doc.updated_at
                 }
@@ -112,14 +137,21 @@ class DocumentService:
                 detail="Invalid document ID format"
             )
         
-        document = await self.db.execute(
-            select(Document).join(Project).where(
-                Document.id == doc_uuid,
-                Project.owner_id == user_id,
-                Document.is_deleted == False,
-                Project.is_deleted == False
-            )
+        # Get superuser status
+        from app.models.user import User
+        user_res = await self.db.execute(select(User).where(User.id == _to_uuid(user_id)))
+        user_obj = user_res.scalar_one_or_none()
+        is_superuser = user_obj.is_superuser if user_obj else False
+
+        stmt = select(Document).join(Project).where(
+            Document.id == doc_uuid,
+            Document.is_deleted == False,
+            Project.is_deleted == False
         )
+        if not is_superuser:
+            stmt = stmt.where(Project.owner_id == _to_uuid(user_id))
+
+        document = await self.db.execute(stmt)
         db_document = document.scalar_one_or_none()
         
         if not db_document:
@@ -164,7 +196,7 @@ class DocumentService:
         project = await self.db.execute(
             select(Project).where(
                 Project.id == project_uuid,
-                Project.owner_id == user_id,
+                Project.owner_id == _to_uuid(user_id),
                 Project.is_deleted == False
             )
         )
@@ -270,15 +302,21 @@ class DocumentService:
                 detail="Invalid document ID format"
             )
         
-        # Get document
-        document = await self.db.execute(
-            select(Document).join(Project).where(
-                Document.id == doc_uuid,
-                Project.owner_id == user_id,
-                Document.is_deleted == False,
-                Project.is_deleted == False
-            )
+        # Get superuser status
+        from app.models.user import User
+        user_res = await self.db.execute(select(User).where(User.id == _to_uuid(user_id)))
+        user_obj = user_res.scalar_one_or_none()
+        is_superuser = user_obj.is_superuser if user_obj else False
+
+        stmt = select(Document).join(Project).where(
+            Document.id == doc_uuid,
+            Document.is_deleted == False,
+            Project.is_deleted == False
         )
+        if not is_superuser:
+            stmt = stmt.where(Project.owner_id == _to_uuid(user_id))
+
+        document = await self.db.execute(stmt)
         db_document = document.scalar_one_or_none()
         
         if not db_document:
@@ -289,6 +327,17 @@ class DocumentService:
         
         # Apply updates
         update_data = document_data.dict(exclude_unset=True)
+        # Map schema field 'metadata' to model column 'doc_metadata'
+        if "metadata" in update_data:
+            if isinstance(update_data["metadata"], dict):
+                # Create a new dict so SQLAlchemy detects the JSON column change
+                db_document.doc_metadata = {
+                    **(db_document.doc_metadata or {}),
+                    **update_data["metadata"]
+                }
+            else:
+                db_document.doc_metadata = update_data["metadata"]
+            del update_data["metadata"]
         for field, value in update_data.items():
             setattr(db_document, field, value)
         
@@ -320,14 +369,21 @@ class DocumentService:
                 detail="Invalid document ID format"
             )
         
-        document = await self.db.execute(
-            select(Document).join(Project).where(
-                Document.id == doc_uuid,
-                Project.owner_id == user_id,
-                Document.is_deleted == False,
-                Project.is_deleted == False
-            )
+        # Get superuser status
+        from app.models.user import User
+        user_res = await self.db.execute(select(User).where(User.id == _to_uuid(user_id)))
+        user_obj = user_res.scalar_one_or_none()
+        is_superuser = user_obj.is_superuser if user_obj else False
+
+        stmt = select(Document).join(Project).where(
+            Document.id == doc_uuid,
+            Document.is_deleted == False,
+            Project.is_deleted == False
         )
+        if not is_superuser:
+            stmt = stmt.where(Project.owner_id == _to_uuid(user_id))
+
+        document = await self.db.execute(stmt)
         db_document = document.scalar_one_or_none()
         
         if not db_document:
@@ -336,8 +392,21 @@ class DocumentService:
                 detail="Document not found"
             )
         
-        # Soft delete
+        # Soft delete document
         db_document.is_deleted = True
+        
+        # Soft delete associated assessment items
+        try:
+            from sqlalchemy import update
+            from plugins.kru.models import AssessmentItem
+            await self.db.execute(
+                update(AssessmentItem)
+                .where(AssessmentItem.document_id == str(db_document.id))
+                .values(is_active=False)
+            )
+        except Exception as e:
+            logger.warning("Failed to soft-delete associated assessment items for doc %s: %s", db_document.id, e)
+            
         await self.db.commit()
         
         # TODO: Schedule file cleanup with background task
@@ -369,7 +438,7 @@ class DocumentService:
         document = await self.db.execute(
             select(Document).join(Project).where(
                 Document.id == doc_uuid,
-                Project.owner_id == user_id,
+                Project.owner_id == _to_uuid(user_id),
                 Document.is_deleted == False,
                 Project.is_deleted == False
             )
@@ -468,10 +537,10 @@ class DocumentService:
         )
         
         if project_id:
-            query = query.where(Document.project_id == project_id)
+            query = query.where(Document.project_id == _to_uuid(project_id))
         
         if user_id:
-            query = query.where(Project.owner_id == user_id)
+            query = query.where(Project.owner_id == _to_uuid(user_id))
         
         # Get total documents
         total_docs = await self.db.scalar(

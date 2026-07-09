@@ -21,12 +21,13 @@ import re
 import logging
 import tempfile
 import os
+import hashlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status, UploadFile, File, Form
-from sqlalchemy import and_, delete, distinct, func, select, update
+from sqlalchemy import and_, delete, distinct, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +43,7 @@ from app.api.dependencies.rbac import (
 )
 from app.models.document import Document
 from app.models.extraction_run import ExtractionRun, ExtractionStatus, PluginType, ProviderType
+from app.models.project import Project
 from app.models.user import User
 from app.models.user_plugin_setting import UserPluginSetting
 
@@ -52,7 +54,9 @@ from plugins.kru.models import (
     AssessmentType,
     Classroom,
     ClassroomSubject,
+    ExamBatch,
     KRUSRORelationship,
+    LLMUsageLog,
     LearningObjective,
     LearningOutcomeLevel,
     LessonPlan,
@@ -62,6 +66,7 @@ from plugins.kru.models import (
     StudentPerformance,
     SubjectArea,
     Teacher,
+    TaxonomyCache,
 )
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
 from plugins.kru.lesson_plan_parser import MetadataExtractor, MetadataResult
@@ -75,6 +80,11 @@ from plugins.kru.document_processor import (
     KRUDocumentProcessor,
     extract_text_from_bytes,
     extract_text_from_path,
+)
+from app.services.spatial_graph import (
+    process_pdf_to_payload,
+    build_exam_structure_user_prompt,
+    EXAM_STRUCTURE_SYSTEM_PROMPT,
 )
 from plugins.kru.schemas import (
     ExtractRequest,
@@ -92,6 +102,12 @@ from plugins.kru.schemas import (
     BulkStudentCreate,
     VerifyLessonPlanRequest,
     StudentUpdate,
+    AttachImageRequest,
+    AnalyzeTaxonomyRequest,
+    AnalyzeTaxonomyResponse,
+    TaxonomyResultItem,
+    LLMUsageSummaryResponse,
+    ExamBatchResponse,
 )
 
 router = APIRouter(prefix="/kru", tags=["kru"])
@@ -868,12 +884,24 @@ async def _run_kru_background(
             if created_objectives:
                 await db.flush()
 
+            # Soft-delete existing active assessment items for this lesson plan to prevent duplicates
+            await db.execute(
+                update(AssessmentItem)
+                .where(and_(
+                    AssessmentItem.lesson_plan_id == lesson_plan.id,
+                    AssessmentItem.is_active == True
+                ))
+                .values(is_active=False)
+            )
+            await db.flush()
+
             created_assessments: List[AssessmentItem] = []
             for idx, ass in enumerate(assessments_data[:20]):
                 try:
                     assess_type_val = ass.get("assessment_type", "formative")
                     ai = AssessmentItem(
                         lesson_plan_id=lesson_plan.id,
+                        document_id=phase1.get("document_id"),
                         teacher_id=lesson_plan.teacher_id,
                         learning_objective_id=(
                             created_objectives[0].id
@@ -1037,6 +1065,13 @@ async def extract_kru(
     db.add(lesson_plan)
     await db.flush()
     await db.refresh(lesson_plan)
+
+    logging.info(
+        "[ID-VALIDATION] extract_kru: lesson_plan_id=%s academic_context_id=%s document_id=%s stored_in=lesson_plans",
+        lesson_plan.id,
+        ctx.id,
+        document.id,
+    )
 
     # Resolve provider configuration for the extraction run
     provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
@@ -1484,11 +1519,11 @@ async def scan_assessment(
         message = "สกัด metadata ด้วย Regex (ต้นทุน 0)"
 
         # ── Wave 1 fallback: LLM metadata refinement ──
-        # Trigger if missing > 2 critical fields or low confidence
+        # Trigger if any critical field is missing or low confidence
         critical_missing = [f for f in result.missing_fields if f in (
-            "subject_area", "grade_label", "academic_year", "unit_title"
+            "subject_area", "grade_label", "academic_year", "semester", "unit_title"
         )]
-        needs_llm = len(critical_missing) > 2 or overall_confidence < 0.5
+        needs_llm = len(critical_missing) >= 1 or overall_confidence < 0.5
 
         if needs_llm:
             try:
@@ -1607,8 +1642,165 @@ async def scan_assessment(
             pass
 
 
+async def _save_wave2_exam_items(
+    db: AsyncSession,
+    exam_items: List[Dict[str, Any]],
+    lesson_plan_id: str,
+    document_id: str,
+    batch_id: Optional[str] = None,
+    common_choices: Optional[Dict[str, Any]] = None,
+    obec_coverage: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Persist wave2 extracted exam items into AssessmentItem table (Schema v1.2)."""
+    lp_uuid = uuid.UUID(lesson_plan_id)
+    doc_uuid = uuid.UUID(document_id)
+    batch_uuid = uuid.UUID(batch_id) if batch_id else None
+
+    lp_res = await db.execute(select(LessonPlan).where(LessonPlan.id == lp_uuid))
+    lesson_plan = lp_res.scalar_one_or_none()
+    if not lesson_plan:
+        return 0
+
+    await db.execute(
+        update(AssessmentItem)
+        .where(and_(
+            AssessmentItem.lesson_plan_id == lp_uuid,
+            AssessmentItem.is_active == True
+        ))
+        .values(is_active=False)
+    )
+
+    created = 0
+    for idx, item in enumerate(exam_items):
+        try:
+            assess_type = AssessmentType("summative")
+
+            choices_val = item.get("choices")
+            if choices_val is None:
+                choices_val = item.get("options")
+            # Convert list choices to dict (A, B, C, D...) since LLM may return array
+            if isinstance(choices_val, list):
+                choice_keys = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+                choices_val = {choice_keys[i]: v for i, v in enumerate(choices_val) if i < len(choice_keys)} if choices_val else {}
+            if not isinstance(choices_val, dict):
+                choices_val = {}
+
+            q_body = item.get("question_body") or item.get("question_text") or ""
+            q_body_hash = hashlib.sha256(q_body.strip().encode("utf-8")).hexdigest() if q_body else None
+
+            choices_ref = item.get("choices_reference")
+            resolved_choices = choices_val
+            if choices_ref and common_choices and choices_ref in common_choices:
+                resolved_choices = common_choices[choices_ref]
+                # Also convert resolved_choices from list to dict if needed
+                if isinstance(resolved_choices, list):
+                    choice_keys = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+                    resolved_choices = {choice_keys[i]: v for i, v in enumerate(resolved_choices) if i < len(choice_keys)} if resolved_choices else {}
+                if not isinstance(resolved_choices, dict):
+                    resolved_choices = {}
+
+            associated_objs = item.get("associated_objects", [])
+            if not isinstance(associated_objs, list):
+                associated_objs = []
+
+            q_no = item.get("question_no")
+            try:
+                q_no_int = int(q_no) if q_no is not None else (idx + 1)
+            except (ValueError, TypeError):
+                q_no_int = idx + 1
+
+            confidence_str = item.get("confidence", "MEDIUM")
+            confidence_map = {"LOW": 0.3, "MEDIUM": 0.6, "HIGH": 0.9}
+            ai_confidence = confidence_map.get(str(confidence_str).upper(), 0.6)
+
+            ai = AssessmentItem(
+                lesson_plan_id=lp_uuid,
+                document_id=document_id,
+                teacher_id=lesson_plan.teacher_id,
+                title=f"ข้อที่ {q_no_int}",
+                description=q_body,
+                assessment_type=assess_type,
+                question_text=q_body,
+                question_type=item.get("question_type", "").lower() if item.get("question_type") else None,
+                options=resolved_choices if isinstance(resolved_choices, dict) else {},
+                correct_answer=item.get("correct_answer"),
+                max_points=float(item.get("max_score", 1.0)),
+                position_in_lesson=q_no_int,
+                is_active=True,
+                # Schema v1.2 fields
+                question_no=q_no_int,
+                question_body=q_body,
+                question_type_v2=item.get("question_type"),
+                choices=resolved_choices,
+                choices_reference=choices_ref,
+                associated_objects=associated_objs,
+                question_body_hash=q_body_hash,
+                # Save mapped indicators from Wave 2 mapping pass
+                curriculum_standards=item.get("suggested_indicators", []),
+                obec_indicators=item.get("suggested_indicators", []),
+                obec_indicator_code=item.get("suggested_indicators", [None])[0] if item.get("suggested_indicators") else None,
+                # Pipeline audit fields
+                parser_pipeline_version="spatial-graph-v1.0.0",
+                extraction_batch_id=batch_uuid,
+                ai_confidence_score=ai_confidence,
+                raw_extracted_json=item,
+                review_status="pending_review",
+                bloom_level=item.get("bloom_level"),
+                cognitive_demand=item.get("bloom_level"),
+                difficulty_label=item.get("difficulty_level"),
+            )
+            db.add(ai)
+            created += 1
+        except Exception as e:
+            logging.warning(f"Failed to create wave2 assessment item {idx}: {e}")
+            continue
+
+    await db.flush()
+
+    logger.info(
+        "[ID-VALIDATION] _save_wave2_exam_items: created=%d lesson_plan_id=%s document_id=%s batch_id=%s",
+        created, lesson_plan_id, document_id, batch_id,
+    )
+
+    # Update document status
+    try:
+        doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+        doc = doc_res.scalar_one_or_none()
+        if doc:
+            doc.processing_status = "completed"
+            
+            # Create a copy first to prevent mutating doc_metadata in-place (SQLAlchemy change tracking issue)
+            current_meta = dict(doc.doc_metadata or {})
+            current_meta.update({
+                "is_exam": True,
+                "total_items": len(exam_items),
+                "linked_plan_id": str(lesson_plan_id),  # Also ensure plan linkage is persisted in doc metadata
+            })
+            if obec_coverage:
+                current_meta["obec_coverage"] = obec_coverage
+            if "exam_name" not in current_meta:
+                current_meta["exam_name"] = doc.filename.rsplit(".", 1)[0] if doc.filename else doc.filename
+            doc.doc_metadata = current_meta
+            
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(doc, "doc_metadata")
+            
+            # Diagnostic: Log what's being saved to doc_metadata
+            logger.info(
+                "KRU: wave2 _save_wave2_exam_items - created=%d, obec_coverage_saved=%s, doc_metadata_keys=%s",
+                created,
+                bool(obec_coverage),
+                list(current_meta.keys())
+            )
+    except Exception as e:
+        logging.warning(f"Failed to update document status after wave2: {e}")
+
+    await db.commit()
+    return created
+
+
 # ---------------------------------------------------------------------------
-# Assessment Scan Wave 2 — Extract exam items + OBEC coverage analysis
+# Assessment Scan Wave 2 — Spatial Graph extraction (Schema v1.2)
 # ---------------------------------------------------------------------------
 
 @router.post("/scan-assessment-wave2")
@@ -1620,18 +1812,21 @@ async def scan_assessment_wave2(
     obec_indicator_ids: str = Form(""),
     plan_subject: str = Form(""),
     plan_grade: str = Form(""),
+    document_id: Optional[str] = Form(None),
+    lesson_plan_id: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """
-    Wave 2: Extract individual exam questions (question text, choices, answer) via LLM
-    AND analyze OBEC indicator coverage in parallel.
+    Wave 2: Spatial Graph extraction pipeline (Schema v1.2).
+    Uses PyMuPDF-based layout parsing + regex line splitting → LLM structuring.
+    If document_id and lesson_plan_id are provided, items are persisted to DB
+    with an ExamBatch record for tracking.
     """
     logger.info("KRU: scan_assessment_wave2 called filename=%s subject=%s grade=%s", file.filename, subject, grade)
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
 
-    # 1. Extract text from file
     suffix = Path(file.filename).suffix.lower()
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         content = await file.read()
@@ -1639,22 +1834,30 @@ async def scan_assessment_wave2(
         tmp_path = tmp.name
 
     try:
-        exam_text = ""
+        # 1. Spatial Graph extraction: PDF → raw blocks → graph → filtered payloads
         try:
-            full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
-            if full_text:
-                exam_text = full_text
+            payload_to_llm, filtered_telemetry = await asyncio.to_thread(
+                process_pdf_to_payload, tmp_path
+            )
+        except ImportError as e:
+            raise HTTPException(status_code=503, detail=f"Spatial Graph dependency missing: {e}")
         except Exception as e:
-            logger.warning("KRU: wave2 text extraction failed: %s", e)
+            logger.error("KRU: wave2 spatial graph extraction failed: %s", e)
+            raise HTTPException(status_code=500, detail=f"PDF parsing failed: {e}")
 
-        if not exam_text.strip():
-            # Fallback: use processor for first 2 pages
-            processor = KRUDocumentProcessor()
-            text_2pg, _ = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
-            exam_text = text_2pg or ""
+        logger.info(
+            "KRU: wave2 spatial graph: %d nodes, layout=%s",
+            len(payload_to_llm.get("document_stream", [])),
+            payload_to_llm.get("layout_type", "MIXED"),
+        )
 
-        if not exam_text.strip():
-            raise HTTPException(status_code=400, detail="Could not extract text from file")
+        # Diagnostic: Log prompt text length and preview
+        prompt_ready_text = payload_to_llm.get("prompt_ready_text", "")
+        logger.info(
+            "KRU: wave2 prompt_ready_text length=%d, preview=%s",
+            len(prompt_ready_text),
+            prompt_ready_text[:200] if prompt_ready_text else "(empty)"
+        )
 
         # 2. Resolve LLM provider
         try:
@@ -1670,9 +1873,142 @@ async def scan_assessment_wave2(
         except Exception as e:
             raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
 
-        # 3. Load OBEC indicators — prefer plan-specific IDs, fall back to subject+grade
+        # 3. Create ExamBatch record
+        batch = ExamBatch(
+            source_filename=file.filename,
+            document_id=uuid.UUID(document_id) if document_id else None,
+            lesson_plan_id=uuid.UUID(lesson_plan_id) if lesson_plan_id else None,
+            teacher_id=current_user.id,
+            status="processing",
+            pipeline_version="spatial-graph-v1.0.0",
+            layout_type=payload_to_llm.get("layout_type", "MIXED"),
+            filtered_telemetry=filtered_telemetry,
+            started_at=datetime.now(timezone.utc),
+        )
+        db.add(batch)
+        await db.flush()
+        batch_id = str(batch.id)
+        logger.info("KRU: wave2 created ExamBatch id=%s", batch_id)
+
+        # 4. Build LLM prompt from spatial graph payload and call LLM
+        user_prompt = build_exam_structure_user_prompt(payload_to_llm)
+        
+        # Diagnostic: Log LLM request details
+        logger.info(
+            "KRU: wave2 LLM request - system_prompt_len=%d, user_prompt_len=%d, exam_name=%s, layout_type=%s, common_choices_keys=%s",
+            len(EXAM_STRUCTURE_SYSTEM_PROMPT),
+            len(user_prompt),
+            payload_to_llm.get("exam_name", "N/A"),
+            payload_to_llm.get("layout_type", "N/A"),
+            list(payload_to_llm.get("common_choices", {}).keys()) if "common_choices" in payload_to_llm else "N/A"
+        )
+        
+        raw_response = await llm.chat(
+            messages=[
+                {"role": "system", "content": EXAM_STRUCTURE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            timeout=120.0,
+            max_output_tokens=8000,
+            temperature=0.2,
+        )
+
+        # 5. Extract usage metadata for telemetry
+        usage_meta = getattr(llm, 'last_usage_metadata', {})
+        prompt_tokens = usage_meta.get("promptTokenCount", 0)
+        output_tokens = usage_meta.get("candidatesTokenCount", 0)
+        total_tokens = usage_meta.get("totalTokenCount", 0)
+        total_cost_usd = prompt_tokens * (0.10 / 1_000_000) + output_tokens * (0.40 / 1_000_000)
+        total_cost_thb = total_cost_usd * 36.5
+
+        usage_log = LLMUsageLog(
+            user_id=current_user.id,
+            exam_batch_id=batch.id,
+            provider=provider_name,
+            model=model,
+            task_type="exam_structure_extraction",
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=round(total_cost_usd, 6),
+            estimated_cost_thb=round(total_cost_thb, 4),
+            success=True,
+        )
+        db.add(usage_log)
+
+        # 6. Parse LLM response
+        try:
+            llm_result = _parse_llm_json(raw_response)
+        except Exception as e:
+            logger.error("KRU: wave2 LLM JSON parse failed: %s", e)
+            batch.status = "failed"
+            batch.error_message = f"LLM JSON parse error: {e}"
+            batch.completed_at = datetime.now(timezone.utc)
+            await db.commit()
+            raise HTTPException(status_code=500, detail="LLM returned invalid JSON")
+
+        # Diagnostic: Log LLM response details
+        logger.info(
+            "KRU: wave2 LLM response - raw_len=%d, raw_preview=%s, parsed_keys=%s",
+            len(raw_response),
+            raw_response[:300] if raw_response else "(empty)",
+            list(llm_result.keys()) if isinstance(llm_result, dict) else "not_dict"
+        )
+
+        if "exam_name" not in llm_result:
+            llm_result["exam_name"] = file.filename
+        if "layout_type" not in llm_result:
+            llm_result["layout_type"] = payload_to_llm.get("layout_type", "MIXED")
+        if "common_choices" not in llm_result:
+            llm_result["common_choices"] = None
+
+        questions = llm_result.get("questions", [])
+        common_choices = llm_result.get("common_choices") or {}
+        logger.info("KRU: wave2 LLM extracted %d questions", len(questions))
+
+        # 7. Build response exam_items (Schema v1.2)
+        exam_items = []
+        for q in questions:
+            try:
+                q_body = str(q.get("question_body", ""))
+                q_hash = hashlib.sha256(q_body.strip().encode("utf-8")).hexdigest() if q_body else None
+                choices_val = q.get("choices")
+                # Convert list choices to dict (A, B, C, D...) since LLM may return array
+                if isinstance(choices_val, list):
+                    choice_keys = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+                    choices_val = {choice_keys[i]: v for i, v in enumerate(choices_val) if i < len(choice_keys)} if choices_val else {}
+                if not isinstance(choices_val, dict):
+                    choices_val = {}
+                exam_items.append({
+                    "question_number": int(q.get("question_no", 0)) if q.get("question_no") else 0,
+                    "question_text": q_body,
+                    "question_body": q_body,
+                    "question_body_hash": q_hash,
+                    "choices": choices_val,
+                    "choices_reference": q.get("choices_reference"),
+                    "correct_answer": q.get("correct_answer"),
+                    "question_type": str(q.get("question_type", "multiple_choice")),
+                    "max_score": 1.0,
+                    "bloom_level": q.get("bloom_level"),
+                    "difficulty_level": q.get("difficulty_level"),
+                    "suggested_indicators": [],
+                    "associated_objects": q.get("associated_objects", []),
+                    "confidence": q.get("confidence", "MEDIUM"),
+                })
+            except Exception:
+                pass
+
+        # Diagnostic: Log exam_items construction details
+        logger.info(
+            "KRU: wave2 exam_items constructed - count=%d, sample_first=%s",
+            len(exam_items),
+            exam_items[0] if exam_items else "(empty)"
+        )
+
+        # 8. OBEC indicator mapping (optional, separate pass)
         obec_indicators: List[Dict] = []
         plan_indicator_ids: List[str] = []
+        logger.info("KRU: wave2 obec_indicator_ids raw=%s", obec_indicator_ids)
         if obec_indicator_ids:
             try:
                 parsed = json.loads(obec_indicator_ids)
@@ -1680,8 +2016,7 @@ async def scan_assessment_wave2(
                     plan_indicator_ids = [str(x) for x in parsed]
             except Exception:
                 plan_indicator_ids = []
-
-        logger.info("KRU: wave2 obec_indicator_ids raw=%s, parsed=%d items", obec_indicator_ids[:200], len(plan_indicator_ids))
+        logger.info("KRU: wave2 plan_indicator_ids=%s", plan_indicator_ids)
 
         if plan_indicator_ids:
             try:
@@ -1690,141 +2025,43 @@ async def scan_assessment_wave2(
                 logger.info("KRU: wave2 get_indicator_by_group_ids returned %d indicators", len(obec_indicators))
             except Exception as e:
                 logger.warning("KRU: wave2 get_indicator_by_group_ids failed: %s", e)
-
-            # If group_ids lookup returned nothing, try indicator_number lookup
             if not obec_indicators:
                 try:
                     from plugins.kru.obec_db import get_indicator_by_codes
                     obec_indicators = get_indicator_by_codes(plan_indicator_ids)
-                    logger.info("KRU: wave2 get_indicator_by_codes fallback returned %d indicators", len(obec_indicators))
+                    logger.info("KRU: wave2 get_indicator_by_codes returned %d indicators", len(obec_indicators))
                 except Exception as e:
                     logger.warning("KRU: wave2 get_indicator_by_codes failed: %s", e)
 
         if not obec_indicators:
-            # Use plan_subject/plan_grade as fallback if subject/grade are empty
             fb_subject = subject or plan_subject
             fb_grade = grade or plan_grade
-            logger.info("KRU: wave2 fallback subject=%s grade=%s (plan_subject=%s plan_grade=%s)", fb_subject, fb_grade, plan_subject, plan_grade)
+            logger.info("KRU: wave2 fallback search subject=%s grade=%s", fb_subject, fb_grade)
             try:
                 obec_indicators = get_obec_indicators(
-                    subject_area=fb_subject,
-                    grade_level=fb_grade,
-                    curriculum_year=curriculum_year,
+                    subject_area=fb_subject, grade_level=fb_grade, curriculum_year=curriculum_year,
                 )
-                logger.info("KRU: wave2 fallback to subject+grade+year=%s indicators: %d", curriculum_year, len(obec_indicators))
+                logger.info("KRU: wave2 fallback1 returned %d indicators", len(obec_indicators))
             except Exception as e:
-                logger.warning("KRU: wave2 subject+grade+year fallback failed: %s", e)
-
-            # If still empty, try without curriculum_year (some subjects only exist in 2551)
+                logger.warning("KRU: wave2 fallback1 failed: %s", e)
             if not obec_indicators and fb_subject:
                 try:
                     obec_indicators = get_obec_indicators(
-                        subject_area=fb_subject,
-                        grade_level=fb_grade,
-                        curriculum_year=None,
+                        subject_area=fb_subject, grade_level=fb_grade, curriculum_year=None,
                     )
-                    logger.info("KRU: wave2 no-year fallback: %d indicators", len(obec_indicators))
+                    logger.info("KRU: wave2 fallback2 returned %d indicators", len(obec_indicators))
                 except Exception as e:
-                    logger.warning("KRU: wave2 no-year fallback failed: %s", e)
-
-        # 4. Build prompts
-        logger.info("KRU: wave2 extracted text length=%d", len(exam_text))
-
-        # Task A: Extract exam items (simple prompt — no indicator mapping here)
-        exam_items_prompt = (
-            "วิเคราะห์ข้อสอบต่อไปนี้และส่งคืน JSON array ของข้อสอบแต่ละข้อเท่านั้น ไม่มีข้อความอื่น\n"
-            "แต่ละรายการประกอบด้วย:\n"
-            "  question_number (int): เลขข้อ\n"
-            "  question_text (str): โจทย์คำถาม\n"
-            "  choices (object): ตัวเลือก เช่น {\"A\": \"...\", \"B\": \"...\", \"C\": \"...\", \"D\": \"...\"} (ใส่ {} ถ้าไม่ใช่ข้อสอบปรนัย)\n"
-            "  correct_answer (str|null): คำตอบที่ถูก เช่น \"A\" หรือ null ถ้าไม่ทราบ\n"
-            "  question_type (str): multiple_choice|short_answer|essay|true_false\n"
-            "  max_score (float): คะแนนเต็มของข้อนี้\n"
-            "  bloom_level (str): remember|understand|apply|analyze|evaluate|create\n"
-            "  difficulty_level (str): easy|medium|hard — ประเมินความยากของข้อนี้\n\n"
-            "คำแนะนำสำคัญ:\n"
-            "- ตัวเลือก (choices) มักอยู่หลังโจทย์ในรูปแบบ A. B. C. D. หรือ ก. ข. ค. ง. หรือ 1) 2) 3) 4)\n"
-            "- ถ้าพบรูปแบบ 'A: ...' หรือ 'B: ...' ในบทสนทนา (dialogue) ให้ถือว่าเป็นส่วนของ question_text ไม่ใช่ choices\n"
-            "- ถ้าพบรูปแบบ 'A. ...' หรือ 'a. ...' (มีจุด) หลังโจทย์ ให้ถือว่าเป็น choices\n"
-            "- ข้อสอบแบบเติมคำหรือตอบสั้นๆ ให้ choices = {} และ question_type = short_answer\n"
-            "- รวมโจทย์ทั้งหมดของแต่ละข้อใน question_text ถ้ามีคำสั่งนำ เช่น 'Choose the correct answer:'\n\n"
-            f"ข้อความข้อสอบ:\n{exam_text[:8000]}\n\n"
-            "ตอบเป็น JSON array เท่านั้น"
-        )
-
-        # Task B: OBEC coverage analysis (only if indicators available)
-        coverage_prompt = None
-        if obec_indicators:
-            ind_lines = []
-            for ind in obec_indicators:
-                ind_lines.append(
-                    f"- {ind['indicator_number']} ({ind['standard_code']}): {ind['indicator_description']}"
-                )
-            coverage_prompt = (
-                "คุณเป็นผู้เชี่ยวชาญด้านการวิเคราะห์ข้อสอบตามหลักสูตร OBEC\n"
-                "เปรียบเทียบข้อสอบกับตัวชี้วัดแต่ละรายการ แล้วบอกว่า 'ครอบคลุม' (covered), 'บางส่วน' (partial), หรือ 'ไม่พบ' (missing)\n\n"
-                f"=== ข้อสอบ ===\n{exam_text[:5000]}\n\n"
-                "=== ตัวชี้วัด OBEC ===\n" + "\n".join(ind_lines) + "\n\n"
-                "ตอบกลับเป็น JSON object เท่านั้น:\n"
-                '{ "indicators": [ { "indicator_number": "...", "status": "covered|partial|missing", "confidence": 0.0-1.0, "matched_question": "ข้อX" } ], "ai_suggestion": "..." }'
-            )
-
-        # 5. Run tasks in parallel
-        async def extract_exam_items():
-            raw = await llm.chat([
-                {"role": "system", "content": "You are an expert Thai educational exam analyst. Respond only with valid JSON."},
-                {"role": "user", "content": exam_items_prompt},
-            ])
-            logger.info("KRU: wave2 extract_exam_items LLM response (first 200 chars): %s", raw[:200])
-            try:
-                data = _parse_llm_json(raw)
-            except Exception as e:
-                logger.error("KRU: wave2 _parse_llm_json failed for exam items: %s", e)
-                return []
-            if isinstance(data, list):
-                logger.info("KRU: wave2 extracted %d exam items", len(data))
-                return data
-            logger.warning("KRU: wave2 LLM returned non-list data type=%s", type(data).__name__)
-            return []
-
-        async def analyze_coverage():
-            if not coverage_prompt:
-                return None
-            raw = await llm.chat([
-                {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
-                {"role": "user", "content": coverage_prompt},
-            ])
-            return _parse_llm_json(raw)
-
-        items_result, coverage_result = await asyncio.gather(
-            extract_exam_items(),
-            analyze_coverage(),
-            return_exceptions=True,
-        )
-
-        # 6. Build response
-        exam_items = []
-        if isinstance(items_result, Exception):
-            logger.error("KRU: wave2 extract_exam_items raised exception: %s", items_result)
-        elif isinstance(items_result, list):
-            for item in items_result:
+                    logger.warning("KRU: wave2 fallback2 failed: %s", e)
+            if not obec_indicators and fb_grade:
                 try:
-                    exam_items.append({
-                        "question_number": int(item.get("question_number", 0)),
-                        "question_text": str(item.get("question_text", "")),
-                        "choices": item.get("choices", {}) if isinstance(item.get("choices"), dict) else {},
-                        "correct_answer": item.get("correct_answer"),
-                        "question_type": str(item.get("question_type", "multiple_choice")),
-                        "max_score": float(item.get("max_score", 1.0)),
-                        "bloom_level": str(item.get("bloom_level", "understand")),
-                        "difficulty_level": str(item.get("difficulty_level", "medium")),
-                        "suggested_indicators": [],
-                    })
-                except Exception:
-                    pass
-            logger.info("KRU: wave2 built %d exam_items for response", len(exam_items))
+                    obec_indicators = get_obec_indicators(
+                        subject_area=None, grade_level=fb_grade, curriculum_year=None,
+                    )
+                    logger.info("KRU: wave2 fallback3 (grade-only) returned %d indicators", len(obec_indicators))
+                except Exception as e:
+                    logger.warning("KRU: wave2 fallback3 failed: %s", e)
+        logger.info("KRU: wave2 total obec_indicators resolved=%d", len(obec_indicators))
 
-        # 6b. Post-extraction: map each exam item to OBEC indicators (separate LLM pass)
         if exam_items and obec_indicators:
             try:
                 indicator_list_short = "\n".join(
@@ -1841,7 +2078,7 @@ async def scan_assessment_wave2(
                     f"=== ตัวชี้วัด OBEC ===\n{indicator_list_short}\n\n"
                     f"=== ข้อสอบ ===\n{items_summary}\n\n"
                     "ตอบกลับเป็น JSON object เท่านั้น:\n"
-                    '{ "mappings": [ { "question_number": 1, "indicators": ["indicator_number1", "indicator_number2"] } ] }'
+                    '{ "mappings": [ { "question_number": 1, "indicators": ["i1", "i2"] } ] }'
                 )
                 raw_map = await llm.chat([
                     {"role": "system", "content": "You are an expert Thai educational curriculum analyst. Respond only with valid JSON."},
@@ -1861,40 +2098,66 @@ async def scan_assessment_wave2(
             except Exception as e:
                 logger.warning("KRU: wave2 indicator mapping pass failed: %s", e)
 
-        obec_coverage = None
-        if isinstance(coverage_result, dict) and not isinstance(coverage_result, Exception):
-            ai_indicators = coverage_result.get("indicators", [])
-            result_indicators = []
-            for ind in obec_indicators:
-                ai_match = next(
-                    (a for a in ai_indicators if a.get("indicator_number") == ind["indicator_number"]),
-                    None,
-                )
-                result_indicators.append({
-                    "indicator_number": ind["indicator_number"],
-                    "indicator_description": ind["indicator_description"],
-                    "standard_code": ind["standard_code"],
-                    "status": ai_match.get("status", "missing") if ai_match else "missing",
-                    "confidence": float(ai_match.get("confidence", 0.0)) if ai_match else 0.0,
-                    "matched_question": ai_match.get("matched_question") if ai_match else None,
-                })
-            total = len(result_indicators)
-            covered = sum(1 for r in result_indicators if r["status"] == "covered")
-            partial = sum(1 for r in result_indicators if r["status"] == "partial")
-            missing = total - covered - partial
+        # Build obec_coverage from resolved indicators
+        if obec_indicators:
             obec_coverage = {
-                "indicators": result_indicators,
-                "total": total,
-                "covered": covered,
-                "partial": partial,
-                "missing": missing,
-                "ai_suggestion": coverage_result.get("ai_suggestion", ""),
+                "indicators": [
+                    {
+                        "id": ind.get("indicator_group_id") or ind.get("id"),
+                        "indicator_group_id": ind.get("indicator_group_id"),
+                        "indicator_number": ind.get("indicator_number"),
+                        "indicator_description": ind.get("indicator_description"),
+                        "standard_code": ind.get("standard_code"),
+                        "subject": ind.get("subject_area") or ind.get("subject"),
+                        "grade": ind.get("grade_level") or ind.get("grade"),
+                    }
+                    for ind in obec_indicators
+                ],
+                "total_indicators": len(obec_indicators),
+                "mapped_items": len([it for it in exam_items if it.get("suggested_indicators")]),
             }
+            logger.info("KRU: wave2 obec_coverage built with %d indicators, %d mapped items", len(obec_indicators), obec_coverage["mapped_items"])
+        else:
+            logger.warning("KRU: wave2 no obec_indicators to build coverage")
+
+        # 9. Update ExamBatch with results
+        batch.status = "completed"
+        batch.total_items_extracted = len(exam_items)
+        batch.raw_llm_response = llm_result
+        batch.completed_at = datetime.now(timezone.utc)
+        await db.flush()
+
+        # 10. Persist extracted items to DB if document_id and lesson_plan_id provided
+        saved_to_db = 0
+        if document_id and lesson_plan_id and exam_items:
+            try:
+                saved_to_db = await _save_wave2_exam_items(
+                    db, exam_items, lesson_plan_id, document_id,
+                    batch_id=batch_id, common_choices=common_choices,
+                    obec_coverage=obec_coverage,
+                )
+                logger.info(
+                    "KRU: wave2 auto-saved %d items for document_id=%s lesson_plan_id=%s batch_id=%s",
+                    saved_to_db, document_id, lesson_plan_id, batch_id
+                )
+            except Exception as e:
+                logger.warning("KRU: wave2 auto-save failed: %s", e)
+
+        await db.commit()
 
         return {
             "exam_items": exam_items,
             "obec_coverage": obec_coverage,
             "total_items_extracted": len(exam_items),
+            "saved_to_db": saved_to_db,
+            "batch_id": batch_id,
+            "llm_usage": {
+                "prompt_tokens": prompt_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "estimated_cost_usd": round(total_cost_usd, 6),
+                "estimated_cost_thb": round(total_cost_thb, 4),
+            },
         }
 
     finally:
@@ -1902,6 +2165,329 @@ async def scan_assessment_wave2(
             os.unlink(tmp_path)
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Schema v1.2 — Manual Image Attachment
+# ---------------------------------------------------------------------------
+
+@router.patch("/assessment-items/{item_id}/attach-image")
+async def attach_image_to_assessment_item(
+    item_id: str,
+    payload: AttachImageRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """
+    Manually attach an image to an assessment item.
+    Replaces automatic image detection — the user uploads/links an image
+    that should be associated with the question.
+    """
+    try:
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid item_id format")
+
+    res = await db.execute(select(AssessmentItem).where(AssessmentItem.id == item_uuid))
+    item = res.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Assessment item not found")
+
+    if payload.parent_image_b64:
+        item.parent_image_b64 = payload.parent_image_b64
+    if payload.parent_image_url:
+        item.parent_image_url = payload.parent_image_url
+    if payload.parent_context_type:
+        item.parent_context_type = payload.parent_context_type
+    item.has_parent_context = True
+
+    await db.commit()
+
+    return {
+        "id": str(item.id),
+        "has_parent_context": item.has_parent_context,
+        "parent_context_type": item.parent_context_type,
+        "parent_image_url": item.parent_image_url,
+        "message": "Image attached successfully",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Schema v1.2 — Decoupled Taxonomy Analysis with Caching
+# ---------------------------------------------------------------------------
+
+@router.post("/assessment-items/{batch_id}/analyze-taxonomy")
+async def analyze_taxonomy(
+    batch_id: str,
+    payload: AnalyzeTaxonomyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> AnalyzeTaxonomyResponse:
+    """
+    Decoupled taxonomy analysis (Bloom + OBEC) for all assessment items
+    in a given exam batch. Uses SHA256 question_body_hash for caching.
+    Cache hits cost 0 THB; cache misses call the LLM.
+    """
+    try:
+        batch_uuid = uuid.UUID(batch_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid batch_id format")
+
+    # Fetch all assessment items for this batch
+    res = await db.execute(
+        select(AssessmentItem)
+        .where(and_(
+            AssessmentItem.extraction_batch_id == batch_uuid,
+            AssessmentItem.is_active == True,
+        ))
+        .order_by(AssessmentItem.question_no)
+    )
+    items = res.scalars().all()
+
+    if not items:
+        raise HTTPException(status_code=404, detail="No assessment items found for this batch")
+
+    # Resolve LLM provider
+    try:
+        from app.services.llm.factory import get_provider
+        provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+            db, current_user.id
+        )
+        provider_name = _enum_val(provider)
+        provider_config = _build_provider_config(
+            provider_name, model, api_key_encrypted, base_url
+        )
+        llm = get_provider(provider_name, provider_config)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
+
+    cache_hits = 0
+    cache_misses = 0
+    total_cost_usd = 0.0
+    results: List[TaxonomyResultItem] = []
+
+    for item in items:
+        q_body = (item.question_body or "").strip()
+        if not q_body:
+            continue
+
+        q_hash = hashlib.sha256(q_body.encode("utf-8")).hexdigest()
+
+        # Check cache (unless force_refresh)
+        cached = None
+        if not payload.force_refresh:
+            cache_res = await db.execute(
+                select(TaxonomyCache).where(TaxonomyCache.question_body_hash == q_hash)
+            )
+            cached = cache_res.scalar_one_or_none()
+
+        if cached:
+            cache_hits += 1
+            results.append(TaxonomyResultItem(
+                question_no=str(item.question_no) if item.question_no else None,
+                question_body_hash=q_hash,
+                bloom_level=cached.bloom_level or "understand",
+                obec_indicators=cached.obec_indicators or [],
+                source=cached.source,
+            ))
+            # Update item with cached taxonomy
+            item.bloom_level = cached.bloom_level
+            item.obec_indicators = cached.obec_indicators
+        else:
+            cache_misses += 1
+            # LLM call for taxonomy analysis
+            taxonomy_prompt = (
+                f"Question: {q_body}\n\n"
+                "Analyze this exam question and return JSON:\n"
+                '{"bloom_level": "remember|understand|apply|analyze|evaluate|create", "obec_indicators": ["indicator_code1", ...]}'
+            )
+            try:
+                raw_tax = await llm.chat(
+                    messages=[
+                        {"role": "system", "content": "You are an expert educational taxonomy analyst. Respond only with valid JSON."},
+                        {"role": "user", "content": taxonomy_prompt},
+                    ],
+                    timeout=30.0,
+                    max_output_tokens=200,
+                    temperature=0.1,
+                )
+                tax_data = _parse_llm_json(raw_tax)
+                bloom = tax_data.get("bloom_level", "understand")
+                obec_inds = tax_data.get("obec_indicators", [])
+                if not isinstance(obec_inds, list):
+                    obec_inds = []
+
+                # Log usage
+                tax_usage = getattr(llm, 'last_usage_metadata', {})
+                tax_prompt_tok = tax_usage.get("promptTokenCount", 0)
+                tax_output_tok = tax_usage.get("candidatesTokenCount", 0)
+                tax_cost = tax_prompt_tok * (0.10 / 1_000_000) + tax_output_tok * (0.40 / 1_000_000)
+                total_cost_usd += tax_cost
+
+                # Log LLM usage
+                tax_log = LLMUsageLog(
+                    user_id=current_user.id,
+                    exam_batch_id=batch_uuid,
+                    provider=provider_name,
+                    model=model,
+                    task_type="taxonomy_analysis",
+                    prompt_tokens=tax_prompt_tok,
+                    output_tokens=tax_output_tok,
+                    total_tokens=tax_usage.get("totalTokenCount", 0),
+                    estimated_cost_usd=round(tax_cost, 6),
+                    estimated_cost_thb=round(tax_cost * 36.5, 4),
+                    success=True,
+                )
+                db.add(tax_log)
+
+                # Save to cache
+                cache_entry = TaxonomyCache(
+                    question_body_hash=q_hash,
+                    bloom_level=bloom,
+                    obec_indicators=obec_inds,
+                    source="LLM_ANALYSIS",
+                    llm_model=model,
+                )
+                db.add(cache_entry)
+
+                # Update item
+                item.bloom_level = bloom
+                item.obec_indicators = obec_inds
+
+                results.append(TaxonomyResultItem(
+                    question_no=str(item.question_no) if item.question_no else None,
+                    question_body_hash=q_hash,
+                    bloom_level=bloom,
+                    obec_indicators=obec_inds,
+                    source="LLM_ANALYSIS",
+                ))
+            except Exception as e:
+                logger.warning("KRU: taxonomy analysis failed for item %s: %s", item.id, e)
+                results.append(TaxonomyResultItem(
+                    question_no=str(item.question_no) if item.question_no else None,
+                    question_body_hash=q_hash,
+                    bloom_level="understand",
+                    obec_indicators=[],
+                    source="FALLBACK",
+                ))
+
+    await db.commit()
+
+    total_cost_thb = total_cost_usd * 36.5
+
+    return AnalyzeTaxonomyResponse(
+        batch_id=batch_id,
+        total_questions=len(items),
+        cache_hits=cache_hits,
+        cache_misses=cache_misses,
+        results=results,
+        estimated_cost_usd=round(total_cost_usd, 6),
+        estimated_cost_thb=round(total_cost_thb, 4),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schema v1.2 — LLM Usage Summary (Admin)
+# ---------------------------------------------------------------------------
+
+@router.get("/llm-usage-summary")
+async def get_llm_usage_summary(
+    days: int = Query(30, description="Number of days to look back"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> LLMUsageSummaryResponse:
+    """
+    Admin endpoint: Get LLM usage telemetry summary for billing monitoring.
+    Aggregates by task_type and provider, with recent request details.
+    """
+    cutoff = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    from datetime import timedelta
+    cutoff = cutoff - timedelta(days=days)
+
+    # Total aggregates
+    total_res = await db.execute(
+        select(
+            func.count(LLMUsageLog.id).label("total_requests"),
+            func.coalesce(func.sum(LLMUsageLog.prompt_tokens), 0).label("total_prompt_tokens"),
+            func.coalesce(func.sum(LLMUsageLog.output_tokens), 0).label("total_output_tokens"),
+            func.coalesce(func.sum(LLMUsageLog.total_tokens), 0).label("total_tokens"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_usd), 0).label("total_cost_usd"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_thb), 0).label("total_cost_thb"),
+        ).where(LLMUsageLog.created_at >= cutoff)
+    )
+    totals = total_res.one()
+
+    # By task_type
+    task_res = await db.execute(
+        select(
+            LLMUsageLog.task_type,
+            func.count(LLMUsageLog.id).label("requests"),
+            func.coalesce(func.sum(LLMUsageLog.total_tokens), 0).label("tokens"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_usd), 0).label("cost_usd"),
+        ).where(LLMUsageLog.created_at >= cutoff)
+        .group_by(LLMUsageLog.task_type)
+    )
+    by_task_type = {}
+    for row in task_res:
+        by_task_type[row.task_type] = {
+            "requests": row.requests,
+            "tokens": row.tokens,
+            "cost_usd": float(row.cost_usd),
+        }
+
+    # By provider
+    provider_res = await db.execute(
+        select(
+            LLMUsageLog.provider,
+            func.count(LLMUsageLog.id).label("requests"),
+            func.coalesce(func.sum(LLMUsageLog.total_tokens), 0).label("tokens"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_usd), 0).label("cost_usd"),
+        ).where(LLMUsageLog.created_at >= cutoff)
+        .group_by(LLMUsageLog.provider)
+    )
+    by_provider = {}
+    for row in provider_res:
+        by_provider[row.provider] = {
+            "requests": row.requests,
+            "tokens": row.tokens,
+            "cost_usd": float(row.cost_usd),
+        }
+
+    # Recent requests
+    recent_res = await db.execute(
+        select(LLMUsageLog)
+        .where(LLMUsageLog.created_at >= cutoff)
+        .order_by(LLMUsageLog.created_at.desc())
+        .limit(20)
+    )
+    recent = []
+    for log in recent_res.scalars():
+        recent.append({
+            "id": str(log.id),
+            "provider": log.provider,
+            "model": log.model,
+            "task_type": log.task_type,
+            "prompt_tokens": log.prompt_tokens,
+            "output_tokens": log.output_tokens,
+            "total_tokens": log.total_tokens,
+            "estimated_cost_usd": float(log.estimated_cost_usd) if log.estimated_cost_usd else 0,
+            "success": log.success,
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        })
+
+    return LLMUsageSummaryResponse(
+        total_requests=totals.total_requests or 0,
+        total_prompt_tokens=totals.total_prompt_tokens or 0,
+        total_output_tokens=totals.total_output_tokens or 0,
+        total_tokens=totals.total_tokens or 0,
+        total_cost_usd=float(totals.total_cost_usd or 0),
+        total_cost_thb=float(totals.total_cost_thb or 0),
+        by_task_type=by_task_type,
+        by_provider=by_provider,
+        recent_requests=recent,
+    )
 
 
 @router.post("/academic-contexts", status_code=status.HTTP_201_CREATED)
@@ -1930,6 +2516,26 @@ async def create_academic_context(
     await db.commit()
     await db.refresh(ctx)
 
+    # Create a dedicated project for this course so uploaded documents are scoped per course
+    project = Project(
+        name=f"KRU - {payload.name}",
+        description=f"Project for course {payload.name}",
+        owner_id=current_user.id,
+        plugin_type="kru",
+    )
+    db.add(project)
+    await db.commit()
+    await db.refresh(project)
+    ctx.project_id = project.id
+    await db.commit()
+    await db.refresh(ctx)
+
+    logging.info(
+        "[ID-VALIDATION] create_academic_context: ctx_id=%s project_id=%s stored_in=academic_contexts,projects",
+        ctx.id,
+        project.id,
+    )
+
     return {
         "id": str(ctx.id),
         "name": ctx.name,
@@ -1938,6 +2544,7 @@ async def create_academic_context(
         "grade_level": ctx.grade_level,
         "semester": ctx.semester,
         "academic_year": ctx.academic_year,
+        "project_id": str(ctx.project_id) if ctx.project_id else None,
         "created_at": ctx.created_at.isoformat() if ctx.created_at else None,
     }
 
@@ -1969,6 +2576,22 @@ async def get_academic_contexts(
     res = await db.execute(q.order_by(AcademicContext.created_at.desc()))
     contexts = res.scalars().all()
 
+    # Ensure every academic context has a dedicated project for document scoping
+    for c in contexts:
+        if not c.project_id:
+            project = Project(
+                name=f"KRU - {c.name}",
+                description=f"Project for course {c.name}",
+                owner_id=current_user.id,
+                plugin_type="kru",
+            )
+            db.add(project)
+            await db.commit()
+            await db.refresh(project)
+            c.project_id = project.id
+            await db.commit()
+            await db.refresh(c)
+
     items = []
     for c in contexts:
         # Count lesson plans for this context (only active)
@@ -1992,6 +2615,51 @@ async def get_academic_contexts(
         )
         verified_lp_count = verified_lp_count_res.scalar() or 0
 
+        # Count exam documents for this context (through project_id)
+        total_exam_docs = 0
+        saved_exam_docs = 0
+        if c.project_id:
+            total_res = await db.execute(
+                select(func.count(Document.id))
+                .where(and_(
+                    Document.project_id == c.project_id,
+                    Document.is_deleted == False,
+                    or_(
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == True,
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == 1,
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == 'true'
+                    )
+                ))
+            )
+            total_exam_docs = total_res.scalar() or 0
+
+            saved_res = await db.execute(
+                select(func.count(Document.id))
+                .where(and_(
+                    Document.project_id == c.project_id,
+                    Document.is_deleted == False,
+                    or_(
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == True,
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == 1,
+                        func.json_extract(Document.doc_metadata, '$.is_exam') == 'true'
+                    ),
+                    Document.processing_status.in_(["completed", "verified"])
+                ))
+            )
+            saved_exam_docs = saved_res.scalar() or 0
+
+        # Count student performances for this context (through lesson plans, only active)
+        performances_count_res = await db.execute(
+            select(func.count(StudentPerformance.id))
+            .join(LessonPlan, StudentPerformance.lesson_plan_id == LessonPlan.id)
+            .where(and_(
+                LessonPlan.academic_context_id == c.id,
+                LessonPlan.is_active == True,
+                StudentPerformance.is_active == True
+            ))
+        )
+        performances_count = performances_count_res.scalar() or 0
+
         items.append({
             "id": str(c.id),
             "name": c.name,
@@ -2002,9 +2670,13 @@ async def get_academic_contexts(
             "academic_year": c.academic_year,
             "class_size": c.class_size,
             "language_of_instruction": c.language_of_instruction,
+            "project_id": str(c.project_id) if c.project_id else None,
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "lesson_plans_count": lp_count,
             "verified_lesson_plans_count": verified_lp_count,
+            "assessments_count": total_exam_docs,
+            "saved_assessments_count": saved_exam_docs,
+            "student_performances_count": performances_count,
         })
 
     # Derived filter options for cascading dropdowns
@@ -2613,9 +3285,143 @@ async def get_learning_objectives(
     return {"items": items, "total": total, "page": page, "size": size}
 
 
+@router.post("/assessment-items/bulk")
+async def bulk_create_assessment_items(
+    payload: Dict[str, Any],
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """
+    Bulk upsert assessment items for a lesson plan.
+    Replaces existing active items for the lesson_plan_id with the new set.
+    Also marks the associated document as 'completed'.
+    """
+    await _inject_user_context(db, current_user.id)
+
+    lesson_plan_id = payload.get("lesson_plan_id")
+    academic_context_id = payload.get("academic_context_id")
+    document_id = payload.get("document_id")
+    items_data = payload.get("items", [])
+
+    if not lesson_plan_id:
+        raise HTTPException(status_code=422, detail="lesson_plan_id is required")
+    if not items_data:
+        raise HTTPException(status_code=422, detail="items array is required")
+
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    # Verify lesson plan exists
+    lp_res = await db.execute(select(LessonPlan).where(LessonPlan.id == lp_uuid))
+    lesson_plan = lp_res.scalar_one_or_none()
+    if not lesson_plan:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    # Soft-delete existing active assessment items for this lesson plan
+    await db.execute(
+        update(AssessmentItem)
+        .where(and_(
+            AssessmentItem.lesson_plan_id == lp_uuid,
+            AssessmentItem.is_active == True
+        ))
+        .values(is_active=False)
+    )
+
+    # Insert new assessment items
+    created = []
+    errors = []
+    # Map difficulty string to integer (1-5 scale)
+    DIFFICULTY_MAP = {
+        "easy": 2,
+        "medium": 3,
+        "hard": 4,
+        "1": 1,
+        "2": 2,
+        "3": 3,
+        "4": 4,
+        "5": 5,
+    }
+
+    for idx, item in enumerate(items_data):
+        try:
+            assess_type_val = item.get("assessment_type", "formative")
+            try:
+                assess_type = AssessmentType(assess_type_val)
+            except ValueError:
+                assess_type = AssessmentType("formative")
+
+            # Convert difficulty_level string to integer
+            diff_val = item.get("difficulty_level")
+            if isinstance(diff_val, str):
+                diff_val = DIFFICULTY_MAP.get(diff_val.lower(), 3)  # Default to medium (3)
+            elif diff_val is None:
+                diff_val = 3  # Default to medium
+            try:
+                diff_val = int(diff_val)
+            except (ValueError, TypeError):
+                diff_val = 3  # Default to medium if conversion fails
+
+            ai = AssessmentItem(
+                lesson_plan_id=lp_uuid,
+                document_id=document_id if document_id else None,  # SQLite: store as string
+                teacher_id=lesson_plan.teacher_id,
+                title=item.get("title", f"Question {idx + 1}"),
+                description=item.get("description"),
+                assessment_type=assess_type,
+                question_text=item.get("question_text"),
+                question_type=item.get("question_type"),
+                options=item.get("options"),
+                correct_answer=item.get("correct_answer"),
+                scoring_rubric=item.get("scoring_rubric"),
+                max_points=float(item.get("max_points", 1.0)),
+                difficulty_level=diff_val,
+                cognitive_demand=item.get("cognitive_demand"),
+                content_area=item.get("content_area"),
+                curriculum_standards=item.get("curriculum_standards", []),
+                assessed_skills=item.get("assessed_skills", []),
+                position_in_lesson=item.get("position_in_lesson", idx + 1),
+                is_active=True,
+            )
+            db.add(ai)
+            created.append(ai)
+        except Exception as e:
+            error_msg = f"Failed to create assessment item {idx}: {str(e)}"
+            logging.warning(error_msg)
+            errors.append({"index": idx, "message": str(e)})
+            continue
+
+    await db.flush()
+
+    # Update document status to completed if document_id provided
+    if document_id:
+        try:
+            doc_uuid = uuid.UUID(document_id)
+            doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+            doc = doc_res.scalar_one_or_none()
+            if doc:
+                doc.processing_status = "completed"
+        except (ValueError, Exception) as e:
+            logging.warning(f"Failed to update document status: {e}")
+
+    await db.commit()
+
+    return {
+        "saved": len(created),
+        "total": len(items_data),
+        "errors": errors if errors else None,
+        "lesson_plan_id": lesson_plan_id,
+        "document_id": document_id,
+        "message": f"Successfully saved {len(created)} assessment items",
+    }
+
+
 @router.get("/assessment-items")
 async def get_assessment_items(
     lesson_plan_id: Optional[str] = Query(None),
+    document_id: Optional[str] = Query(None),
+    academic_context_id: Optional[str] = Query(None),
     assessment_type: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
@@ -2632,6 +3438,46 @@ async def get_assessment_items(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
+    # Cross-document contamination guard: if both lesson_plan_id and document_id
+    # are provided, verify the document is actually associated with this lesson plan.
+    # If not, drop the lesson_plan_id filter and use document_id only.
+    if document_id:
+        # document_id column is String(36) in the model; compare as string on both SQLite and PostgreSQL
+        try:
+            validated_doc_uuid = uuid.UUID(document_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid document_id")
+
+        if lesson_plan_id:
+            link_check = await db.execute(
+                select(func.count(AssessmentItem.id)).where(
+                    AssessmentItem.document_id == document_id,
+                    AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id),
+                    AssessmentItem.is_active == True,
+                )
+            )
+            linked_count = link_check.scalar() or 0
+            if linked_count == 0:
+                logger.warning(
+                    "[getAssessmentItems] cross-document contamination risk: "
+                    "document_id=%s has no items linked to lesson_plan_id=%s. "
+                    "Dropping lesson_plan_id filter and using document_id only.",
+                    document_id,
+                    lesson_plan_id,
+                )
+                lesson_plan_id = None
+                q = select(AssessmentItem).where(AssessmentItem.is_active == True)
+
+        q = q.where(AssessmentItem.document_id == document_id)
+
+    if academic_context_id:
+        try:
+            ctx_uuid = uuid.UUID(academic_context_id)
+            q = q.join(LessonPlan, AssessmentItem.lesson_plan_id == LessonPlan.id)
+            q = q.where(LessonPlan.academic_context_id == ctx_uuid)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid academic_context_id")
+
     if assessment_type:
         try:
             q = q.where(AssessmentItem.assessment_type == AssessmentType(assessment_type))
@@ -2640,6 +3486,12 @@ async def get_assessment_items(
 
     total_res = await db.execute(select(func.count()).select_from(q.subquery()))
     total = total_res.scalar() or 0
+
+    logging.info(
+        "[getAssessmentItems] document_id=%s total=%d",
+        document_id,
+        total,
+    )
 
     q = q.order_by(AssessmentItem.position_in_lesson).offset((page - 1) * size).limit(size)
     res = await db.execute(q)
@@ -2656,22 +3508,53 @@ async def get_assessment_items(
             "question_text": a.question_text,
             "question_type": a.question_type,
             "options": a.options,
+            "choices": getattr(a, 'choices', None) or a.options,
             "correct_answer": a.correct_answer,
             "scoring_rubric": a.scoring_rubric,
             "max_points": a.max_points,
             "difficulty_level": a.difficulty_level,
             "estimated_time_minutes": a.estimated_time_minutes,
             "cognitive_demand": a.cognitive_demand,
+            "bloom_level": getattr(a, 'bloom_level', None) or a.cognitive_demand,
             "curriculum_standards": a.curriculum_standards,
             "assessed_skills": a.assessed_skills,
             "extraction_confidence": a.extraction_confidence,
             "position_in_lesson": a.position_in_lesson,
             "created_at": a.created_at.isoformat() if a.created_at else None,
+            "question_no": getattr(a, 'question_no', None),
+            "question_body": getattr(a, 'question_body', None) or a.question_text,
+            "choices_reference": getattr(a, 'choices_reference', None),
+            "associated_objects": getattr(a, 'associated_objects', None),
+            "question_type_v2": getattr(a, 'question_type_v2', None),
         }
         for a in items_db
     ]
 
-    return {"items": items, "total": total, "page": page, "size": size}
+    # Include obec_coverage from document metadata if document_id is provided
+    obec_coverage = None
+    if document_id:
+        try:
+            doc_uuid = uuid.UUID(document_id)
+            doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+            doc = doc_res.scalar_one_or_none()
+            if doc and doc.doc_metadata:
+                obec_coverage = doc.doc_metadata.get("obec_coverage")
+                logger.info("KRU: get_assessment_items - doc found=%s, doc_metadata_keys=%s", doc is not None, list(doc.doc_metadata.keys()) if doc.doc_metadata else None)
+            else:
+                logger.warning("KRU: get_assessment_items - doc not found or no metadata, doc=%s, has_metadata=%s", doc is not None, doc.doc_metadata is not None if doc else False)
+        except Exception as e:
+            logging.warning(f"Failed to load obec_coverage from document metadata: {e}")
+
+    # Diagnostic: Log what's being returned
+    logger.info(
+        "KRU: get_assessment_items - document_id=%s, items_count=%d, obec_coverage_present=%s, sample_item=%s",
+        document_id,
+        len(items),
+        bool(obec_coverage),
+        items[0] if items else "(empty)"
+    )
+
+    return {"items": items, "total": total, "page": page, "size": size, "obec_coverage": obec_coverage}
 
 
 @router.get("/student-performances")
@@ -2814,15 +3697,55 @@ async def get_sro_relationships(
     for r in rels:
         rtype = r.relationship_type
         type_counts[rtype] = type_counts.get(rtype, 0) + 1
-        type_confidence.setdefault(rtype, []).append(r.confidence_score or 0)
+        type_confidence.setdefault(rtype, []).append(r.confidence_score or r.relationship_strength or 0.0)
 
     alignment_scores = {
         rtype: round(sum(scores) / len(scores), 3)
         for rtype, scores in type_confidence.items()
+        if scores
     }
 
-    items = [
-        {
+    # Resolve entity names for subject/object representation
+    entity_names = {}
+    ids_by_type = {}
+    for r in rels:
+        if r.source_entity_type and r.source_entity_id:
+            ids_by_type.setdefault(r.source_entity_type, set()).add(r.source_entity_id)
+        if r.target_entity_type and r.target_entity_id:
+            ids_by_type.setdefault(r.target_entity_type, set()).add(r.target_entity_id)
+
+    for etype, eids in ids_by_type.items():
+        if not eids:
+            continue
+        list_ids = list(eids)
+        try:
+            if etype == "lesson_plan":
+                res_lp = await db.execute(select(LessonPlan.id, LessonPlan.title).where(LessonPlan.id.in_(list_ids)))
+                for lp_id, lp_title in res_lp.all():
+                    entity_names[(etype, lp_id)] = lp_title
+            elif etype in ("learning_objective", "objective"):
+                res_lo = await db.execute(select(LearningObjective.id, LearningObjective.title).where(LearningObjective.id.in_(list_ids)))
+                for lo_id, lo_title in res_lo.all():
+                    entity_names[(etype, lo_id)] = lo_title
+            elif etype in ("assessment_item", "assessment"):
+                res_ai = await db.execute(select(AssessmentItem.id, AssessmentItem.title).where(AssessmentItem.id.in_(list_ids)))
+                for ai_id, ai_title in res_ai.all():
+                    entity_names[(etype, ai_id)] = ai_title
+            elif etype == "student":
+                res_st = await db.execute(select(Student.id, Student.first_name, Student.last_name).where(Student.id.in_(list_ids)))
+                for st_id, first_name, last_name in res_st.all():
+                    entity_names[(etype, st_id)] = f"{first_name} {last_name}"
+        except Exception as e:
+            logger.warning("Error resolving entity names for type %s: %s", etype, str(e))
+
+    items = []
+    sros = []
+    for r in rels:
+        source_name = entity_names.get((r.source_entity_type, r.source_entity_id)) or f"{r.source_entity_type} ({str(r.source_entity_id)[:8]})"
+        target_name = entity_names.get((r.target_entity_type, r.target_entity_id)) or f"{r.target_entity_type} ({str(r.target_entity_id)[:8]})"
+        confidence_val = r.confidence_score if r.confidence_score is not None else (r.relationship_strength if r.relationship_strength is not None else 1.0)
+        
+        items.append({
             "id": str(r.id),
             "source_entity_type": r.source_entity_type,
             "source_entity_id": str(r.source_entity_id),
@@ -2836,12 +3759,21 @@ async def get_sro_relationships(
             "subject_area": r.subject_area.value if r.subject_area and hasattr(r.subject_area, "value") else r.subject_area,
             "extraction_method": r.extraction_method,
             "created_at": r.created_at.isoformat() if r.created_at else None,
-        }
-        for r in rels
-    ]
+        })
+        
+        sros.append({
+            "id": str(r.id),
+            "subject": source_name,
+            "relationship_type": r.relationship_type,
+            "object": target_name,
+            "confidence": confidence_val,
+            "subject_type": r.source_entity_type,
+            "object_type": r.target_entity_type,
+        })
 
     return {
         "items": items,
+        "sros": sros,
         "total": total,
         "page": page,
         "size": size,

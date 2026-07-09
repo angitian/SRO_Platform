@@ -8,9 +8,16 @@ from typing import List, Dict, Any
 import httpx
 import json
 import logging
+import asyncio
+import random
 from app.services.llm.base import LLMProvider
 
 logger = logging.getLogger(__name__)
+
+# Transient HTTP status codes worth retrying (server overload / rate limit)
+_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+_MAX_RETRIES = 5
+_BASE_DELAY_SECONDS = 2.0
 
 
 class GeminiProvider(LLMProvider):
@@ -23,6 +30,7 @@ class GeminiProvider(LLMProvider):
             raise ValueError("Gemini API key is required")
         self.model = config.get("model", "gemini-2.5-flash-lite")
         self.base_url = config.get("base_url", "https://generativelanguage.googleapis.com/v1beta")
+        self.last_usage_metadata: Dict[str, Any] = {}
     
     def _convert_messages_to_gemini_format(self, messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
         """
@@ -102,12 +110,70 @@ class GeminiProvider(LLMProvider):
             logger.error(f"Error in Gemini extraction: {e}")
             raise
     
-    async def chat(self, messages: List[Dict[str, str]]) -> str:
+    async def _post_with_retry(
+        self,
+        url: str,
+        request_body: Dict[str, Any],
+        timeout: float = 60.0,
+    ) -> Dict[str, Any]:
+        """
+        POST to Gemini API with exponential backoff retry on transient errors
+        (429 rate limit, 500/502/503/504 server overload) so extraction jobs
+        survive temporary Gemini outages instead of failing outright.
+        """
+        last_exc: Exception = None
+        for attempt in range(1, _MAX_RETRIES + 1):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        url,
+                        headers={"Content-Type": "application/json"},
+                        json=request_body
+                    )
+                    response.raise_for_status()
+                    return response.json()
+            except httpx.HTTPStatusError as e:
+                last_exc = e
+                status_code = e.response.status_code if e.response is not None else None
+                if status_code in _RETRYABLE_STATUS_CODES and attempt < _MAX_RETRIES:
+                    delay = _BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 1)
+                    logger.warning(
+                        "Gemini API returned %s (attempt %d/%d). Retrying in %.1fs...",
+                        status_code, attempt, _MAX_RETRIES, delay
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as e:
+                last_exc = e
+                if attempt < _MAX_RETRIES:
+                    delay = _BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 1)
+                    logger.warning(
+                        "Gemini API network error (%s) on attempt %d/%d. Retrying in %.1fs...",
+                        e, attempt, _MAX_RETRIES, delay
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("Gemini API request failed with no exception captured")
+
+    async def chat(
+        self,
+        messages: List[Dict[str, str]],
+        timeout: float = 60.0,
+        max_output_tokens: int = 2000,
+        temperature: float = 0.7,
+    ) -> str:
         """
         Chat with Gemini API
         
         Args:
             messages: List of message dictionaries with 'role' and 'content'
+            timeout: Request timeout in seconds
+            max_output_tokens: Maximum output tokens
+            temperature: Sampling temperature
         
         Returns:
             LLM response text
@@ -120,8 +186,8 @@ class GeminiProvider(LLMProvider):
             request_body = {
                 "contents": contents,
                 "generationConfig": {
-                    "temperature": 0.7,
-                    "maxOutputTokens": 2000,
+                    "temperature": temperature,
+                    "maxOutputTokens": max_output_tokens,
                     "responseMimeType": "application/json"
                 }
             }
@@ -135,14 +201,10 @@ class GeminiProvider(LLMProvider):
             # Build URL with API key
             url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
             
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                response = await client.post(
-                    url,
-                    headers={"Content-Type": "application/json"},
-                    json=request_body
-                )
-                response.raise_for_status()
-                data = response.json()
+            data = await self._post_with_retry(url, request_body, timeout=timeout)
+            
+            # Extract usage metadata
+            self.last_usage_metadata = data.get("usageMetadata", {})
             
             # Extract response text
             if "candidates" in data and len(data["candidates"]) > 0:

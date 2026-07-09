@@ -864,3 +864,65 @@ class VerifyLessonPlanRequest(BaseModel):
 class StudentUpdate(BaseModel):
     encrypted_name: Optional[str] = None
     encrypted_student_id: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Schema v1.2 — Exam Ingestion Pipeline
+# ---------------------------------------------------------------------------
+
+class AssociatedObject(BaseModel):
+    type: str = Field(..., description="image or equation")
+    id: str = Field(..., description="Object reference ID")
+
+
+class AttachImageRequest(BaseModel):
+    parent_image_b64: Optional[str] = Field(None, description="Base64-encoded image data")
+    parent_image_url: Optional[str] = Field(None, description="URL path to the image")
+    parent_context_type: Optional[str] = Field("image", description="Context type: image, mixed")
+
+
+class AnalyzeTaxonomyRequest(BaseModel):
+    force_refresh: bool = Field(False, description="Force LLM re-analysis even if cache exists")
+
+
+class TaxonomyResultItem(BaseModel):
+    question_no: Optional[str] = Field(None)
+    question_body_hash: str
+    bloom_level: str
+    obec_indicators: List[str] = Field(default_factory=list)
+    source: str = Field("LLM_ANALYSIS")
+
+
+class AnalyzeTaxonomyResponse(BaseModel):
+    batch_id: str
+    total_questions: int
+    cache_hits: int
+    cache_misses: int
+    results: List[TaxonomyResultItem] = Field(default_factory=list)
+    estimated_cost_usd: float = 0.0
+    estimated_cost_thb: float = 0.0
+
+
+class LLMUsageSummaryResponse(BaseModel):
+    total_requests: int = 0
+    total_prompt_tokens: int = 0
+    total_output_tokens: int = 0
+    total_tokens: int = 0
+    total_cost_usd: float = 0.0
+    total_cost_thb: float = 0.0
+    by_task_type: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    by_provider: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    recent_requests: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class ExamBatchResponse(BaseModel):
+    id: str
+    source_filename: str
+    status: str
+    pipeline_version: Optional[str] = None
+    layout_type: Optional[str] = None
+    total_items_extracted: Optional[int] = None
+    error_message: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None

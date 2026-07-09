@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import {
   BarChart,
@@ -14,7 +14,6 @@ import {
 } from "recharts";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
-import { useApi } from "@/lib/hooks/useApi";
 import { FilterContext } from "../analytics-dashboard";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -79,12 +78,38 @@ interface TabLessonPlanProps {
 
 export function TabLessonPlan({ courseId = "", filter }: TabLessonPlanProps) {
   const [hasTriedLoad, setHasTriedLoad] = useState(false);
-  const { data: alignRes, loading } = useApi(() => {
-    if (!courseId) return Promise.resolve(null);
+  const [alignRes, setAlignRes] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!courseId) {
+      setAlignRes(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
     setHasTriedLoad(true);
-    return kruApi.getCurriculumAlignment(courseId);
-  }, { silent: true, immediate: !!courseId });
+    kruApi.getCurriculumAlignment(courseId)
+      .then((res) => {
+        if (!cancelled) setAlignRes(res);
+      })
+      .catch((err) => {
+        console.error("Error loading alignment:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId]);
+
   const standards: CurriculumStandard[] = ((alignRes as any)?.data?.standards || []);
+
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const hasDiscrepancy = standards.some((s) => s.status === "fail");
   const failedStandards = standards.filter((s) => s.status === "fail");
@@ -184,20 +209,26 @@ export function TabLessonPlan({ courseId = "", filter }: TabLessonPlanProps) {
             <SrcBadge type="ai" />
           </div>
         </div>
-        <ResponsiveContainer width="100%" height={220}>
-          <BarChart data={CHART_DATA} barGap={4} barCategoryGap="30%">
-            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-            <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#64748b" }} />
-            <YAxis tick={{ fontSize: 11, fill: "#64748b" }} domain={[0, 100]} />
-            <Tooltip
-              contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0", fontSize: 12 }}
-            />
-            <Legend wrapperStyle={{ fontSize: 12 }} />
-            <Bar dataKey="ค่าเฉลี่ย" fill="#6366f1" radius={[4, 4, 0, 0]} />
-            <Bar dataKey="Alignment%" fill="#10b981" radius={[4, 4, 0, 0]} />
-            <Bar dataKey="ผ่านเกณฑ์%" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
+        <div className="w-full h-[220px] min-h-[220px] flex items-center justify-center">
+          {!mounted ? (
+            <div className="text-xs text-gray-400">กำลังโหลดแผนภูมิ...</div>
+          ) : (
+            <ResponsiveContainer width="99%" height="100%">
+              <BarChart data={CHART_DATA} barGap={4} barCategoryGap="30%">
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                <XAxis dataKey="name" tick={{ fontSize: 12, fill: "#64748b" }} />
+                <YAxis tick={{ fontSize: 11, fill: "#64748b" }} domain={[0, 100]} />
+                <Tooltip
+                  contentStyle={{ borderRadius: 12, border: "1px solid #e2e8f0", fontSize: 12 }}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Bar dataKey="ค่าเฉลี่ย" fill="#6366f1" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Alignment%" fill="#10b981" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="ผ่านเกณฑ์%" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
       </div>
 
       {/* Cross-Class Standards Detail Table */}

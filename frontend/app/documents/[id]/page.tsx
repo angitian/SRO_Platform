@@ -6,9 +6,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, Download, Share2, Printer, Archive, Edit, FileText, Users, Calendar, CheckCircle, AlertCircle, Tag, Plus, Loader2, Zap, RefreshCw } from "lucide-react";
+import { ArrowLeft, Download, Share2, Printer, Archive, Edit, FileText, Users, Calendar, CheckCircle, AlertCircle, Tag, Plus, Loader2, Zap, RefreshCw, Eye } from "lucide-react";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api/client";
+import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
+import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";
 
 interface ExtractionRun {
   id: string;
@@ -46,6 +48,31 @@ export default function DocumentDetailPage() {
   const [runsLoading, setRunsLoading] = useState(true);
   const [sros, setSros] = useState<any[]>([]);
   const [srosLoading, setSrosLoading] = useState(false);
+
+  // Preview States
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewQuestions, setPreviewQuestions] = useState<any[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+
+  const handlePreviewExam = async () => {
+    setIsPreviewOpen(true);
+    setPreviewLoading(true);
+    setPreviewError("");
+    setPreviewQuestions([]);
+    try {
+      const res = await apiFetch<{ items?: any[] }>(`/kru/assessment-items?document_id=${documentId}`);
+      if (res.items && res.items.length > 0) {
+        setPreviewQuestions(res.items);
+      } else {
+        setPreviewError("ยังไม่พบข้อมูลข้อสอบในระบบสำหรับเอกสารนี้");
+      }
+    } catch (err: any) {
+      setPreviewError(err?.message || "โหลดข้อมูลข้อสอบไม่สำเร็จ");
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   useEffect(() => {
     loadDocument();
@@ -222,6 +249,19 @@ export default function DocumentDetailPage() {
                         </div>
                       </div>
                     </div>
+                    {run.status === "completed" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePreviewExam();
+                        }}
+                      >
+                        <Eye className="h-4 w-4 mr-2" />
+                        ดูข้อสอบ
+                      </Button>
+                    )}
                     {run.status === "failed" && (
                       <Button
                         variant="outline"
@@ -284,6 +324,39 @@ export default function DocumentDetailPage() {
           </CardContent>
         </Card>
       )}
+      {/* Exam Preview Modal */}
+      <Modal open={isPreviewOpen} onOpenChange={setIsPreviewOpen}>
+        <ModalContent className="max-w-6xl w-[95vw] max-h-[90vh] overflow-hidden flex flex-col p-6">
+          <ModalHeader className="pb-4 border-b border-muted">
+            <ModalTitle className="text-xl flex items-center gap-2">
+              <FileText className="h-5 w-5 text-primary" />
+              ตัวอย่างข้อสอบจำลอง: {document?.file_name || document?.name}
+            </ModalTitle>
+          </ModalHeader>
+          
+          <div className="flex-1 overflow-y-auto mt-4 pr-1">
+            {previewLoading ? (
+              <div className="flex flex-col items-center justify-center py-20 gap-3">
+                <Loader2 className="h-10 w-10 animate-spin text-primary" />
+                <p className="text-sm text-muted-foreground">กำลังโหลดข้อสอบ...</p>
+              </div>
+            ) : previewError ? (
+              <div className="flex flex-col items-center justify-center py-20 text-center gap-3">
+                <AlertCircle className="h-12 w-12 text-amber-500" />
+                <div className="max-w-md">
+                  <h4 className="font-semibold text-base">ไม่พบรายการข้อสอบ</h4>
+                  <p className="text-sm text-muted-foreground mt-2">{previewError}</p>
+                </div>
+              </div>
+            ) : (
+              <ExamSheetRenderer 
+                initialQuestions={previewQuestions} 
+                examName={document?.file_name || "Exam Preview"}
+              />
+            )}
+          </div>
+        </ModalContent>
+      </Modal>
     </div>
   );
 }

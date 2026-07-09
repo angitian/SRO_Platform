@@ -2,6 +2,8 @@
 Document management endpoints for SRO App V2
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, Query, status, UploadFile, File, Form, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Any, Optional, List
@@ -14,6 +16,7 @@ from app.models.extraction_run import PluginType
 from app.models.user import User
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/")
@@ -59,7 +62,13 @@ async def upload_document(
         user_id=current_user.id,
         force_new=force_new
     )
-    
+
+    logger.info(
+        "[ID-VALIDATION] upload_document: document_id=%s project_id=%s stored_in=documents",
+        document.get("id"),
+        project_id,
+    )
+
     # Create extraction runs if plugin_types are provided
     if plugin_types:
         try:
@@ -88,9 +97,7 @@ async def upload_document(
                 document["extraction_runs"] = len(runs)
         except Exception as e:
             # Log error but don't fail the upload
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(f"Failed to create extraction runs: {e}")
+            logger.error("Failed to create extraction runs: %s", e)
     
     return document
 
