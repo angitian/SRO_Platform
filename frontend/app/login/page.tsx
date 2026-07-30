@@ -46,7 +46,7 @@ export default function LoginPage() {
       <div className="w-full max-w-md space-y-6">
         {/* Logo / Title */}
         <div className="text-center">
-          <h1 className="text-3xl font-bold tracking-tight">SRO App V2</h1>
+          <h1 className="text-3xl font-bold tracking-tight">SRO Platform V2</h1>
           <p className="text-muted-foreground mt-1">Intelligent Multi-Agent System</p>
         </div>
 

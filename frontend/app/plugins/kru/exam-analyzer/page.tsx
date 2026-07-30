@@ -12,6 +12,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { kruApi, AssessmentScanResponse } from "@/lib/kru-api";
 
+import { InDevelopmentBanner } from "@/components/kru/in-development-banner";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -39,7 +41,7 @@ interface AnalysisResult {
   ai_suggestion: string;
 }
 
-const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "ภาษาไทย", "สังคมศึกษา", "ภาษาต่างประเทศ", "ศิลปะ"];
+const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
 const GRADE_OPTIONS   = ["ป.1","ป.2","ป.3","ป.4","ป.5","ป.6","ม.1","ม.2","ม.3","ม.4","ม.5","ม.6"];
 
 // ---------------------------------------------------------------------------
@@ -201,6 +203,12 @@ export default function ExamAnalyzerPage() {
             อัปโหลดข้อสอบแล้ว AI จะตรวจว่าครอบคลุมตัวชี้วัด OBEC ครบหรือไม่
           </p>
         </div>
+
+        {/* Top Notice Box: In Development Banner */}
+        <InDevelopmentBanner
+          title="ประกาศแจ้งสถานะระบบ (Development Preview)"
+          message="หน้านี้อยู่ในช่วงระหว่างการเชื่อมโยงระบบประมวลผล (Development Preview) ท่านสามารถเข้าชมและทดลองวางโครงสร้างข้อสอบได้ แต่ฟังก์ชันการวิเคราะห์ผลด้วย AI จริงจะเปิดใช้งานเต็มรูปแบบในเวอร์ชันถัดไป"
+        />
 
         {/* Upload + config panel */}
         <Card className="mb-5 border shadow-sm">

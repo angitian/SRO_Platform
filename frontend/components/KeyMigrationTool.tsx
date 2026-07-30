@@ -35,23 +35,23 @@ export function KeyMigrationTool() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-muted-foreground">
         ย้ายข้อมูลนักเรียนจาก Teacher Key Mode → School Key Mode
         ครูทุกคนจะต้องใช้ School Key ร่วมกัน
       </p>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm">
+        <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-3 text-sm">
           {error}
         </div>
       )}
 
       {result && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
-          <p className="text-sm text-emerald-800 font-medium">
+        <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4">
+          <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium">
             ✅ Migration สำเร็จ: {result.students_migrated} คน
           </p>
-          <p className="text-xs text-emerald-600 mt-2">
+          <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-2">
             {result.message}
           </p>
         </div>
@@ -62,7 +62,7 @@ export function KeyMigrationTool() {
         value={schoolId}
         onChange={(e) => setSchoolId(e.target.value)}
         placeholder="School ID (UUID)"
-        className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"
+        className="w-full border border-input bg-transparent rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-ring outline-none"
       />
       <button
         onClick={handleMigrate}

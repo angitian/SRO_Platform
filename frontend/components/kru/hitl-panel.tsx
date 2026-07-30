@@ -57,13 +57,13 @@ export function HITLPanel({ contextTitle = "คณิตศาสตร์ ม.1
 
   return (
     <Card className="p-4 h-full">
-      <p className="text-xs font-semibold text-gray-500 uppercase mb-3">
+      <p className="text-xs font-semibold text-muted-foreground uppercase mb-3">
         🤖 AI Extraction & ตรวจสอบ
       </p>
 
       {/* Context Breadcrumb */}
-      <div className="bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-200 rounded-lg p-3 mb-4">
-        <p className="text-xs text-purple-700 font-medium flex items-center gap-1.5">
+      <div className="bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/30 dark:to-indigo-950/30 border border-purple-200 dark:border-purple-800 rounded-lg p-3 mb-4">
+        <p className="text-xs text-purple-700 dark:text-purple-400 font-medium flex items-center gap-1.5">
           <AlertCircle className="w-3.5 h-3.5" />
           {contextTitle}
         </p>
@@ -73,16 +73,16 @@ export function HITLPanel({ contextTitle = "คณิตศาสตร์ ม.1
         {/* Extracted Objectives */}
         {objectives.length > 0 && (
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-gray-500 uppercase">🤖 วัตถุประสงค์ที่ AI สกัดได้</p>
+            <p className="text-xs font-semibold text-muted-foreground uppercase">🤖 วัตถุประสงค์ที่ AI สกัดได้</p>
             {objectives.map((obj) => (
-              <div key={obj.id} className="bg-white border rounded-lg p-3">
+              <div key={obj.id} className="bg-card border border-border rounded-lg p-3">
                 <div className="flex items-center justify-between mb-1">
-                  <p className="font-medium text-sm">{obj.title}</p>
+                  <p className="font-medium text-sm text-foreground">{obj.title}</p>
                   <Badge variant="outline" className="text-xs">
                     {bloomLabel[obj.bloomLevel] || obj.bloomLevel}
                   </Badge>
                 </div>
-                <p className="text-xs text-gray-400">
+                <p className="text-xs text-muted-foreground">
                   ความมั่นใจ: {(obj.confidence * 100).toFixed(0)}%
                 </p>
               </div>
@@ -92,35 +92,35 @@ export function HITLPanel({ contextTitle = "คณิตศาสตร์ ม.1
 
         {/* Editable HITL Form */}
         <div className="space-y-3">
-          <p className="text-xs font-semibold text-gray-500 uppercase flex items-center gap-1.5">
+          <p className="text-xs font-semibold text-muted-foreground uppercase flex items-center gap-1.5">
             <FileText className="w-3.5 h-3.5" />
             แก้ไขและยืนยันข้อมูล
           </p>
 
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อแผนการสอน / ชุดข้อสอบ</label>
+            <label className="block text-xs font-medium text-muted-foreground mb-1">ชื่อแผนการสอน / ชุดข้อสอบ</label>
             <input
               type="text"
               value={formData.planTitle}
               onChange={(e) => setFormData({ ...formData, planTitle: e.target.value })}
               placeholder="เช่น บทที่ 1: จำนวนเต็ม"
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">วัตถุประสงค์รวม</label>
+            <label className="block text-xs font-medium text-muted-foreground mb-1">วัตถุประสงค์รวม</label>
             <textarea
               value={formData.objectives}
               onChange={(e) => setFormData({ ...formData, objectives: e.target.value })}
               placeholder="นักเรียนสามารถ..."
               rows={3}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
+              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1 flex items-center gap-1">
+            <label className="block text-xs font-medium text-muted-foreground mb-1 flex items-center gap-1">
               <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
               จุดแข็ง (Strengths)
             </label>
@@ -129,12 +129,12 @@ export function HITLPanel({ contextTitle = "คณิตศาสตร์ ม.1
               onChange={(e) => setFormData({ ...formData, strengths: e.target.value })}
               placeholder="จุดเด่นที่ AI วิเคราะห์ได้..."
               rows={2}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
+              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1 flex items-center gap-1">
+            <label className="block text-xs font-medium text-muted-foreground mb-1 flex items-center gap-1">
               <Target className="w-3.5 h-3.5 text-red-500" />
               จุดอ่อน (Weaknesses)
             </label>
@@ -148,13 +148,13 @@ export function HITLPanel({ contextTitle = "คณิตศาสตร์ ม.1
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1">เกณฑ์รูบริกส์ (Rubric Criteria)</label>
+            <label className="block text-xs font-medium text-muted-foreground mb-1">เกณฑ์รูบริกส์ (Rubric Criteria)</label>
             <textarea
               value={formData.rubricCriteria}
               onChange={(e) => setFormData({ ...formData, rubricCriteria: e.target.value })}
               placeholder="เกณฑ์การให้คะแนน..."
               rows={2}
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
+              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 resize-none"
             />
           </div>
         </div>

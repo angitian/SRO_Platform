@@ -8,7 +8,7 @@ interface KruLayoutProps {
 
 export function KruLayout({ children }: KruLayoutProps) {
   return (
-    <div className="h-screen bg-slate-50">
+    <div className="min-h-screen bg-background text-foreground transition-colors duration-200">
       {children}
     </div>
   );

@@ -59,19 +59,42 @@ export default function TeacherProfilePage() {
   const [saved, setSaved] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
 
-  // Load from localStorage on mount
+  // Load from backend database (fallback to localStorage) on mount
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
+    const fetchProfile = async () => {
       try {
-        const parsed = JSON.parse(stored);
-        setProfile(parsed);
-      } catch {
-        // ignore parse error
+        const res = await postgresApi.get("/teacher-profile/me");
+        if (res.data) {
+          const fetchedProfile: TeacherProfile = {
+            full_name: res.data.full_name || "",
+            teacher_code: res.data.teacher_code || "",
+            school_name: res.data.school_name || "",
+            school_id: res.data.school_id || "",
+            department: res.data.department || "",
+            academic_rank: res.data.academic_rank || "",
+          };
+          setProfile(fetchedProfile);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(fetchedProfile));
+          return;
+        }
+      } catch (err) {
+        console.error("Failed to fetch teacher profile from backend, checking localStorage:", err);
       }
-    } else {
-      setIsEditing(true); // Auto-edit mode if no profile exists
-    }
+
+      const stored = localStorage.getItem(STORAGE_KEY);
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          setProfile(parsed);
+        } catch {
+          // ignore parse error
+        }
+      } else {
+        setIsEditing(true); // Auto-edit mode if no profile exists
+      }
+    };
+
+    fetchProfile();
   }, []);
 
   const validate = (): boolean => {
@@ -116,6 +139,14 @@ export default function TeacherProfilePage() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
     setSaved(true);
     setIsEditing(false);
+
+    // Save/Update teacher profile in SRO DB
+    try {
+      await postgresApi.put("/teacher-profile/me", profile);
+      console.log("Teacher profile saved successfully in backend");
+    } catch (err) {
+      console.error("Failed to save teacher profile in backend:", err);
+    }
 
     // Also create KRU teacher profile
     try {
@@ -279,7 +310,7 @@ export default function TeacherProfilePage() {
                     className={errors.school_id ? "border-red-300 focus-visible:ring-red-200" : ""}
                   />
                   <div className="flex items-center justify-between mt-1">
-                    <span className="text-[10px] text-gray-400">
+                    <span className="text-xxs text-gray-400">
                       ความยาว: {profile.school_id.length}/10 หลัก
                     </span>
                     {errors.school_id && (

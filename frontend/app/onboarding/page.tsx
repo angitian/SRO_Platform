@@ -122,7 +122,7 @@ export default function OnboardingPage() {
         {/* Header with Skip Option */}
         <div className="flex items-center justify-between">
           <div className="text-center flex-1">
-            <h1 className="text-3xl font-bold tracking-tight">Welcome to SRO App V2</h1>
+            <h1 className="text-3xl font-bold tracking-tight">Welcome to SRO Platform V2</h1>
             <p className="text-muted-foreground mt-2">
               Let's set up your workspace to match your needs
             </p>

@@ -265,27 +265,27 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
               <div className="mb-4 border border-gray-200 rounded-xl overflow-hidden">
                 <button
                   onClick={() => setExamOpen((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2.5 bg-gray-50 hover:bg-gray-100 transition-colors text-left"
+                  className="w-full flex items-center justify-between px-3 py-2.5 bg-muted hover:bg-muted/80 transition-colors text-left"
                 >
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-gray-700">ชุดข้อสอบ</span>
-                    <span className="bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full font-medium">{selExams.length} เลือก</span>
+                    <span className="text-xs font-semibold text-foreground">ชุดข้อสอบ</span>
+                    <span className="bg-primary/10 text-primary text-xs px-2 py-0.5 rounded-full font-medium">{selExams.length} เลือก</span>
                   </div>
-                  {examOpen ? <ChevronUp className="w-3.5 h-3.5 text-gray-400" /> : <ChevronDown className="w-3.5 h-3.5 text-gray-400" />}
+                  {examOpen ? <ChevronUp className="w-3.5 h-3.5 text-muted-foreground" /> : <ChevronDown className="w-3.5 h-3.5 text-muted-foreground" />}
                 </button>
-                <div className="px-3 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1">
+                <div className="px-3 py-2 bg-background border-t border-input flex flex-wrap gap-1">
                   {selExams.map((id) => {
                     const ex = exams.find((e: any) => e.id === id);
                     return ex ? <Tag key={id} label={ex.name} onRemove={() => toggleExam(id)} /> : null;
                   })}
-                  {selExams.length === 0 && <span className="text-xs text-gray-400 italic">ยังไม่เลือก</span>}
+                  {selExams.length === 0 && <span className="text-xs text-muted-foreground italic">ยังไม่เลือก</span>}
                 </div>
                 {examOpen && (
-                  <div className="px-3 py-2 bg-white border-t border-gray-100 space-y-1 max-h-36 overflow-y-auto">
+                  <div className="px-3 py-2 bg-background border-t border-input space-y-1 max-h-36 overflow-y-auto">
                     {exams.map((ex: any) => (
-                      <label key={ex.id} className="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-colors">
-                        <input type="checkbox" checked={selExams.includes(ex.id)} onChange={() => toggleExam(ex.id)} className="w-3.5 h-3.5 accent-indigo-600 rounded" />
-                        <span className="text-sm text-gray-700 truncate">{ex.name}</span>
+                      <label key={ex.id} className="flex items-center gap-2 cursor-pointer hover:bg-accent px-2 py-1 rounded transition-colors">
+                        <input type="checkbox" checked={selExams.includes(ex.id)} onChange={() => toggleExam(ex.id)} className="w-3.5 h-3.5 accent-primary rounded" />
+                        <span className="text-sm text-foreground truncate">{ex.name}</span>
                       </label>
                     ))}
                   </div>
@@ -295,12 +295,12 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
               {/* Process Button */}
               <button
                 onClick={handleProcess}
-                className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md"
+                className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition-all shadow-sm"
               >
                 <BarChart2 className="w-4 h-4" /> ▶ ประมวลผล
               </button>
 
-              <hr className="my-4 border-gray-100" />
+              <hr className="my-4 border-border" />
 
             </div>
           </div>
@@ -312,30 +312,30 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
         {/* ── Loading State ── */}
         {loading && (
           <div className="space-y-6">
-            <div className="bg-white border rounded-2xl p-5">
-              <div className="h-6 bg-gray-200 rounded w-1/3 mb-4 animate-pulse"></div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <div className="h-6 bg-muted rounded w-1/3 mb-4 animate-pulse"></div>
               <div className="grid grid-cols-4 gap-4">
                 {[1, 2, 3, 4].map((i) => (
                   <div key={i} className="text-center">
-                    <div className="h-4 bg-gray-200 rounded w-16 mx-auto mb-2 animate-pulse"></div>
-                    <div className="h-8 bg-gray-200 rounded w-12 mx-auto animate-pulse"></div>
+                    <div className="h-4 bg-muted rounded w-16 mx-auto mb-2 animate-pulse"></div>
+                    <div className="h-8 bg-muted rounded w-12 mx-auto animate-pulse"></div>
                   </div>
                 ))}
               </div>
             </div>
-            <div className="bg-white border rounded-2xl p-5">
-              <div className="h-4 bg-gray-200 rounded w-1/4 mb-3 animate-pulse"></div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <div className="h-4 bg-muted rounded w-1/4 mb-3 animate-pulse"></div>
               <div className="flex gap-2">
                 {[1, 2, 3, 4, 5, 6].map((i) => (
-                  <div key={i} className="h-8 bg-gray-200 rounded w-24 animate-pulse"></div>
+                  <div key={i} className="h-8 bg-muted rounded w-24 animate-pulse"></div>
                 ))}
               </div>
             </div>
             {[1, 2, 3].map((i) => (
-              <div key={i} className="bg-white border rounded-2xl p-5">
-                <div className="h-6 bg-gray-200 rounded w-1/2 mb-4 animate-pulse"></div>
-                <div className="h-4 bg-gray-200 rounded w-full mb-2 animate-pulse"></div>
-                <div className="h-4 bg-gray-200 rounded w-3/4 animate-pulse"></div>
+              <div key={i} className="bg-card border border-border rounded-xl p-5">
+                <div className="h-6 bg-muted rounded w-1/2 mb-4 animate-pulse"></div>
+                <div className="h-4 bg-muted rounded w-full mb-2 animate-pulse"></div>
+                <div className="h-4 bg-muted rounded w-3/4 animate-pulse"></div>
               </div>
             ))}
           </div>
@@ -343,13 +343,13 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
 
         {/* ── Error State ── */}
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center">
-            <AlertTriangle className="w-12 h-12 text-red-500 mx-auto mb-3" />
-            <p className="text-lg font-semibold text-red-700 mb-2">ไม่สามารถโหลดข้อมูลได้</p>
-            <p className="text-sm text-red-600">{error}</p>
+          <div className="bg-destructive/10 border border-destructive/20 rounded-xl p-6 text-center">
+            <AlertTriangle className="w-12 h-12 text-destructive mx-auto mb-3" />
+            <p className="text-lg font-semibold text-destructive mb-2">ไม่สามารถโหลดข้อมูลได้</p>
+            <p className="text-sm text-destructive/80">{error}</p>
             <button 
               onClick={() => window.location.reload()}
-              className="mt-4 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+              className="mt-4 bg-destructive text-destructive-foreground px-4 py-2 rounded-lg text-sm font-semibold"
             >
               ลองใหม่
             </button>
@@ -380,15 +380,15 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
         {/* ── Report Header ── */}
         <div className="flex items-center justify-between mb-8">
           <div>
-            <div className="inline-flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white px-6 py-2 rounded-full text-sm font-semibold mb-4">
+            <div className="inline-flex items-center gap-2 bg-primary text-primary-foreground px-6 py-2 rounded-full text-sm font-semibold mb-4">
               รายงานวิเคราะห์ผลสัมฤทธิ์รายบุคคล (AI SRO Report)
             </div>
-            <h1 className="text-3xl font-bold text-gray-900 mb-1">ห้องเรียน {classroom}</h1>
-            <p className="text-gray-500 text-sm">{classroomData?.subject || 'คณิตศาสตร์'} · ปีการศึกษา {year} · ภาคเรียนที่ {semester} · จำนวนนักเรียน {classroomData?.students?.length || 0} คน</p>
+            <h1 className="text-3xl font-bold text-foreground mb-1">ห้องเรียน {classroom}</h1>
+            <p className="text-muted-foreground text-sm">{classroomData?.subject || 'คณิตศาสตร์'} · ปีการศึกษา {year} · ภาคเรียนที่ {semester} · จำนวนนักเรียน {classroomData?.students?.length || 0} คน</p>
           </div>
           <button
             onClick={() => router.push("/plugins/kru")}
-            className="flex items-center gap-2 text-sm font-semibold text-slate-700 bg-white border-2 border-slate-200 hover:border-blue-400 hover:text-blue-600 px-4 py-2.5 rounded-xl shadow-sm hover:shadow-md transition-all"
+            className="flex items-center gap-2 text-sm font-semibold text-foreground bg-card border border-border hover:bg-accent px-4 py-2.5 rounded-xl shadow-sm transition-all"
           >
             <ArrowLeft className="w-4 h-4" />
             กลับสู่หน้าหลัก
@@ -396,17 +396,17 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
         </div>
 
         {/* ── Classroom Summary Box ── */}
-        <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl p-5 mb-8">
-          <p className="text-xs font-semibold text-blue-700 uppercase mb-3">📊 สรุปภาพรวมห้องเรียน</p>
+        <div className="bg-muted/30 border border-border rounded-xl p-5 mb-8">
+          <p className="text-xs font-semibold text-muted-foreground uppercase mb-3">📊 สรุปภาพรวมห้องเรียน</p>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {[
-              { label: "จำนวนนักเรียน", value: `${classroomData?.students?.length || 0} คน`, color: "text-blue-700" },
-              { label: "คะแนนเฉลี่ย", value: `${avgScore}%`, color: "text-indigo-700" },
-              { label: "ผ่านเกณฑ์", value: `${passCount} คน (${classroomData?.students?.length ? Math.round(passCount / classroomData.students.length * 100) : 0}%)`, color: "text-emerald-700" },
-              { label: "กลุ่มเสี่ยง", value: `${riskCount} คน`, color: "text-red-700" },
+              { label: "จำนวนนักเรียน", value: `${classroomData?.students?.length || 0} คน`, color: "text-foreground" },
+              { label: "คะแนนเฉลี่ย", value: `${avgScore}%`, color: "text-indigo-600 dark:text-indigo-400" },
+              { label: "ผ่านเกณฑ์", value: `${passCount} คน (${classroomData?.students?.length ? Math.round(passCount / classroomData.students.length * 100) : 0}%)`, color: "text-emerald-600 dark:text-emerald-400" },
+              { label: "กลุ่มเสี่ยง", value: `${riskCount} คน`, color: "text-red-600 dark:text-red-400" },
             ].map((s) => (
               <div key={s.label} className="text-center">
-                <p className="text-xs text-gray-500 mb-1">{s.label}</p>
+                <p className="text-xs text-muted-foreground mb-1">{s.label}</p>
                 <p className={cn("text-lg font-bold", s.color)}>{s.value}</p>
               </div>
             ))}
@@ -414,8 +414,8 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
         </div>
 
         {/* ── Bloom Summary Badges ── */}
-        <div className="bg-white border rounded-2xl p-5 mb-8">
-          <p className="text-xs font-semibold text-gray-500 uppercase mb-3">🧠 อัตราผ่านเกณฑ์ Bloom{"'"}s Taxonomy ของห้อง</p>
+        <div className="bg-card border border-border rounded-xl p-5 mb-8">
+          <p className="text-xs font-semibold text-muted-foreground uppercase mb-3">🧠 อัตราผ่านเกณฑ์ Bloom{"'"}s Taxonomy ของห้อง</p>
           <div className="flex flex-wrap gap-2">
             {classroomData?.bloom_levels?.map((b: any) => (
               <span key={b.label} className={cn(
@@ -476,7 +476,7 @@ function ClassroomReportPageContent({ classroom }: { classroom: string }) {
                   <div className="bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <div className="w-5 h-5 bg-indigo-600 rounded flex items-center justify-center shrink-0">
-                        <span className="text-[10px] text-white font-bold">AI</span>
+                        <span className="text-xxs text-white font-bold">AI</span>
                       </div>
                       <p className="text-xs font-semibold text-indigo-700">🤖 AI Narrative Report — วิเคราะห์เชิงบรรยาย (SRO-Linked)</p>
                     </div>

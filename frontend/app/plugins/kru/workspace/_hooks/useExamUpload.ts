@@ -1,0 +1,288 @@
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
+
+export function useExamUpload(
+  course: any,
+  lessonPlansRaw: any[],
+  onSuccess: () => void
+) {
+  const examFileInputRef = useRef<HTMLInputElement>(null);
+  const [examFile, setExamFile] = useState<File | null>(null);
+  const [examUploading, setExamUploading] = useState(false);
+  const [examUploadError, setExamUploadError] = useState<string | null>(null);
+  const [examUploadSuccess, setExamUploadSuccess] = useState<string | null>(null);
+
+  // Scanning & Wave 2 state
+  const [examScanning, setExamScanning] = useState(false);
+  const [examScanResult, setExamScanResult] = useState<AssessmentScanResponse | null>(null);
+  const [examScanError, setExamScanError] = useState<string | null>(null);
+  const [editedScanFields, setEditedScanFields] = useState<Partial<AssessmentScanResponse>>({});
+  const [fieldSources, setFieldSources] = useState<Record<string, "exam" | "plan" | "course" | "manual">>({});
+
+  const [wave2Loading, setWave2Loading] = useState(false);
+  const [wave2Result, setWave2Result] = useState<{ exam_items: any[]; obec_coverage: any; saved_to_db?: number; total_items_extracted?: number } | null>(null);
+  const [wave2Error, setWave2Error] = useState<string | null>(null);
+
+  const [linkedPlanId, setLinkedPlanId] = useState<string | null>(null);
+  const [showPlanSelectorModal, setShowPlanSelectorModal] = useState(false);
+  const [planSortMode, setPlanSortMode] = useState<"date" | "name">("date");
+  const [modalSelectedPlan, setModalSelectedPlan] = useState<string | null>(null);
+
+  const examPreviewUrlRef = useRef<string | null>(null);
+
+  // Keep examFile URL for PDF preview
+  useEffect(() => {
+    if (examFile) {
+      if (examPreviewUrlRef.current) URL.revokeObjectURL(examPreviewUrlRef.current);
+      examPreviewUrlRef.current = URL.createObjectURL(examFile);
+    }
+    return () => {
+      if (examPreviewUrlRef.current) {
+        URL.revokeObjectURL(examPreviewUrlRef.current);
+      }
+    };
+  }, [examFile]);
+
+  const handleExamFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    setExamFile(file);
+    setExamUploadError(null);
+    setExamUploadSuccess(null);
+    setExamScanResult(null);
+    setExamScanError(null);
+    setWave2Result(null);
+    setWave2Error(null);
+    setLinkedPlanId(null);
+    setModalSelectedPlan(null);
+    if (file) {
+      handleExamScan(file);
+    }
+  };
+
+  const handleExamScan = async (file: File) => {
+    setExamScanning(true);
+    setExamScanError(null);
+    try {
+      const res = await kruApi.scanAssessment(file);
+      const scanData = res.data;
+      setExamScanResult(scanData);
+      
+      const SUBJECT_EN_TO_THAI: Record<string, string> = {
+        mathematics: "คณิตศาสตร์",
+        science: "วิทยาศาสตร์",
+        science_additional: "วิทยาศาสตร์เพิ่มเติม",
+        thai: "ภาษาไทย",
+        social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
+        geography: "ภูมิศาสตร์",
+        foreign_language: "ภาษาต่างประเทศ",
+        art: "ศิลปะ",
+        health: "สุขศึกษาและพลศึกษา",
+        career: "การงานอาชีพ",
+      };
+
+      const defaultFields: Partial<AssessmentScanResponse> = {
+        subject_area: scanData.subject_area || SUBJECT_EN_TO_THAI[course.subject] || course.subject || "",
+        grade_label: scanData.grade_label || course.grade || "",
+        academic_year: scanData.academic_year || course.year || "",
+        semester: scanData.semester || course.semester || "",
+        exam_title: scanData.exam_title || file.name.replace(/\.[^/.]+$/, ""),
+        total_items: scanData.total_items || 0,
+      };
+
+      setEditedScanFields(defaultFields);
+
+      const sources: Record<string, "exam" | "plan" | "course" | "manual"> = {};
+      Object.keys(defaultFields).forEach((k) => {
+        const key = k as keyof AssessmentScanResponse;
+        if (scanData[key]) sources[k] = "exam";
+        else if (key === "subject_area" && SUBJECT_EN_TO_THAI[course.subject]) sources[k] = "course";
+        else if (key === "grade_label" && course.grade) sources[k] = "course";
+        else if (key === "academic_year" && course.year) sources[k] = "course";
+        else if (key === "semester" && course.semester) sources[k] = "course";
+        else sources[k] = "manual";
+      });
+      setFieldSources(sources);
+
+    } catch (err: any) {
+      setExamScanError(err?.response?.data?.detail || "สแกนข้อสอบไม่สำเร็จ กรุณากรอกข้อมูลเอง");
+      const SUBJECT_EN_TO_THAI: Record<string, string> = {
+        mathematics: "คณิตศาสตร์", science: "วิทยาศาสตร์", science_additional: "วิทยาศาสตร์เพิ่มเติม",
+        thai: "ภาษาไทย", social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม", geography: "ภูมิศาสตร์",
+        foreign_language: "ภาษาต่างประเทศ", art: "ศิลปะ", health: "สุขศึกษาและพลศึกษา", career: "การงานอาชีพ",
+      };
+      setEditedScanFields({
+        subject_area: SUBJECT_EN_TO_THAI[course.subject] || course.subject || "",
+        grade_label: course.grade || "",
+        academic_year: course.year || "",
+        semester: course.semester || "",
+        exam_title: file.name.replace(/\.[^/.]+$/, ""),
+        total_items: 0,
+      });
+    } finally {
+      setExamScanning(false);
+    }
+  };
+
+  const handleWave2 = async () => {
+    if (!examFile) return;
+    setWave2Loading(true);
+    setWave2Error(null);
+    setWave2Result(null);
+    try {
+      const res = await kruApi.scanAssessmentWave2(
+        examFile,
+        editedScanFields.subject_area || undefined,
+        editedScanFields.grade_label || undefined,
+        editedScanFields.total_items || undefined,
+        linkedPlanId || undefined
+      );
+      setWave2Result(res.data);
+    } catch (err: any) {
+      setWave2Error(err?.response?.data?.detail || "ระบบคลาวด์วิเคราะห์ข้อสอบล้มเหลว กรุณาลองใหม่อีกครั้ง");
+    } finally {
+      setWave2Loading(false);
+    }
+  };
+
+  const handleExamUpload = async (finalItems: any[]) => {
+    if (!examFile) {
+      setExamUploadError("กรุณาเลือกไฟล์ข้อสอบ");
+      return;
+    }
+    setExamUploading(true);
+    setExamUploadError(null);
+    setExamUploadSuccess(null);
+    try {
+      // 1. Upload Doc
+      const docRes = await kruApi.uploadDocument(course.projectId, examFile, {
+        is_exam: true,
+        exam_name: editedScanFields.exam_title || examFile.name.replace(/\.[^/.]+$/, ""),
+        total_items: editedScanFields.total_items || finalItems.length,
+        linked_plan_id: linkedPlanId || undefined,
+        subject_area: editedScanFields.subject_area || undefined,
+        grade_label: editedScanFields.grade_label || undefined,
+        academic_year: editedScanFields.academic_year || undefined,
+        semester: editedScanFields.semester || undefined,
+      });
+      const docId = docRes.data?.id || docRes.data?.document?.id;
+      if (!docId) throw new Error("Document ID missing");
+
+      // 2. Save items in bulk
+      const subjectTh = editedScanFields.subject_area || course.subject;
+      const SUBJECT_THAI_TO_KEY: Record<string, string> = {
+        "คณิตศาสตร์": "mathematics", "วิทยาศาสตร์": "science", "ภาษาไทย": "language_arts",
+        "สังคมศึกษา ศาสนา และวัฒนธรรม": "social_studies", "ภาษาต่างประเทศ": "foreign_language",
+        "สุขศึกษาและพลศึกษา": "physical_education", "ศิลปะ": "arts", "ดนตรี": "music", "เทคโนโลยี": "technology",
+      };
+      const subjectEn = SUBJECT_THAI_TO_KEY[subjectTh] || subjectTh;
+
+      const payload = finalItems.map((it: any, idx: number) => {
+        const optionsDict: Record<string, string> = {};
+        if (it.choices) {
+          Object.entries(it.choices).forEach(([k, v]) => {
+            optionsDict[k] = String(v || "");
+          });
+        }
+        return {
+          question_number: String(it.question_no || it.question_number || (idx + 1)),
+          question_text: it.question_body || it.question_text || "",
+          choices: optionsDict,
+          correct_answer: it.correct_answer || null,
+          bloom_level: it.bloom_level || "understand",
+          difficulty_level: it.difficulty_level || "medium",
+          language_skills: it.language_skills || [],
+          curriculum_standards: it.curriculum_standards || [],
+        };
+      });
+
+      await kruApi.bulkCreateAssessmentItems({
+        lesson_plan_id: linkedPlanId || "",
+        document_id: docId,
+        source_type: "exam",
+        items: payload,
+      });
+
+      setExamUploadSuccess("บันทึกและสกัดข้อสอบเข้าระบบสำเร็จ!");
+      setExamFile(null);
+      setExamScanResult(null);
+      setWave2Result(null);
+      setLinkedPlanId(null);
+      if (examFileInputRef.current) examFileInputRef.current.value = "";
+      onSuccess();
+    } catch (err: any) {
+      setExamUploadError(err?.response?.data?.detail || "บันทึกข้อสอบไม่สำเร็จ");
+    } finally {
+      setExamUploading(false);
+    }
+  };
+
+  const handleSelectPlan = (planId: string) => {
+    setLinkedPlanId(planId);
+    setShowPlanSelectorModal(false);
+    
+    // Auto-fill metadata from plan
+    const plan = lessonPlansRaw.find(p => p.id === planId);
+    if (plan) {
+      const SUBJECT_EN_TO_THAI: Record<string, string> = {
+        mathematics: "คณิตศาสตร์", science: "วิทยาศาสตร์", science_additional: "วิทยาศาสตร์เพิ่มเติม",
+        thai: "ภาษาไทย", social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม", geography: "ภูมิศาสตร์",
+        foreign_language: "ภาษาต่างประเทศ", art: "ศิลปะ", health: "สุขศึกษาและพลศึกษา", career: "การงานอาชีพ",
+      };
+      setEditedScanFields(prev => ({
+        ...prev,
+        subject_area: SUBJECT_EN_TO_THAI[plan.subject_area] || plan.subject_area || prev.subject_area,
+        grade_label: plan.grade_label || prev.grade_label,
+        academic_year: plan.academic_year ? String(plan.academic_year) : prev.academic_year,
+        semester: plan.semester ? String(plan.semester) : prev.semester,
+      }));
+      setFieldSources(prev => ({
+        ...prev,
+        subject_area: "plan",
+        grade_label: "plan",
+        academic_year: "plan",
+        semester: "plan",
+      }));
+    }
+  };
+
+  return {
+    examFileInputRef,
+    examFile,
+    setExamFile,
+    examUploading,
+    examUploadError,
+    setExamUploadError,
+    examUploadSuccess,
+    setExamUploadSuccess,
+    examScanning,
+    examScanResult,
+    setExamScanResult,
+    examScanError,
+    setExamScanError,
+    editedScanFields,
+    setEditedScanFields,
+    fieldSources,
+    setFieldSources,
+    wave2Loading,
+    wave2Result,
+    setWave2Result,
+    wave2Error,
+    setWave2Error,
+    linkedPlanId,
+    setLinkedPlanId,
+    showPlanSelectorModal,
+    setShowPlanSelectorModal,
+    planSortMode,
+    setPlanSortMode,
+    modalSelectedPlan,
+    setModalSelectedPlan,
+    examPreviewUrlRef,
+    handleExamFileSelect,
+    handleExamScan,
+    handleWave2,
+    handleExamUpload,
+    handleSelectPlan,
+  };
+}

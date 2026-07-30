@@ -221,59 +221,59 @@ export default function UsersManagementPage() {
       </div>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4 mb-6">
+        <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-4 mb-6">
           {error}
         </div>
       )}
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+      <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-gray-50 border-b border-gray-200">
-                <th className="text-left p-4 font-medium text-gray-600">ชื่อ</th>
-                <th className="text-left p-4 font-medium text-gray-600">Username</th>
-                <th className="text-left p-4 font-medium text-gray-600">Email</th>
-                <th className="text-left p-4 font-medium text-gray-600">Role</th>
-                <th className="text-left p-4 font-medium text-gray-600">สถานะ</th>
-                <th className="text-left p-4 font-medium text-gray-600">Actions</th>
+              <tr className="bg-muted/50 border-b border-border">
+                <th className="text-left p-4 font-medium text-muted-foreground">ชื่อ</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">Username</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">Email</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">Role</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">สถานะ</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-gray-400">
+                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
                     <div className="animate-spin inline-block w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full mb-2" />
                     <p>กำลังโหลด...</p>
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-gray-400">
+                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
                     ไม่พบข้อมูลผู้ใช้
                   </td>
                 </tr>
               ) : (
                 users.map((user) => (
-                  <tr key={user.id} className="border-b border-gray-100 hover:bg-gray-50">
+                  <tr key={user.id} className="border-b border-border/50 hover:bg-muted/30">
                     <td className="p-4">
-                      <div className="font-medium text-gray-900">{user.full_name}</div>
+                      <div className="font-medium text-foreground">{user.full_name}</div>
                     </td>
-                    <td className="p-4 text-gray-600">@{user.username}</td>
-                    <td className="p-4 text-gray-600">{user.email}</td>
+                    <td className="p-4 text-muted-foreground">@{user.username}</td>
+                    <td className="p-4 text-muted-foreground">{user.email}</td>
                     <td className="p-4">
                       <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium border ${
-                        user.role === 'admin' ? 'bg-purple-100 text-purple-700 border-purple-200' :
-                        user.role === 'school_admin' ? 'bg-blue-100 text-blue-700 border-blue-200' :
-                        user.role === 'teacher' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' :
-                        'bg-gray-100 text-gray-700 border-gray-200'
+                        user.role === 'admin' ? 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800' :
+                        user.role === 'school_admin' ? 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800' :
+                        user.role === 'teacher' ? 'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' :
+                        'bg-muted text-muted-foreground border-border'
                       }`}>
                         {ROLE_LABELS[user.role] || user.role}
                       </span>
                     </td>
                     <td className="p-4">
                       <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-                        user.is_active ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+                        user.is_active ? 'bg-green-100 text-green-700 dark:bg-green-950/60 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                       }`}>
                         {user.is_active ? 'Active' : 'Inactive'}
                       </span>
@@ -282,14 +282,14 @@ export default function UsersManagementPage() {
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => handleOpenEdit(user)}
-                          className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                          className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors"
                           title="แก้ไข"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => handleDelete(user)}
-                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          className="p-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded-lg transition-colors"
                           title="ลบ"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -315,14 +315,14 @@ export default function UsersManagementPage() {
 
           <div className="space-y-4 py-4">
             {formError && (
-              <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm flex items-center gap-2">
+              <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-3 text-sm flex items-center gap-2">
                 <AlertCircle className="w-4 h-4" />
                 {formError}
               </div>
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700">ชื่อ-นามสกุล</label>
+              <label className="text-sm font-medium text-foreground">ชื่อ-นามสกุล</label>
               <Input
                 value={formData.full_name}
                 onChange={(e) => {
@@ -338,7 +338,7 @@ export default function UsersManagementPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700">Username</label>
+              <label className="text-sm font-medium text-foreground">Username</label>
               <Input
                 value={formData.username}
                 onChange={(e) => {
@@ -355,7 +355,7 @@ export default function UsersManagementPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700">Email</label>
+              <label className="text-sm font-medium text-foreground">Email</label>
               <Input
                 type="email"
                 value={formData.email}
@@ -372,7 +372,7 @@ export default function UsersManagementPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-gray-700">Role</label>
+              <label className="text-sm font-medium text-foreground">Role</label>
               <select
                 value={formData.role}
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
@@ -387,7 +387,7 @@ export default function UsersManagementPage() {
 
             {!editingUser && (
               <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700">รหัสผ่าน</label>
+                <label className="text-sm font-medium text-foreground">รหัสผ่าน</label>
                 <div className="relative">
                   <Input
                     type={showPassword ? "text" : "password"}
@@ -403,7 +403,7 @@ export default function UsersManagementPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -411,7 +411,7 @@ export default function UsersManagementPage() {
                 {fieldErrors.password && (
                   <p className="text-xs text-red-500">{fieldErrors.password}</p>
                 )}
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-muted-foreground">
                   อย่างน้อย 8 ตัวอักษร ต้องมี A-Z, a-z, 0-9
                 </p>
               </div>
@@ -419,7 +419,7 @@ export default function UsersManagementPage() {
 
             {editingUser && (
               <div className="flex items-center justify-between">
-                <label className="text-sm font-medium text-gray-700">เปิดใช้งาน</label>
+                <label className="text-sm font-medium text-foreground">เปิดใช้งาน</label>
                 <Switch
                   checked={formData.is_active}
                   onCheckedChange={(checked) => setFormData({ ...formData, is_active: checked })}

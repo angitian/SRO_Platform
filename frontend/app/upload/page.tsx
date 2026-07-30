@@ -157,19 +157,19 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
         <div>
           <div className="flex items-center gap-2 mb-1">
             {sourcePlugin === "kru" && (
-              <div className="flex items-center gap-1.5 px-2 py-1 bg-blue-50 text-blue-700 rounded-md text-xs font-medium">
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 rounded-md text-xs font-medium">
                 <GraduationCap className="h-3 w-3" />
-                KRU Plugin
+                KRU Platform
               </div>
             )}
             {sourcePlugin === "paper" && (
-              <div className="flex items-center gap-1.5 px-2 py-1 bg-purple-50 text-purple-700 rounded-md text-xs font-medium">
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 rounded-md text-xs font-medium">
                 <FileSearch className="h-3 w-3" />
                 PAPER Plugin
               </div>
             )}
             {!sourcePlugin && (
-              <div className="flex items-center gap-1.5 px-2 py-1 bg-slate-50 text-slate-700 rounded-md text-xs font-medium">
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-muted text-muted-foreground rounded-md text-xs font-medium">
                 <Zap className="h-3 w-3" />
                 General Upload
               </div>
@@ -299,7 +299,7 @@ function UploadPageContent({ sourcePlugin }: { sourcePlugin: "kru" | "paper" | n
                           ดูข้อสอบ
                         </Button>
                       )}
-                      <CheckCircle className="h-4 w-4 text-green-600 flex-shrink-0" />
+                      <CheckCircle className="h-4 w-4 text-green-600 dark:text-green-400 flex-shrink-0" />
                     </div>
                   ) : (
                     <span className="text-xs text-destructive flex items-center gap-1">

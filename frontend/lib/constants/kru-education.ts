@@ -70,3 +70,25 @@ export const THIS_YEAR_BE = (new Date().getFullYear() + 543).toString();
 export const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) =>
   (parseInt(THIS_YEAR_BE) - i).toString()
 );
+
+/** ประเภทข้อมูลสถานะวิชาเรียน */
+export interface CourseStatus {
+  label: string;
+  color: string;
+  bg: string;
+}
+
+/** คำนวณสถานะวิชาเรียนแบบไฟจราจร */
+export function getCourseStatus(course: {
+  plans: number;
+  verifiedPlans: number;
+  exams: number;
+  scores: number;
+}): CourseStatus {
+  const total = course.plans + course.exams + course.scores;
+  const verified = course.verifiedPlans + course.exams + course.scores;
+  if (total === 0) return { label: "ยังไม่มีข้อมูล", color: "text-muted-foreground", bg: "bg-muted" };
+  if (verified === total) return { label: "ครบถ้วน", color: "text-emerald-600 dark:text-emerald-400", bg: "bg-emerald-50 dark:bg-emerald-950/60" };
+  if (verified >= total / 2) return { label: "กำลังดำเนินการ", color: "text-amber-600 dark:text-amber-400", bg: "bg-amber-50 dark:bg-amber-950/60" };
+  return { label: "เริ่มต้น", color: "text-red-600 dark:text-red-400", bg: "bg-red-50 dark:bg-red-950/60" };
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useFontSize } from "@/lib/accessibility/font-size-provider";
 
 export enum EntityType {
   CONCEPT = "concept",
@@ -22,6 +23,7 @@ export interface EntityCloudProps {
 }
 
 export function EntityCloud({ entities }: EntityCloudProps) {
+  const { contentScaleValue } = useFontSize();
   const typeColors: Record<EntityType, string> = {
     [EntityType.CONCEPT]: "#3b82f6",
     [EntityType.ENTITY]: "#10b981",
@@ -44,7 +46,7 @@ export function EntityCloud({ entities }: EntityCloudProps) {
       <CardContent>
         <div className="flex flex-wrap gap-3 justify-center items-center min-h-64">
           {entities.map((entity) => {
-            const fontSize = 12 + (entity.count / maxCount) * 24;
+            const fontSize = (12 + (entity.count / maxCount) * 24) * contentScaleValue;
             const color = typeColors[entity.type];
             return (
               <span

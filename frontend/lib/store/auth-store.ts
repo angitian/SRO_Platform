@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import { User, authApi } from "../api/auth";
 
+import { clearAuthData } from "../auth";
+
 interface AuthState {
   user: User | null;
   token: string | null;
@@ -62,7 +64,7 @@ export const useAuthStore = create<AuthState>()(
               isAuthenticated: false,
               isLoading: false,
             });
-            localStorage.removeItem("sro_access_token");
+            clearAuthData();
           }
         },
 

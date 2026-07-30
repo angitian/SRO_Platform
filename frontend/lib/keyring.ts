@@ -1,0 +1,163 @@
+export interface KeyRingEntry {
+  key: string;      // Base64 encoded key string
+  importedAt: string;
+}
+
+export interface TeacherKeyRing {
+  keys: Record<number, KeyRingEntry>; // Version number -> Entry
+  latest_version: number;
+}
+
+export class VersionedKeyRing {
+  private storageKey = "kru_versioned_keyrings";
+
+  private loadAll(): Record<string, TeacherKeyRing> {
+    if (typeof window === "undefined") return {};
+    const raw = localStorage.getItem(this.storageKey);
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+
+  private saveAll(data: Record<string, TeacherKeyRing>) {
+    if (typeof window === "undefined") return;
+    localStorage.setItem(this.storageKey, JSON.stringify(data));
+  }
+
+  public storeKey(teacherId: string, version: number, keyB64: string) {
+    if (!teacherId || teacherId === "current") {
+      console.warn("Skipping storeKey: teacherId is invalid or 'current'");
+      return;
+    }
+    const data = this.loadAll();
+    if (!data[teacherId]) {
+      data[teacherId] = { keys: {}, latest_version: 0 };
+    }
+    data[teacherId].keys[version] = {
+      key: keyB64,
+      importedAt: new Date().toISOString()
+    };
+    if (version > data[teacherId].latest_version) {
+      data[teacherId].latest_version = version;
+    }
+    this.saveAll(data);
+  }
+
+  public getKey(teacherId: string, version: number): string | null {
+    if (!teacherId || teacherId === "current") return null;
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    if (!ring || !ring.keys[version]) return null;
+    return ring.keys[version].key;
+  }
+
+  public getLatestKey(teacherId: string): { key: string; version: number } | null {
+    if (!teacherId || teacherId === "current") return null;
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    if (!ring || ring.latest_version === 0) return null;
+    const key = ring.keys[ring.latest_version]?.key;
+    if (!key) return null;
+    return { key, version: ring.latest_version };
+  }
+
+  public getKeyWithFallback(teacherId: string, targetVersion: number): { key: string; version: number } | null {
+    if (!teacherId || teacherId === "current") return null;
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    if (!ring) return null;
+
+    // Try target version first
+    if (ring.keys[targetVersion]) {
+      return { key: ring.keys[targetVersion].key, version: targetVersion };
+    }
+
+    // Fallback: try all available versions in descending order
+    const versions = Object.keys(ring.keys)
+      .map(Number)
+      .sort((a, b) => b - a); // Sort descending
+
+    for (const version of versions) {
+      if (ring.keys[version]) {
+        return { key: ring.keys[version].key, version };
+      }
+    }
+
+    return null;
+  }
+
+  public getAllAvailableVersions(teacherId: string): number[] {
+    if (!teacherId || teacherId === "current") return [];
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    if (!ring) return [];
+    return Object.keys(ring.keys).map(Number).sort((a, b) => b - a);
+  }
+
+  public hasKeys(teacherId: string): boolean {
+    if (!teacherId || teacherId === "current") return false;
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    return ring ? Object.keys(ring.keys).length > 0 : false;
+  }
+
+  public clearTeacherKeys(teacherId: string) {
+    if (!teacherId || teacherId === "current") return;
+    const data = this.loadAll();
+    delete data[teacherId];
+    this.saveAll(data);
+  }
+
+  public exportKeyRing(teacherId: string): string | null {
+    if (!teacherId || teacherId === "current") return null;
+    const data = this.loadAll();
+    const ring = data[teacherId];
+    if (!ring) return null;
+    return JSON.stringify(ring);
+  }
+
+  public importKeyRing(teacherId: string, jsonStr: string): boolean {
+    if (!teacherId || teacherId === "current") return false;
+    try {
+      const parsed = JSON.parse(jsonStr);
+      if (parsed && typeof parsed === "object" && parsed.keys) {
+        const data = this.loadAll();
+        if (!data[teacherId]) {
+          data[teacherId] = { keys: {}, latest_version: 0 };
+        }
+        const existingKeys = data[teacherId].keys;
+        const incomingKeys = parsed.keys;
+        for (const verStr of Object.keys(incomingKeys)) {
+          const ver = parseInt(verStr, 10);
+          if (!isNaN(ver)) {
+            existingKeys[ver] = incomingKeys[verStr];
+            if (ver > data[teacherId].latest_version) {
+              data[teacherId].latest_version = ver;
+            }
+          }
+        }
+        this.saveAll(data);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  async importKeyFile(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        resolve(e.target?.result as string);
+      };
+      reader.onerror = reject;
+      reader.readAsText(file);
+    });
+  }
+}
+
+export const keyring = new VersionedKeyRing();

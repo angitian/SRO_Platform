@@ -15,7 +15,7 @@ export function Header() {
     <header className="border-b bg-background px-6 py-4">
       <div className="flex items-center justify-between">
         <Link href="/" className="font-bold text-xl">
-          SRO App V2
+          SRO Platform V2
         </Link>
         <nav className="flex gap-6">
           {navItems.map((item) => (

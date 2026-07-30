@@ -141,8 +141,10 @@ export interface AssessmentScanResponse {
 
 export const kruApi = {
   // ── Analytics endpoints ──
-  getHardStats: (courseId: string) =>
-    postgresApi.get(`/analytics/hard-stats/${courseId}`),
+  getHardStats: (courseId: string, classrooms?: string[]) =>
+    postgresApi.get(`/analytics/hard-stats/${courseId}`, {
+      params: classrooms?.length ? { classrooms: classrooms.join(",") } : {},
+    }),
 
   getBloomHeatmap: (courseId: string) =>
     postgresApi.get(`/analytics/bloom-heatmap/${courseId}`),
@@ -150,14 +152,79 @@ export const kruApi = {
   getCurriculumAlignment: (courseId: string) =>
     postgresApi.get(`/analytics/curriculum-alignment/${courseId}`),
 
-  getAssessmentGap: (courseId: string) =>
-    postgresApi.get(`/analytics/assessment-gap/${courseId}`),
+  getAssessmentGap: (courseId: string, exams?: string[]) =>
+    postgresApi.get(`/analytics/assessment-gap/${courseId}`, {
+      params: { ...(exams?.length ? { exams: exams.join(",") } : {}), _t: Date.now() },
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  getItemAnalysis: (courseId: string, exams?: string[]) =>
+    postgresApi.get(`/analytics/item-analysis/${courseId}`, {
+      params: { ...(exams?.length ? { exams: exams.join(",") } : {}), _t: Date.now() },
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  getBloomMismatch: (courseId: string, exams?: string[]) =>
+    postgresApi.get(`/analytics/bloom-mismatch/${courseId}`, {
+      params: { ...(exams?.length ? { exams: exams.join(",") } : {}), _t: Date.now() },
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  getDistractorAnalysis: (courseId: string, exams?: string[]) =>
+    postgresApi.get(`/analytics/distractor-analysis/${courseId}`, {
+      params: { ...(exams?.length ? { exams: exams.join(",") } : {}), _t: Date.now() },
+      headers: { 'X-Cache': 'false' },
+    }),
 
   getKnowledgeMap: (courseId: string) =>
-    postgresApi.get(`/analytics/knowledge-map/${courseId}`),
+    postgresApi.get('/analytics/knowledge-map', {
+      params: { academic_context_id: courseId, _t: Date.now() },
+      timeout: 30000,
+      headers: { 'X-Cache': 'false' },
+    }),
 
   getBehavioralScatter: (assessmentId: string) =>
     postgresApi.get(`/analytics/behavioral-scatter/${assessmentId}`),
+
+  getWeeklyTrends: (courseId: string, classrooms?: string[], dimension?: string) =>
+    postgresApi.get(`/analytics/weekly-trends/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+      },
+    }),
+
+  getBloomCohort: (courseId: string, classrooms?: string[], dimension?: string) =>
+    postgresApi.get(`/analytics/bloom-cohort/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+      },
+    }),
+
+  getRedZone: (courseId: string, classrooms?: string[], dimension?: string) =>
+    postgresApi.get(`/analytics/red-zone/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+      },
+    }),
+
+  getRemediationGroups: (courseId: string, classrooms?: string[], dimension?: string) =>
+    postgresApi.get(`/analytics/remediation-groups/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+      },
+    }),
+
+  getHakeGain: (courseId: string, classrooms?: string[], dimension?: string) =>
+    postgresApi.get(`/analytics/hake-gain/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+      },
+    }),
 
   // ── KRU data endpoints ──
   getAssessments: (courseId?: string) =>
@@ -165,9 +232,14 @@ export const kruApi = {
       params: courseId ? { course_id: courseId } : undefined,
     }),
 
-  getStudentPerformances: (courseId?: string) =>
+  getStudentPerformances: (courseId?: string, options?: { academicContextId?: string; size?: number; page?: number }) =>
     postgresApi.get('kru/student-performances', {
-      params: courseId ? { lesson_plan_id: courseId } : undefined,
+      params: {
+        ...(courseId ? { lesson_plan_id: courseId } : {}),
+        ...(options?.academicContextId ? { academic_context_id: options.academicContextId } : {}),
+        ...(options?.size ? { size: options.size } : {}),
+        ...(options?.page ? { page: options.page } : {}),
+      },
     }),
 
   bulkCreatePerformances: (payload: { items: any[] }) =>
@@ -337,19 +409,22 @@ export const kruApi = {
     }),
 
   // ── Assessment items ──
-  getAssessmentItems: (lessonPlanId?: string, documentId?: string, academicContextId?: string) =>
+  getAssessmentItems: (lessonPlanId?: string, documentId?: string, academicContextId?: string, sourceType?: string) =>
     postgresApi.get('kru/assessment-items', {
       params: {
         ...(lessonPlanId ? { lesson_plan_id: lessonPlanId } : {}),
         ...(documentId ? { document_id: documentId } : {}),
         ...(academicContextId ? { academic_context_id: academicContextId } : {}),
+        ...(sourceType ? { source_type: sourceType } : {}),
       },
     }),
+
 
   bulkCreateAssessmentItems: (payload: {
     lesson_plan_id: string;
     academic_context_id?: string;
     document_id?: string;
+    source_type?: string;
     items: Array<{
       title: string;
       question_text?: string;
@@ -388,8 +463,44 @@ export const kruApi = {
   verifyLessonPlan: (id: string) =>
     postgresApi.put(`kru/lesson-plans/${id}/verify`, {}),
 
+  updateLessonPlan: (id: string, payload: {
+    title?: string;
+    description?: string;
+    unit_number?: number;
+    unit_title?: string;
+    lesson_number?: number;
+    duration_minutes?: number;
+    teaching_methods?: string[];
+    teaching_materials?: string[];
+    resources_needed?: string[];
+    homework_assignment?: string;
+    subject_area?: string;
+    grade_level?: number;
+    obec_strand_name?: string;
+    obec_standard_codes?: string[];
+    obec_indicator_ids?: string[];
+    objectives?: Array<{
+      id?: string;
+      title: string;
+      description?: string;
+      bloom_taxonomy_level: string;
+      difficulty_level?: number;
+    }>;
+    assessments?: Array<{
+      id?: string;
+      title: string;
+      assessment_type: string;
+      question_type?: string;
+      max_points?: number;
+    }>;
+  }) =>
+    postgresApi.put(`kru/lesson-plans/${id}`, payload),
+
   reExtractLessonPlan: (id: string) =>
     postgresApi.post(`kru/lesson-plans/${id}/re-extract`, {}),
+
+  getExtractedText: (lessonPlanId: string) =>
+    postgresApi.get(`kru/lesson-plans/${lessonPlanId}/extracted-text`),
 
   deleteLessonPlan: (id: string) =>
     postgresApi.delete(`kru/lesson-plans/${id}`),
@@ -410,5 +521,123 @@ export const kruApi = {
   getLLMUsageSummary: (days?: number) =>
     postgresApi.get('kru/llm-usage-summary', {
       params: days ? { days } : undefined,
+    }),
+
+  // ── Score extraction & analytics ──
+  getExamBatches: (courseId?: string) =>
+    postgresApi.get('kru/scores/exam-batches', {
+      params: courseId ? { course_id: courseId } : undefined,
+    }),
+
+  previewScores: (
+    file: File,
+    classroomId: string,
+    encryptionKey: string,
+    assessmentId?: string,
+    examBatchId?: string,
+  ) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("classroom_id", classroomId);
+    fd.append("encryption_key", encryptionKey);
+    if (assessmentId) fd.append("assessment_id", assessmentId);
+    if (examBatchId) fd.append("exam_batch_id", examBatchId);
+    return postgresApi.post('kru/scores/preview', fd, {
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
+  uploadScores: (
+    file: File,
+    classroomId: string,
+    encryptionKey: string,
+    overrides?: Record<string, string>,
+    assessmentId?: string,
+    academicYear?: string,
+    examBatchId?: string,
+    itemColumnMappings?: Record<string, string>,
+    title?: string,
+    academicContextId?: string,
+    assessmentType?: string,
+    examDate?: string,
+  ) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("classroom_id", classroomId);
+    fd.append("encryption_key", encryptionKey);
+    if (assessmentId) fd.append("assessment_id", assessmentId);
+    if (examBatchId) fd.append("exam_batch_id", examBatchId);
+    if (academicYear) fd.append("academic_year", academicYear);
+    if (title) fd.append("title", title);
+    if (academicContextId) fd.append("academic_context_id", academicContextId);
+    if (assessmentType) fd.append("assessment_type", assessmentType);
+    if (examDate) fd.append("exam_date", examDate);
+    if (overrides && Object.keys(overrides).length > 0) {
+      fd.append("mapping_overrides", JSON.stringify(overrides));
+    }
+    if (itemColumnMappings && Object.keys(itemColumnMappings).length > 0) {
+      fd.append("item_column_mappings", JSON.stringify(itemColumnMappings));
+    }
+    return postgresApi.post('kru/scores/upload', fd, {
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
+  // ── Report Cards ──
+  getReportCards: (classroomId?: string, examBatchId?: string, academicContextId?: string) =>
+    postgresApi.get('kru/scores/report-cards', {
+      params: {
+        ...(classroomId ? { classroom_id: classroomId } : {}),
+        ...(examBatchId ? { exam_batch_id: examBatchId } : {}),
+        ...(academicContextId ? { academic_context_id: academicContextId } : {}),
+      },
+    }),
+
+  getReportCard: (reportId: string) =>
+    postgresApi.get(`kru/scores/report-cards/${reportId}`),
+
+  deleteReportCard: (reportId: string) =>
+    postgresApi.delete(`kru/scores/report-cards/${reportId}`),
+
+  downloadReportCard: (reportId: string, format: 'excel' | 'pdf' | 'docx', sections?: string[]) =>
+    postgresApi.get(`kru/scores/report-cards/${reportId}/download`, {
+      params: { format, ...(sections?.length ? { sections: sections.join(',') } : {}) },
+      responseType: 'blob',
+      timeout: 60000,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  generateAIDiagnostic: (reportId: string) =>
+    postgresApi.post(`kru/scores/report-cards/${reportId}/ai-diagnostic`, {}, {
+      timeout: 120000,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  getCachedAIDiagnostic: (reportId: string) =>
+    postgresApi.get(`kru/scores/report-cards/${reportId}/ai-diagnostic`, {
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  // ── Legacy endpoints (kept for backward compat) ──
+  downloadReport: (assessmentId: string, format: 'excel' | 'pdf', classroomToken?: string, academicYear?: string) =>
+    postgresApi.get(`kru/scores/report/${assessmentId}`, {
+      params: {
+        format,
+        ...(classroomToken ? { classroom_token: classroomToken } : {}),
+        ...(academicYear ? { academic_year: academicYear } : {}),
+      },
+      responseType: 'blob',
+      timeout: 30000,
+    }),
+
+  getScoreAnalytics: (courseId: string, classroomToken?: string, academicYear?: string, assessmentId?: string) =>
+    postgresApi.get(`kru/scores/analytics/${courseId}`, {
+      params: {
+        ...(classroomToken ? { classroom_token: classroomToken } : {}),
+        ...(academicYear ? { academic_year: academicYear } : {}),
+        ...(assessmentId ? { assessment_id: assessmentId } : {}),
+      },
     }),
 };

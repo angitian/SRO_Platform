@@ -29,18 +29,18 @@ interface PluginSetting {
 
 const PLUGIN_CONFIG = {
   kru: {
-    label: "KRU Plugin",
+    label: "KRU Platform",
     subtitle: "ระบบวิเคราะห์การเรียนรู้และวินิจฉัยพฤติกรรมผู้เรียน",
     description:
       "วิเคราะห์แผนการสอน สกัด SRO จากเอกสารการศึกษา และวินิจฉัยพฤติกรรมผู้เรียนด้วย AI สำหรับครูผู้สอน",
     icon: GraduationCap,
     color: "blue",
     href: "/plugins/kru",
-    borderClass: "border-blue-200 hover:border-blue-400",
-    badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
-    iconBgClass: "bg-blue-50",
-    iconClass: "text-blue-600",
-    glowClass: "hover:shadow-blue-100",
+    borderClass: "border-blue-200 hover:border-blue-400 dark:border-blue-800 dark:hover:border-blue-600",
+    badgeClass: "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800",
+    iconBgClass: "bg-blue-50 dark:bg-blue-950/60",
+    iconClass: "text-blue-600 dark:text-blue-400",
+    glowClass: "hover:shadow-blue-100 dark:hover:shadow-blue-950/20",
     features: ["Lesson Plan Analysis", "SRO Extraction", "Student Behavior Diagnosis", "Academic Context"],
   },
   paper: {
@@ -51,11 +51,11 @@ const PLUGIN_CONFIG = {
     icon: FileSearch,
     color: "purple",
     href: "/plugins/paper",
-    borderClass: "border-purple-200 hover:border-purple-400",
-    badgeClass: "bg-purple-50 text-purple-700 border-purple-200",
-    iconBgClass: "bg-purple-50",
-    iconClass: "text-purple-600",
-    glowClass: "hover:shadow-purple-100",
+    borderClass: "border-purple-200 hover:border-purple-400 dark:border-purple-800 dark:hover:border-purple-600",
+    badgeClass: "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800",
+    iconBgClass: "bg-purple-50 dark:bg-purple-950/60",
+    iconClass: "text-purple-600 dark:text-purple-400",
+    glowClass: "hover:shadow-purple-100 dark:hover:shadow-purple-950/20",
     features: ["Research Paper Analysis", "Logic Extraction", "Hypothesis Detection", "Citation Graph"],
   },
 };
@@ -92,7 +92,7 @@ export default function WorkspaceSelectorClient() {
       <div className="mb-10">
         <div className="flex items-center gap-2 mb-1">
           <Sparkles className="h-5 w-5 text-primary" />
-          <span className="text-sm font-medium text-primary">SRO App V2</span>
+          <span className="text-sm font-medium text-primary">SRO Platform V2</span>
         </div>
         <h1 className="text-3xl font-bold tracking-tight mb-1">
           {userName ? `สวัสดี, ${userName}` : "ยินดีต้อนรับ"}
@@ -114,24 +114,24 @@ export default function WorkspaceSelectorClient() {
               icon: LayoutDashboard,
               label: "Dashboard Overview",
               desc: "สถิติและกิจกรรมล่าสุดของระบบ",
-              iconColor: "text-slate-600",
-              iconBg: "bg-slate-100",
+              iconColor: "text-slate-600 dark:text-slate-300",
+              iconBg: "bg-slate-100 dark:bg-slate-800",
             },
             {
               href: "/upload",
               icon: Upload,
               label: "Upload Documents",
               desc: "อัปโหลดเอกสารสำหรับการวิเคราะห์",
-              iconColor: "text-emerald-600",
-              iconBg: "bg-emerald-50",
+              iconColor: "text-emerald-600 dark:text-emerald-400",
+              iconBg: "bg-emerald-50 dark:bg-emerald-950/60",
             },
             {
               href: "/settings",
               icon: Settings,
               label: "Account Settings",
               desc: "ตั้งค่าบัญชีและปลั๊กอิน",
-              iconColor: "text-orange-600",
-              iconBg: "bg-orange-50",
+              iconColor: "text-orange-600 dark:text-orange-400",
+              iconBg: "bg-orange-50 dark:bg-orange-950/60",
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -221,21 +221,21 @@ export default function WorkspaceSelectorClient() {
           })}
 
           {/* SMS Placeholder */}
-          <div className="relative rounded-xl border-2 border-dashed border-slate-200 p-6 bg-slate-50/50 opacity-70">
+          <div className="relative rounded-xl border-2 border-dashed border-border p-6 bg-muted/50 opacity-70">
             <div className="flex items-start justify-between mb-4">
-              <div className="rounded-xl p-3 bg-slate-100">
-                <Building2 className="h-7 w-7 text-slate-400" />
+              <div className="rounded-xl p-3 bg-muted">
+                <Building2 className="h-7 w-7 text-muted-foreground" />
               </div>
-              <Badge variant="outline" className="text-xs text-slate-500 border-slate-300">
+              <Badge variant="outline" className="text-xs text-muted-foreground border-border">
                 Coming Soon
               </Badge>
             </div>
             <div className="absolute top-4 right-4">
-              <Lock className="h-4 w-4 text-slate-400" />
+              <Lock className="h-4 w-4 text-muted-foreground" />
             </div>
-            <h3 className="font-bold text-base mb-0.5 text-slate-500">SMS Module</h3>
-            <p className="text-xs text-slate-400 font-medium mb-2">ระบบบริหารจัดการโรงเรียน</p>
-            <p className="text-sm text-slate-400 leading-relaxed mb-4">
+            <h3 className="font-bold text-base mb-0.5 text-muted-foreground">SMS Module</h3>
+            <p className="text-xs text-muted-foreground font-medium mb-2">ระบบบริหารจัดการโรงเรียน</p>
+            <p className="text-sm text-muted-foreground leading-relaxed mb-4">
               ระบบบริหารจัดการโรงเรียนครบวงจร รองรับการจัดการข้อมูลนักเรียน ครู และสถานศึกษา
               พร้อม Dashboard สำหรับผู้บริหาร
             </p>
@@ -243,13 +243,13 @@ export default function WorkspaceSelectorClient() {
               {["School Management", "Student Records", "Admin Dashboard", "Reports"].map((f) => (
                 <span
                   key={f}
-                  className="text-xs px-2 py-0.5 rounded-full bg-slate-200/60 text-slate-400"
+                  className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground"
                 >
                   {f}
                 </span>
               ))}
             </div>
-            <div className="mt-4 text-xs text-slate-400">
+            <div className="mt-4 text-xs text-muted-foreground">
               กำลังพัฒนา — เร็วๆ นี้
             </div>
           </div>

@@ -1,0 +1,262 @@
+"use client";
+
+import { useState, useEffect, useRef, useCallback } from "react";
+import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
+import { clearApiCache } from "@/lib/api";
+
+interface Course {
+  id: string;
+  name: string;
+  subject: string;
+  grade: string;
+  year: string;
+  semester: string;
+  studentCount: number;
+  projectId?: string;
+  color: string;
+}
+
+interface LessonPlan {
+  id: string;
+  title: string;
+  objectives: string;
+  status: "pending" | "processing" | "completed" | "extracted" | "verified";
+}
+
+interface UploadedFile {
+  id: string;
+  filename: string;
+  examName?: string;
+  totalItems?: number;
+  linkedPlanId?: string;
+  uploadTime: string;
+  uploader: string;
+  fileSize: string;
+  status: "uploaded" | "pending_extract" | "extracted" | "verified" | "completed" | "failed";
+  linkedPlanIds?: string[];
+  linkedExamIds?: string[];
+  examType?: string;
+  planName?: string;
+  weekNo?: string;
+  className?: string;
+  scoreName?: string;
+  subject_area?: string;
+  grade_label?: string;
+  exam_title?: string;
+  academic_year?: string;
+  semester?: string;
+  obec_coverage?: any;
+  metadata?: any;
+  doc_metadata?: any;
+}
+
+const SUBJECT_EN_TO_THAI: Record<string, string> = {
+  mathematics: "คณิตศาสตร์",
+  science: "วิทยาศาสตร์",
+  science_additional: "วิทยาศาสตร์เพิ่มเติม",
+  thai: "ภาษาไทย",
+  social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
+  geography: "ภูมิศาสตร์",
+  foreign_language: "ภาษาต่างประเทศ",
+  art: "ศิลปะ",
+  health: "สุขศึกษาและพลศึกษา",
+  career: "การงานอาชีพ",
+};
+
+export function useWorkspaceData(courseId: string | null) {
+  const [course, setCourse] = useState<Course>({
+    id: "", name: "", subject: "", grade: "", year: "", semester: "", studentCount: 0, color: "#3b82f6",
+  });
+  const [lessonPlans, setLessonPlans] = useState<LessonPlan[]>([]);
+  const [lessonPlansRaw, setLessonPlansRaw] = useState<any[]>([]);
+  const [documents, setDocuments] = useState<UploadedFile[]>([]);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+
+  const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const isPollingRef = useRef(false);
+
+  const mapDocStatus = (status?: string): UploadedFile["status"] => {
+    const s = (status || "").toLowerCase();
+    if (s === "verified") return "verified";
+    if (s === "completed") return "completed";
+    if (s === "processing" || s === "pending") return "pending_extract";
+    if (s === "extracted" || s === "needs_review") return "extracted";
+    if (s === "failed") return "failed";
+    return "uploaded";
+  };
+
+  const fetchActualItemCount = useCallback(async (doc: UploadedFile): Promise<number | null> => {
+    try {
+      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined, "exam");
+      return (res as any)?.data?.total ?? 0;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const refreshLessonPlans = useCallback(async () => {
+    if (!courseId) return;
+    try {
+      const lpRes = await kruApi.getLessonPlans(courseId);
+      const lpItems = (lpRes as any)?.data?.items || [];
+      setLessonPlansRaw(lpItems);
+      setLessonPlans(lpItems.map((lp: any) => ({
+        id: lp.id,
+        title: lp.title || lp.unit_title || "ไม่มีชื่อ",
+        objectives: lp.description || "",
+        status: (lp.processing_status as LessonPlan["status"]) || "pending",
+      })));
+    } catch {
+      // silent
+    }
+  }, [courseId]);
+
+  const refreshDocuments = useCallback(async () => {
+    if (!course.projectId) return;
+    try {
+      const docRes = await kruApi.getDocuments(course.projectId, 100);
+      const docItems = (docRes as any)?.data?.documents || [];
+      const initialDocs = docItems.map((doc: any) => ({
+        id: doc.id,
+        filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
+        examName: doc.metadata?.exam_name || doc.doc_metadata?.exam_name || "",
+        totalItems: doc.metadata?.total_items || doc.doc_metadata?.total_items || 0,
+        linkedPlanId: doc.metadata?.linked_plan_id || doc.doc_metadata?.linked_plan_id || "",
+        uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleDateString("th-TH") : "",
+        uploader: "",
+        fileSize: doc.file_size ? `${(doc.file_size / 1024 / 1024).toFixed(1)} MB` : "",
+        status: mapDocStatus(doc.processing_status),
+        linkedPlanIds: [],
+        linkedExamIds: [],
+        examType: doc.metadata?.exam_type || doc.doc_metadata?.exam_type || "",
+        planName: "",
+        weekNo: "",
+        className: "",
+        scoreName: "",
+        subject_area: doc.metadata?.subject_area || doc.doc_metadata?.subject_area || "",
+        grade_label: doc.metadata?.grade_label || doc.doc_metadata?.grade_label || "",
+        exam_title: doc.metadata?.exam_title || doc.doc_metadata?.exam_title || "",
+        academic_year: doc.metadata?.academic_year || doc.doc_metadata?.academic_year || "",
+        semester: doc.metadata?.semester || doc.doc_metadata?.semester || "",
+        obec_coverage: doc.metadata?.obec_coverage || doc.doc_metadata?.obec_coverage || null,
+        metadata: doc.metadata || doc.doc_metadata || {},
+      }));
+
+      setDocuments(initialDocs);
+
+      const countPromises = initialDocs.map(async (doc: UploadedFile) => {
+        const actual = await fetchActualItemCount(doc);
+        return { id: doc.id, actual };
+      });
+      const counts = await Promise.all(countPromises);
+      setDocuments(prev => prev.map(doc => {
+        const found = counts.find(c => c.id === doc.id);
+        if (found && found.actual !== null && found.actual !== undefined) {
+          return { ...doc, totalItems: found.actual };
+        }
+        return doc;
+      }));
+    } catch {
+      // silent
+    }
+  }, [course.projectId, fetchActualItemCount]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshLessonPlans(), refreshDocuments()]);
+  }, [refreshLessonPlans, refreshDocuments]);
+
+  const startPolling = useCallback(() => {
+    if (isPollingRef.current) return;
+    isPollingRef.current = true;
+    pollIntervalRef.current = setInterval(async () => {
+      await refreshAll();
+    }, 3000);
+  }, [refreshAll]);
+
+  const stopPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    isPollingRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    if (course.projectId) {
+      refreshDocuments();
+    }
+  }, [course.projectId, refreshDocuments]);
+
+  useEffect(() => {
+    const hasPending = lessonPlans.some(
+      p => p.status === "pending" || p.status === "processing"
+    ) || documents.some(
+      d => d.status === "pending_extract"
+    );
+    if (hasPending) {
+      startPolling();
+    } else {
+      stopPolling();
+    }
+    return () => stopPolling();
+  }, [lessonPlans, documents, startPolling, stopPolling]);
+
+  // Load course details
+  useEffect(() => {
+    async function load() {
+      if (!courseId) return;
+      setLoadingWorkspace(true);
+      clearApiCache();
+      try {
+        const res = await kruApi.getAcademicContexts();
+        const items = (res as any)?.data?.items || [];
+        const found = items.find((c: any) => c.id === courseId);
+        if (found) {
+          const loadedCourse = {
+            id: found.id,
+            name: found.name,
+            subject: found.subject_area,
+            grade: (() => {
+              const gl = found.grade_level;
+              const al = found.academic_level;
+              if (!gl) return "ป.1";
+              if (al === "kindergarten") return `อ.${gl}`;
+              if (al === "primary") return `ป.${gl}`;
+              if (al === "lower_secondary") return `ม.${gl - 6}`;
+              if (al === "upper_secondary") return `ม.${gl - 6}`;
+              return `ป.${gl}`;
+            })(),
+            year: found.academic_year || "2567",
+            semester: found.semester || "1",
+            studentCount: found.class_size || 0,
+            projectId: found.project_id || undefined,
+            color: "#3b82f6",
+          };
+          setCourse(loadedCourse);
+        }
+      } catch {
+        // silent
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    }
+    load();
+    refreshLessonPlans();
+  }, [courseId, refreshLessonPlans]);
+
+  const lessonDocs = documents.filter(d => !d.metadata?.is_exam && !d.doc_metadata?.is_exam);
+  const examDocs = documents.filter(d => d.metadata?.is_exam || d.doc_metadata?.is_exam);
+
+  return {
+    course,
+    lessonPlans,
+    lessonPlansRaw,
+    documents,
+    lessonDocs,
+    examDocs,
+    loadingWorkspace,
+    refreshAll,
+    setLessonPlans,
+    setDocuments,
+  };
+}

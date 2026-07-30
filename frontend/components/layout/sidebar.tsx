@@ -33,6 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
 import { kruApi } from "@/lib/kru-api";
+import { useFontSize } from "@/lib/accessibility/font-size-provider";
 
 const DEFAULT_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -88,52 +89,52 @@ interface SidebarClassroom {
 
 const SRO_HUB_ITEMS = [
   {
-    tab: "lesson-plan",
-    label: "วิเคราะห์แผนการสอน",
-    emoji: "📝",
-    icon: FileText,
+    tab: "overview",
+    label: "ภาพรวมระบบ",
+    emoji: "🏠",
   },
   {
-    tab: "assessment",
-    label: "วิเคราะห์ข้อสอบ",
-    emoji: "🎯",
-    icon: Target,
+    tab: "data-browser",
+    label: "เรียกดูข้อมูล",
+    emoji: "📋",
+    subItems: [
+      { sub: "classrooms", label: "ห้องเรียน", emoji: "🏫" },
+      { sub: "students", label: "นักเรียน", emoji: "👥" },
+      { sub: "lesson-plans", label: "แผนการสอน", emoji: "📝" },
+      { sub: "assessment-items", label: "ข้อสอบ", emoji: "❓" },
+      { sub: "report-cards", label: "รายงานผล", emoji: "📊" },
+    ],
   },
   {
-    tab: "student-learning",
-    label: "วิเคราะห์การเรียนรู้เด็ก",
+    tab: "single-factor",
+    label: "วิเคราะห์ปัจจัยเดี่ยว",
     emoji: "📊",
-    icon: BarChart2,
+    subItems: [
+      { sub: "lesson", label: "แผนการสอน", emoji: "📝" },
+      { sub: "exam", label: "ข้อสอบ", emoji: "❓" },
+      { sub: "score", label: "คะแนนสอบ", emoji: "📊" },
+    ],
   },
   {
-    tab: "sro-hub",
-    label: "ศูนย์รายงานวิเคราะห์ SRO",
-    emoji: "🔄",
-    icon: RefreshCw,
+    tab: "multi-factor",
+    label: "วิเคราะห์หลายปัจจัย",
+    emoji: "🔬",
+    subItems: [
+      { sub: "overview", label: "ภาพรวมห้องเรียน", emoji: "🏫" },
+      { sub: "progress", label: "พัฒนาการนักเรียน", emoji: "📈" },
+      { sub: "bloom", label: "Bloom Analysis", emoji: "🧠" },
+      { sub: "remedial", label: "กลุ่มซ่อมเสริม", emoji: "🔄" },
+    ],
   },
   {
-    tab: "db-dashboard",
-    label: "สถิติดิบฐานข้อมูล",
-    emoji: "🗄️",
-    icon: Database,
-  },
-  {
-    tab: "ai-workspace",
-    label: "บอร์ดวิเคราะห์ AI",
+    tab: "ai-analysis",
+    label: "AI วิเคราะห์เชิงลึก",
     emoji: "🤖",
-    icon: Bot,
-  },
-  {
-    tab: "ai-sro-report",
-    label: "รายงานรายบุคคล AI",
-    emoji: "👤",
-    icon: UserRound,
-  },
-  {
-    tab: "classroom-report",
-    label: "ออกรายงานห้องเรียน",
-    emoji: "📄",
-    icon: FileSearch,
+    subItems: [
+      { sub: "summary", label: "AI ภาพรวม", emoji: "🤖" },
+      { sub: "student", label: "AI รายบุคคล", emoji: "🧑‍🎓" },
+      { sub: "crossclass", label: "AI เปรียบเทียบ", emoji: "📊" },
+    ],
   },
 ];
 
@@ -161,7 +162,11 @@ const OBEC_ITEMS = [
   },
 ];
 
-function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; activeTab: string }) {
+function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: string; activeTab: string; activeSub?: string }) {
+  const { systemScale } = useFontSize();
+  const parentSize = { normal: "text-xs", large: "text-sm", extra: "text-base" }[systemScale];
+  const subSize = { normal: "text-xs-minus", large: "text-sm-minus", extra: "text-sm" }[systemScale];
+
   const [collapsed, setCollapsed] = useState(false);
   const [sroHubOpen, setSroHubOpen] = useState(false);
   const [courseLibOpen, setCourseLibOpen] = useState(true);
@@ -245,15 +250,15 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
   return (
     <aside
       className={cn(
-        "flex flex-col border-r bg-white shadow-sm transition-all duration-300 sticky top-0 h-screen z-20",
+        "flex flex-col border-r border-border bg-card text-card-foreground shadow-sm transition-all duration-300 sticky top-0 h-screen z-20",
         collapsed ? "w-16" : "w-64"
       )}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-100 p-4 h-[57px]">
+      <div className="flex items-center justify-between border-b border-border p-4 h-[57px]">
         {!collapsed && (
           <div className="flex flex-col gap-0.5 min-w-0">
-            <span className="font-bold text-base tracking-tight leading-none text-slate-800">SRO App</span>
+            <span className="font-bold text-base tracking-tight leading-none text-foreground">SRO Platform</span>
             {pluginMeta && (
               <span className={cn("text-xs font-medium flex items-center gap-1.5", pluginMeta.color)}>
                 <span className={cn("w-1.5 h-1.5 rounded-full flex-shrink-0", pluginMeta.dot)} />
@@ -264,7 +269,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
         )}
         <button
           onClick={() => setCollapsed(!collapsed)}
-          className="rounded-lg p-1.5 hover:bg-slate-100 text-slate-500 hover:text-slate-700 ml-auto flex-shrink-0 transition-colors"
+          className="rounded-lg p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground ml-auto flex-shrink-0 transition-colors"
           aria-label="Toggle sidebar"
         >
           {collapsed ? (
@@ -284,8 +289,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
               <>
                 {/* Section Label */}
                 {!collapsed && (
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-3 pt-3 pb-1">
-                    KRU Plugin
+                  <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
+                    KRU Platform
                   </p>
                 )}
 
@@ -298,8 +303,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                       collapsed ? "justify-center" : "justify-between",
                       isStudentMgmtPage
-                        ? "bg-indigo-50 text-indigo-700 border-l-[3px] border-indigo-500 pl-[9px]"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-l-[3px] border-indigo-500 pl-[9px]"
+                        : "text-foreground/70 hover:bg-accent hover:text-foreground"
                     )}
                   >
                     <span className="flex items-center gap-3">
@@ -307,7 +312,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       {!collapsed && (
                         <span className="leading-tight text-left">
                           👥 จัดการห้องเรียนและรายชื่อ
-                          <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Student Identity
                           </span>
                         </span>
@@ -316,7 +321,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     {!collapsed && (
                       <ChevronDown
                         className={cn(
-                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-slate-400",
+                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-muted-foreground",
                           studentMgmtOpen ? "rotate-180" : ""
                         )}
                       />
@@ -325,7 +330,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                   {/* Expanded */}
                   {studentMgmtOpen && !collapsed && (
-                    <div className="ml-3 mt-1 pl-3 border-l-2 border-slate-200 space-y-0.5">
+                    <div className="ml-3 mt-1 pl-3 border-l-2 border-border space-y-0.5">
                       {classroomItems.map((classroom) => {
                         const isActive =
                           pathname === `/plugins/kru/workspace/${classroom.id}/${classroom.academic_year}/students`;
@@ -339,12 +344,12 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                               "w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-left",
                               isActive
                                 ? "bg-indigo-50 text-indigo-700"
-                                : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                             )}
                           >
                             <span className="flex-1 min-w-0">
                               <span className="block truncate">{classroom.name}</span>
-                              <span className="block text-[10px] text-slate-400">
+                              <span className="block text-xxs text-muted-foreground">
                                 เทอม {classroom.semester} · {classroom.academic_year}
                               </span>
                             </span>
@@ -354,7 +359,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                       <Link
                         href="/plugins/kru/students"
-                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-indigo-600 hover:bg-indigo-50 border border-dashed border-indigo-200 mt-1"
+                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-dashed border-indigo-200 dark:border-indigo-800 mt-1"
                       >
                         <Users className="h-3 w-3 flex-shrink-0" />
                         <span>ดูทุกห้องเรียน</span>
@@ -362,7 +367,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                       <Link
                         href="/plugins/kru/students"
-                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-emerald-600 hover:bg-emerald-50 border border-dashed border-emerald-200 mt-1"
+                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 border border-dashed border-emerald-200 dark:border-emerald-800 mt-1"
                       >
                         <Plus className="h-3 w-3 flex-shrink-0" />
                         <span>สร้างห้องเรียนใหม่</span>
@@ -380,7 +385,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                             router.push(`/plugins/kru/workspace/${classroom.id}/${classroom.academic_year}/students`)
                           }
                           title={classroom.name}
-                          className="flex items-center justify-center rounded-md p-2 w-full text-sm transition-all duration-150 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          className="flex items-center justify-center rounded-md p-2 w-full text-sm transition-all duration-150 text-muted-foreground hover:bg-accent hover:text-foreground/80"
                         >
                           👥
                         </button>
@@ -398,8 +403,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                       collapsed ? "justify-center" : "justify-between",
                       pathname === "/plugins/kru" || pathname === "/plugins/kru/workspace"
-                        ? "bg-indigo-50 text-indigo-700 border-l-[3px] border-indigo-500 pl-[9px]"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-l-[3px] border-indigo-500 pl-[9px]"
+                        : "text-foreground/70 hover:bg-accent hover:text-foreground"
                     )}
                   >
                     <span className="flex items-center gap-3">
@@ -407,7 +412,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       {!collapsed && (
                         <span className="leading-tight text-left">
                           📚 คลังวิชาเรียน
-                          <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Course Asset
                           </span>
                         </span>
@@ -416,7 +421,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     {!collapsed && (
                       <ChevronDown
                         className={cn(
-                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-slate-400",
+                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-muted-foreground",
                           courseLibOpen ? "rotate-180" : ""
                         )}
                       />
@@ -425,7 +430,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                   {/* Expanded */}
                   {courseLibOpen && !collapsed && (
-                    <div className="ml-3 mt-1 pl-3 border-l-2 border-slate-200 space-y-0.5">
+                    <div className="ml-3 mt-1 pl-3 border-l-2 border-border space-y-0.5">
                       {courseLibItems.map((course) => {
                         const isActive =
                           pathname === "/plugins/kru/workspace" && activeCourse === course.id;
@@ -439,7 +444,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                               "w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-left",
                               isActive
                                 ? "bg-indigo-50 text-indigo-700"
-                                : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                             )}
                           >
                             <span
@@ -450,7 +455,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                             </span>
                             <span className="flex-1 min-w-0">
                               <span className="block truncate">{course.name}</span>
-                              <span className="block text-[10px] text-slate-400">
+                              <span className="block text-xxs text-muted-foreground">
                                 {course.grade} · เทอม {course.semester}
                               </span>
                             </span>
@@ -460,7 +465,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                       <Link
                         href="/plugins/kru/courses"
-                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-blue-600 hover:bg-blue-50 border border-dashed border-blue-200 mt-1"
+                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 border border-dashed border-blue-200 dark:border-blue-800 mt-1"
                       >
                         <GraduationCap className="h-3 w-3 flex-shrink-0" />
                         <span>ดูทุกวิชาเรียน</span>
@@ -468,7 +473,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                       <Link
                         href="/plugins/kru/students"
-                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-emerald-600 hover:bg-emerald-50 border border-dashed border-emerald-200 mt-1"
+                        className="flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 border border-dashed border-emerald-200 dark:border-emerald-800 mt-1"
                       >
                         <Plus className="h-3 w-3 flex-shrink-0" />
                         <span>เปิดเรียนวิชาใหม่</span>
@@ -486,7 +491,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                             router.push(`/plugins/kru/workspace?course=${course.id}`)
                           }
                           title={course.name}
-                          className="flex items-center justify-center rounded-md p-2 w-full text-sm transition-all duration-150 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          className="flex items-center justify-center rounded-md p-2 w-full text-sm transition-all duration-150 text-muted-foreground hover:bg-accent hover:text-foreground/80"
                         >
                           {course.icon}
                         </button>
@@ -504,8 +509,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                       collapsed ? "justify-center" : "justify-between",
                       isAnalyticsPage
-                        ? "bg-indigo-50 text-indigo-700 border-l-[3px] border-indigo-500 pl-[9px]"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-l-[3px] border-indigo-500 pl-[9px]"
+                        : "text-foreground/70 hover:bg-accent hover:text-foreground"
                     )}
                   >
                     <span className={cn("flex items-center gap-3", collapsed ? "" : "")}>
@@ -513,7 +518,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       {!collapsed && (
                         <span className="leading-tight text-left">
                           📊 ศูนย์สารสนเทศอัจฉริยะ
-                          <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             SRO Hub
                           </span>
                         </span>
@@ -522,7 +527,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     {!collapsed && (
                       <ChevronDown
                         className={cn(
-                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-slate-400",
+                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-muted-foreground",
                           sroHubOpen ? "rotate-180" : ""
                         )}
                       />
@@ -531,29 +536,51 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                   {/* Sub-items expanded */}
                   {sroHubOpen && !collapsed && (
-                    <div className="ml-3 mt-1 pl-3 border-l-2 border-slate-200 space-y-0.5">
-                      {SRO_HUB_ITEMS.map(({ tab, label, emoji }) => {
-                        const isSubActive = tab === "classroom-report"
-                          ? pathname === "/plugins/kru/classroom-report"
-                          : isAnalyticsPage && activeTab === tab;
-                        const href = tab === "classroom-report"
-                          ? "/plugins/kru/classroom-report"
-                          : `/plugins/kru/analytics?tab=${tab}`;
+                    <div className="ml-3 mt-1 pl-3 border-l-2 border-border space-y-0.5">
+                      {SRO_HUB_ITEMS.map((item) => {
+                        const isMainActive = isAnalyticsPage && activeTab === item.tab;
+                        const href = `/plugins/kru/analytics?tab=${item.tab}${item.subItems ? `&sub=${item.subItems[0]?.sub}` : ""}`;
                         return (
-                          <Link
-                            key={tab}
-                            href={href}
-                            className={cn(
-                              "flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150",
-                              isSubActive
-                                ? "bg-blue-50 text-blue-700"
-                                : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                          <div key={item.tab} className="space-y-0.5">
+                            <Link
+                              href={href}
+                              className={cn(
+                                "flex items-center gap-2 rounded-md px-2.5 py-2 font-semibold transition-all duration-150",
+                                parentSize,
+                                isMainActive
+                                  ? "bg-indigo-50 text-indigo-700"
+                                  : "text-foreground/70 hover:bg-accent/50 hover:text-foreground"
+                              )}
+                            >
+                              <span>
+                                {item.emoji} {item.label}
+                              </span>
+                            </Link>
+
+                            {/* Sub-sub menus */}
+                            {item.subItems && isMainActive && (
+                              <div className="ml-3 mt-0.5 pl-3 border-l border-border space-y-0.5">
+                                {item.subItems.map((sub) => {
+                                  const isSubActive = activeSub === sub.sub || (!activeSub && sub.sub === item.subItems[0]?.sub);
+                                  return (
+                                    <Link
+                                      key={sub.sub}
+                                      href={`/plugins/kru/analytics?tab=${item.tab}&sub=${sub.sub}`}
+                                      className={cn(
+                                        "flex items-center gap-2 rounded-md px-2 py-1 font-medium transition-all duration-150",
+                                        subSize,
+                                        isSubActive
+                                          ? "text-blue-700 font-bold bg-blue-50"
+                                          : "text-muted-foreground hover:text-foreground"
+                                      )}
+                                    >
+                                      <span>{sub.emoji} {sub.label}</span>
+                                    </Link>
+                                  );
+                                })}
+                              </div>
                             )}
-                          >
-                            <span>
-                              {emoji} {label}
-                            </span>
-                          </Link>
+                          </div>
                         );
                       })}
                     </div>
@@ -562,26 +589,22 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                   {/* Sub-items collapsed */}
                   {sroHubOpen && collapsed && (
                     <div className="mt-1 space-y-0.5">
-                      {SRO_HUB_ITEMS.map(({ tab, label, emoji }) => {
-                        const isSubActive = tab === "classroom-report"
-                          ? pathname === "/plugins/kru/classroom-report"
-                          : isAnalyticsPage && activeTab === tab;
-                        const href = tab === "classroom-report"
-                          ? "/plugins/kru/classroom-report"
-                          : `/plugins/kru/analytics?tab=${tab}`;
+                      {SRO_HUB_ITEMS.map((item) => {
+                        const isMainActive = isAnalyticsPage && activeTab === item.tab;
+                        const href = `/plugins/kru/analytics?tab=${item.tab}${item.subItems ? `&sub=${item.subItems[0]?.sub}` : ""}`;
                         return (
                           <Link
-                            key={tab}
+                            key={item.tab}
                             href={href}
-                            title={label}
+                            title={item.label}
                             className={cn(
                               "flex items-center justify-center rounded-md p-2 transition-all duration-150",
-                              isSubActive
-                                ? "bg-blue-50 text-blue-700"
-                                : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              isMainActive
+                                ? "bg-indigo-50 text-indigo-700"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground/80"
                             )}
                           >
-                            <span className="text-sm">{emoji}</span>
+                            <span className="text-sm">{item.emoji}</span>
                           </Link>
                         );
                       })}
@@ -598,8 +621,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       "w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                       collapsed ? "justify-center" : "justify-between",
                       isObecPage
-                        ? "bg-indigo-50 text-indigo-700 border-l-[3px] border-indigo-500 pl-[9px]"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-l-[3px] border-indigo-500 pl-[9px]"
+                        : "text-foreground/70 hover:bg-accent hover:text-foreground"
                     )}
                   >
                     <span className="flex items-center gap-3">
@@ -607,7 +630,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                       {!collapsed && (
                         <span className="leading-tight text-left">
                           📋 เครื่องมือหลักสูตร OBEC
-                          <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Curriculum Tools
                           </span>
                         </span>
@@ -616,7 +639,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     {!collapsed && (
                       <ChevronDown
                         className={cn(
-                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-slate-400",
+                          "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 text-muted-foreground",
                           obecToolsOpen ? "rotate-180" : ""
                         )}
                       />
@@ -625,13 +648,13 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                   {/* Expanded */}
                   {obecToolsOpen && !collapsed && (
-                    <div className="ml-3 mt-1 pl-3 border-l-2 border-slate-200 space-y-0.5">
+                    <div className="ml-3 mt-1 pl-3 border-l-2 border-border space-y-0.5">
                       {OBEC_ITEMS.map((item) => {
                         const isActive = pathname === item.href;
                         const colorMap: Record<string, { bg: string; text: string; border: string; hoverBg: string }> = {
-                          blue: { bg: "bg-blue-50", text: "text-blue-700", border: "border-blue-200", hoverBg: "hover:bg-blue-50" },
-                          violet: { bg: "bg-violet-50", text: "text-violet-700", border: "border-violet-200", hoverBg: "hover:bg-violet-50" },
-                          teal: { bg: "bg-teal-50", text: "text-teal-700", border: "border-teal-200", hoverBg: "hover:bg-teal-50" },
+                          blue: { bg: "bg-blue-50 dark:bg-blue-950/60", text: "text-blue-700 dark:text-blue-300", border: "border-blue-200 dark:border-blue-800", hoverBg: "hover:bg-blue-50 dark:hover:bg-blue-950/60" },
+                          violet: { bg: "bg-violet-50 dark:bg-violet-950/60", text: "text-violet-700 dark:text-violet-300", border: "border-violet-200 dark:border-violet-800", hoverBg: "hover:bg-violet-50 dark:hover:bg-violet-950/60" },
+                          teal: { bg: "bg-teal-50 dark:bg-teal-950/60", text: "text-teal-700 dark:text-teal-300", border: "border-teal-200 dark:border-teal-800", hoverBg: "hover:bg-teal-50 dark:hover:bg-teal-950/60" },
                         };
                         const c = (colorMap[item.color] || colorMap.blue) as { bg: string; text: string };
                         const Icon = item.icon;
@@ -643,13 +666,13 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                               "flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-all duration-150",
                               isActive
                                 ? `${c.bg} ${c.text}`
-                                : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                             )}
                           >
                             <Icon className="h-3.5 w-3.5 flex-shrink-0" />
                             <span>
                               {item.label}
-                              <span className="block text-[10px] text-slate-400">
+                              <span className="block text-xxs text-muted-foreground">
                                 {item.sublabel}
                               </span>
                             </span>
@@ -673,7 +696,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                               "flex items-center justify-center rounded-md p-2 transition-all duration-150",
                               isActive
                                 ? "bg-indigo-50 text-indigo-700"
-                                : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground/80"
                             )}
                           >
                             <item.icon className="h-4 w-4" />
@@ -686,7 +709,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
                 {/* ── Security: Key Management ── */}
                 {!collapsed && (
-                  <div className="border-t border-slate-100 mt-2 pt-2" />
+                  <div className="border-t border-border/50 mt-2 pt-2" />
                 )}
                 <Link
                   href="/admin/key-management"
@@ -695,15 +718,15 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                     collapsed ? "justify-center" : "",
                     pathname === "/admin/key-management"
-                      ? "bg-amber-50 text-amber-700 border-l-[3px] border-amber-500 pl-[9px]"
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
+                      : "text-foreground/70 hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <Shield className="h-4 w-4 flex-shrink-0" />
                   {!collapsed && (
                     <span className="leading-tight text-left">
                       🔐 จัดการ Encryption Keys
-                      <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                      <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                         Security
                       </span>
                     </span>
@@ -714,7 +737,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
               /* PAPER Plugin Navigation */
               <>
                 {!collapsed && (
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-3 pt-3 pb-1">
+                  <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
                     PAPER Plugin
                   </p>
                 )}
@@ -731,8 +754,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                         "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                         collapsed ? "justify-center" : "",
                         isActive
-                          ? "bg-purple-50 text-purple-700 border-l-[3px] border-purple-500 pl-[9px]"
-                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                          ? "bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-l-[3px] border-purple-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
                       )}
                     >
                       <Icon className="h-4.5 w-4.5 flex-shrink-0" />
@@ -747,7 +770,7 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
           /* ── Plugin Selection (Home) ── */
           <>
             {!collapsed && (
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-3 pt-3 pb-1">
+              <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
                 Plugin Workspaces
               </p>
             )}
@@ -760,15 +783,15 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                 "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                 collapsed ? "justify-center" : "",
                 pathname === "/plugins/kru" || pathname.startsWith("/plugins/kru/")
-                  ? "bg-indigo-50 text-indigo-700 border-l-[3px] border-indigo-500 pl-[9px]"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-l-[3px] border-indigo-500 pl-[9px]"
+                  : "text-foreground/70 hover:bg-accent hover:text-foreground"
               )}
             >
               <GraduationCap className="h-4.5 w-4.5 flex-shrink-0" />
               {!collapsed && (
                 <span className="leading-tight text-left">
-                  KRU Plugin
-                  <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                  KRU Platform
+                  <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                     ระบบวิเคราะห์การเรียนรู้
                   </span>
                 </span>
@@ -783,15 +806,15 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                 "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                 collapsed ? "justify-center" : "",
                 pathname === "/plugins/paper" || pathname.startsWith("/plugins/paper/")
-                  ? "bg-purple-50 text-purple-700 border-l-[3px] border-purple-500 pl-[9px]"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  ? "bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-l-[3px] border-purple-500 pl-[9px]"
+                  : "text-foreground/70 hover:bg-accent hover:text-foreground"
               )}
             >
               <FileSearch className="h-4.5 w-4.5 flex-shrink-0" />
               {!collapsed && (
                 <span className="leading-tight text-left">
                   PAPER Plugin
-                  <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                  <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                     ระบบวิเคราะห์งานวิจัย
                   </span>
                 </span>
@@ -805,11 +828,11 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                 collapsed ? "justify-center" : ""
               )}
             >
-              <Building2 className="h-4.5 w-4.5 flex-shrink-0 text-slate-400" />
+              <Building2 className="h-4.5 w-4.5 flex-shrink-0 text-muted-foreground" />
               {!collapsed && (
                 <span className="leading-tight text-left">
                   SMS Module
-                  <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                  <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                     Coming Soon
                   </span>
                 </span>
@@ -818,12 +841,12 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
             {/* Divider */}
             {!collapsed && (
-              <div className="border-t border-slate-200 my-3" />
+              <div className="border-t border-border my-3" />
             )}
 
             {/* Core Features */}
             {!collapsed && (
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-3 pt-3 pb-1">
+              <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
                 Core Features
               </p>
             )}
@@ -841,8 +864,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
                     "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
                     collapsed ? "justify-center" : "",
                     isActive
-                      ? "bg-slate-100 text-slate-900 border-l-[3px] border-slate-400 pl-[9px]"
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      ? "bg-accent text-foreground border-l-[3px] border-border pl-[9px]"
+                      : "text-foreground/70 hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <Icon className="h-4.5 w-4.5 flex-shrink-0" />
@@ -856,13 +879,13 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
       {/* Back to Workspace (plugin mode only) */}
       {activePlugin && (
-        <div className="border-t border-slate-100 p-2">
+        <div className="border-t border-border/50 p-2">
           <button
             onClick={handleBackToWorkspace}
             title={collapsed ? "Back to Workspace" : undefined}
             className={cn(
               "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium w-full transition-all duration-150",
-              "text-slate-500 hover:bg-slate-100 hover:text-slate-800",
+              "text-muted-foreground hover:bg-accent hover:text-foreground",
               collapsed ? "justify-center" : ""
             )}
           >
@@ -874,8 +897,8 @@ function SidebarContent({ activeCourse, activeTab }: { activeCourse: string; act
 
       {/* Footer */}
       {!collapsed && !activePlugin && (
-        <div className="border-t border-slate-100 p-3 text-[11px] text-slate-400">
-          SRO App V2 &mdash; v2.0.0
+        <div className="border-t border-border/50 p-3 text-xs-minus text-muted-foreground">
+          SRO Platform V2 &mdash; v2.0.0
         </div>
       )}
     </aside>
@@ -886,12 +909,13 @@ function SidebarWithSearchParams() {
   const searchParams = useSearchParams();
   const activeCourse = searchParams.get("course") || "";
   const activeTab = searchParams.get("tab") || "";
-  return <SidebarContent activeCourse={activeCourse} activeTab={activeTab} />;
+  const activeSub = searchParams.get("sub") || "";
+  return <SidebarContent activeCourse={activeCourse} activeTab={activeTab} activeSub={activeSub} />;
 }
 
 export function Sidebar() {
   return (
-    <Suspense fallback={<aside className="w-16 border-r bg-white" />}>
+    <Suspense fallback={<aside className="w-16 border-r bg-card" />}>
       <SidebarWithSearchParams />
     </Suspense>
   );

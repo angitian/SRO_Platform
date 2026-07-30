@@ -81,13 +81,13 @@ export default function DashboardPage() {
   const getActivityIcon = (type: string) => {
     switch (type) {
       case "success":
-        return <CheckCircle className="h-4 w-4 text-green-600" />;
+        return <CheckCircle className="h-4 w-4 text-green-600 dark:text-green-400" />;
       case "warning":
-        return <AlertCircle className="h-4 w-4 text-yellow-600" />;
+        return <AlertCircle className="h-4 w-4 text-yellow-600 dark:text-yellow-400" />;
       case "error":
-        return <AlertCircle className="h-4 w-4 text-red-600" />;
+        return <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400" />;
       default:
-        return <Activity className="h-4 w-4 text-blue-600" />;
+        return <Activity className="h-4 w-4 text-blue-600 dark:text-blue-400" />;
     }
   };
 
@@ -124,8 +124,8 @@ export default function DashboardPage() {
         <Link href="/dashboard/analytics">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-blue-50">
-                <BarChart3 className="h-5 w-5 text-blue-600" />
+              <div className="rounded-lg p-2.5 bg-blue-50 dark:bg-blue-950/60">
+                <BarChart3 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Analytics Dashboard</p>
@@ -138,8 +138,8 @@ export default function DashboardPage() {
         <Link href="/dashboard/projects">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-purple-50">
-                <FolderKanban className="h-5 w-5 text-purple-600" />
+              <div className="rounded-lg p-2.5 bg-purple-50 dark:bg-purple-950/60">
+                <FolderKanban className="h-5 w-5 text-purple-600 dark:text-purple-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Projects</p>
@@ -257,7 +257,7 @@ export default function DashboardPage() {
               </div>
               <div className="w-full bg-secondary rounded-full h-2">
                 <div
-                  className="h-2 rounded-full bg-green-600 transition-all"
+                  className="h-2 rounded-full bg-green-600 dark:bg-green-500 transition-all"
                   style={{ width: `${performanceMetrics.successRate}%` }}
                 />
               </div>
@@ -270,7 +270,7 @@ export default function DashboardPage() {
               </div>
               <div className="w-full bg-secondary rounded-full h-2">
                 <div
-                  className="h-2 rounded-full bg-blue-600 transition-all"
+                  className="h-2 rounded-full bg-blue-600 dark:bg-blue-500 transition-all"
                   style={{ width: `${(performanceMetrics.avgLatency / 5) * 100}%` }}
                 />
               </div>
@@ -283,7 +283,7 @@ export default function DashboardPage() {
               </div>
               <div className="w-full bg-secondary rounded-full h-2">
                 <div
-                  className="h-2 rounded-full bg-yellow-600 transition-all"
+                  className="h-2 rounded-full bg-yellow-600 dark:bg-yellow-500 transition-all"
                   style={{ width: `${Math.min(100, (performanceMetrics.queueSize / 50) * 100)}%` }}
                 />
               </div>

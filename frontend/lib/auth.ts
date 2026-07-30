@@ -1,6 +1,6 @@
 // Authentication utilities for SRO App Frontend
 
-const API_BASE = `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1`;
+const API_BASE = `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1`;
 
 export interface AuthUser {
   id: string;
@@ -58,6 +58,12 @@ export function clearAuthData(): void {
   localStorage.removeItem("sro_access_token");
   localStorage.removeItem("sro_refresh_token");
   localStorage.removeItem("sro_user");
+  // Keep kru_teacher_profile to preserve profile data across logout/login
+  // localStorage.removeItem("kru_teacher_profile");
+  localStorage.removeItem("sro_teacher_encryption_keys");
+  localStorage.removeItem("sro_school_encryption_keys");
+  localStorage.removeItem("sro_student_decrypt_key");
+  localStorage.removeItem("lastExamAnalysis");
 }
 
 export function isAuthenticated(): boolean {

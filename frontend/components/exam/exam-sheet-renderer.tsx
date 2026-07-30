@@ -221,7 +221,7 @@ export function ExamSheetRenderer({
         </div>
 
         {/* Info Box */}
-        <div className="mt-auto pt-4 border-t border-slate-800 text-[11px] text-slate-500 leading-relaxed">
+        <div className="mt-auto pt-4 border-t border-slate-800 text-xs-minus text-slate-500 leading-relaxed">
           <div className="flex items-center gap-1.5 mb-1 text-slate-400">
             <Sparkles className="h-3 w-3 text-amber-500" />
             <span>SRO Exam Renderer V2 (MVP)</span>
@@ -236,7 +236,7 @@ export function ExamSheetRenderer({
           "flex-1 p-4 rounded-xl border overflow-y-auto max-h-[85vh] flex justify-center items-start transition-colors duration-300",
           darkSheet 
             ? "bg-slate-950 border-slate-800" 
-            : "bg-slate-100 border-slate-200"
+            : "bg-muted/30 border-border"
         )}
       >
         <div 
@@ -244,25 +244,25 @@ export function ExamSheetRenderer({
             "w-full max-w-[800px] min-h-[70vh] p-8 md:p-12 rounded shadow-2xl border transition-all duration-300",
             darkSheet 
               ? "bg-slate-900 text-slate-100 border-slate-800" 
-              : "bg-white text-slate-900 border-slate-200"
+              : "bg-card text-foreground border-border"
           )}
         >
           {/* Header */}
           <div className={cn(
             "text-center pb-6 mb-8 border-b",
-            darkSheet ? "border-slate-800" : "border-slate-200"
+            darkSheet ? "border-slate-800" : "border-border"
           )}>
             <h1 className="text-xl md:text-2xl font-bold tracking-tight mb-2 uppercase">
               {examName.replace(/\.(pdf|json|docx)$/i, "")}
             </h1>
-            <p className={cn("text-xs tracking-widest uppercase", darkSheet ? "text-slate-400" : "text-slate-500")}>
+            <p className={cn("text-xs tracking-widest uppercase", darkSheet ? "text-slate-400" : "text-muted-foreground")}>
               Reconstructed Exam Sheet Template
             </p>
             <div className={cn(
-              "grid grid-cols-3 gap-2 mt-4 text-[11px] font-medium py-2 px-4 rounded border",
+              "grid grid-cols-3 gap-2 mt-4 text-xs-minus font-medium py-2 px-4 rounded border",
               darkSheet 
                 ? "bg-slate-950/40 border-slate-800/80 text-slate-400" 
-                : "bg-slate-50 border-slate-100 text-slate-500"
+                : "bg-muted/50 border-border text-muted-foreground"
             )}>
               <div>TOTAL ITEMS: {questions.length} Items</div>
               <div>SUBJECT AREA: English / general</div>
@@ -304,7 +304,7 @@ export function ExamSheetRenderer({
                       "p-4 rounded-lg border transition-all duration-200",
                       darkSheet 
                         ? "border-slate-800/50 hover:bg-slate-800/20" 
-                        : "border-slate-100 hover:bg-slate-50/50"
+                        : "border-border hover:bg-muted/30"
                     )}
                   >
                     {/* Question Header */}
@@ -337,7 +337,7 @@ export function ExamSheetRenderer({
                                 "flex items-center gap-3 p-3 rounded-lg border border-dashed text-xs transition-colors",
                                 darkSheet 
                                   ? "bg-slate-950/60 border-slate-800 text-slate-400" 
-                                  : "bg-slate-50 border-slate-200 text-slate-500"
+                                  : "bg-muted/50 border-border text-muted-foreground"
                               )}
                             >
                               {objType === "equation" ? (
@@ -351,7 +351,7 @@ export function ExamSheetRenderer({
                                   <span className="font-mono">IMAGE OBJECT PLACEHOLDER: {objId}</span>
                                 </>
                               )}
-                              <span className="ml-auto text-[10px] bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">
+                              <span className="ml-auto text-xxs bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">
                                 Pending Upload
                               </span>
                             </div>
@@ -389,12 +389,12 @@ export function ExamSheetRenderer({
                                     : "border-transparent"
                                 )}
                               >
-                                <span className="w-5 h-5 flex items-center justify-center shrink-0 border rounded-full text-[10px] select-none opacity-60">
+                                <span className="w-5 h-5 flex items-center justify-center shrink-0 border rounded-full text-xxs select-none opacity-60">
                                   {labelKey.replace(".", "")}
                                 </span>
                                 <span className="flex-1">{cleanChoice}</span>
                                 {isCorrect && (
-                                  <span className="text-[10px] bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
+                                  <span className="text-xxs bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
                                     <Check className="h-3 w-3" /> Answer Key
                                   </span>
                                 )}
@@ -416,12 +416,12 @@ export function ExamSheetRenderer({
                                     : "border-transparent"
                                 )}
                               >
-                                <span className="w-5 h-5 flex items-center justify-center shrink-0 border rounded-full text-[10px] select-none opacity-60">
+                                <span className="w-5 h-5 flex items-center justify-center shrink-0 border rounded-full text-xxs select-none opacity-60">
                                   {key}
                                 </span>
                                 <span className="flex-1">{choiceText}</span>
                                 {isCorrect && (
-                                  <span className="text-[10px] bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
+                                  <span className="text-xxs bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
                                     <Check className="h-3 w-3" /> Answer Key
                                   </span>
                                 )}
@@ -434,7 +434,7 @@ export function ExamSheetRenderer({
 
                     {/* Question details (Bloom / Difficulty for preview review) */}
                     {showAnswers && (q.bloom_level || q.difficulty_level) && (
-                      <div className="flex gap-2 mt-4 pt-2 border-t border-dashed border-slate-700/20 text-[10px] opacity-70">
+                      <div className="flex gap-2 mt-4 pt-2 border-t border-dashed border-slate-700/20 text-xxs opacity-70">
                         {q.bloom_level && (
                           <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded capitalize">
                             Bloom: {q.bloom_level}

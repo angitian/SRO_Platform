@@ -17,6 +17,9 @@ import {
   Shield,
 } from "lucide-react";
 import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
+import { postgresApi } from "@/lib/api";
+import { useFontSize } from "@/lib/accessibility/font-size-provider";
+import { useUIStore } from "@/lib/store/ui-store";
 
 const PUBLIC_ROUTES = ["/login", "/register"];
 
@@ -28,7 +31,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/agents": "Agents",
   "/settings": "Settings",
   "/documents": "Documents",
-  "/plugins/kru": "KRU Plugin — ระบบวิเคราะห์การเรียนรู้",
+  "/plugins/kru": "KRU Platform — ระบบวิเคราะห์การเรียนรู้",
   "/plugins/paper": "PAPER Plugin — ระบบวิเคราะห์งานวิจัย",
 };
 
@@ -66,7 +69,9 @@ function getBreadcrumbs(pathname: string) {
 }
 
 function AppHeader() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const { systemScale, setSystemScale, contentScale, setContentScale } = useFontSize();
+  const [fontMenuOpen, setFontMenuOpen] = useState(false);
+  const { theme: storedTheme, setTheme: setStoredTheme } = useUIStore();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [userName, setUserName] = useState("User");
   const [showProfileAlert, setShowProfileAlert] = useState(false);
@@ -80,26 +85,60 @@ function AppHeader() {
 
   useEffect(() => {
     const u = getUser();
-    if (u) setUserName(u.full_name || u.username || "User");
-  }, []);
+    if (u) {
+      setUserName(u.full_name || u.username || "User");
+    } else {
+      setUserName("User");
+    }
+  }, [pathname]);
 
   useEffect(() => {
-    const stored = localStorage.getItem('kru_teacher_profile');
-    if (stored) {
-      try {
-        const profile = JSON.parse(stored);
-        setShowProfileAlert(!profile.school_id || profile.school_id.trim() === '');
-      } catch {
-        setShowProfileAlert(true);
+    if (PUBLIC_ROUTES.includes(pathname)) return;
+
+    async function syncProfile() {
+      const stored = localStorage.getItem('kru_teacher_profile');
+      if (stored) {
+        try {
+          const profile = JSON.parse(stored);
+          setShowProfileAlert(!profile.school_id || profile.school_id.trim() === '');
+          return;
+        } catch {
+          // ignore
+        }
       }
-    } else {
+      
+      // If not stored in localStorage, try fetching from backend
+      try {
+        const res = await postgresApi.get("/teacher-profile/me");
+        if (res.data) {
+          const fetchedProfile = {
+            full_name: res.data.full_name || "",
+            teacher_code: res.data.teacher_code || "",
+            school_name: res.data.school_name || "",
+            school_id: res.data.school_id || "",
+            department: res.data.department || "",
+            academic_rank: res.data.academic_rank || "",
+          };
+          localStorage.setItem('kru_teacher_profile', JSON.stringify(fetchedProfile));
+          setShowProfileAlert(!fetchedProfile.school_id || fetchedProfile.school_id.trim() === '');
+          return;
+        }
+      } catch (err) {
+        console.error("Failed to sync teacher profile on mount:", err);
+      }
       setShowProfileAlert(true);
     }
-  }, []);
+    syncProfile();
+  }, [pathname]);
+
+  useEffect(() => {
+    const isDark = storedTheme === "dark" || (storedTheme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [storedTheme]);
 
   const toggleTheme = () => {
-    setTheme((t) => (t === "light" ? "dark" : "light"));
-    document.documentElement.classList.toggle("dark");
+    const isDark = document.documentElement.classList.contains("dark");
+    setStoredTheme(isDark ? "light" : "dark");
   };
 
   return (
@@ -141,12 +180,88 @@ function AppHeader() {
           onClick={toggleTheme}
           aria-label="Toggle theme"
         >
-          {theme === "light" ? (
-            <Moon className="h-4 w-4" />
-          ) : (
+          {storedTheme === "dark" ? (
             <Sun className="h-4 w-4" />
+          ) : (
+            <Moon className="h-4 w-4" />
           )}
         </Button>
+
+        {/* Accessibility Font Size Control */}
+        <div className="relative">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setFontMenuOpen((v) => !v)}
+            aria-label="ปรับขนาดตัวอักษร"
+            title="ปรับขนาดตัวอักษร"
+            className="flex items-center justify-center font-bold text-sm text-muted-foreground hover:text-foreground"
+          >
+            กA
+          </Button>
+
+          {fontMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setFontMenuOpen(false)}
+              />
+              <div className="absolute right-0 mt-2 w-72 bg-background border rounded-lg shadow-xl p-4 z-50 space-y-4">
+                <div>
+                  <h4 className="text-xs font-bold text-muted-foreground mb-2">
+                    ขนาดเมนูและปุ่มกด (ระบบหลัก)
+                  </h4>
+                  <div className="grid grid-cols-3 gap-1 bg-muted p-0.5 rounded-md text-xs">
+                    {(["normal", "large", "extra"] as const).map((level) => (
+                      <button
+                        key={level}
+                        onClick={() => {
+                          setSystemScale(level);
+                          setFontMenuOpen(false);
+                        }}
+                        className={`py-1 rounded-sm transition-all font-medium ${
+                          systemScale === level
+                            ? "bg-background text-foreground shadow-sm font-semibold"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {level === "normal" && "ปกติ"}
+                        {level === "large" && "ใหญ่"}
+                        {level === "extra" && "ใหญ่พิเศษ"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-bold text-muted-foreground mb-2">
+                    ขนาดเอกสารและผลสกัด (ข้อสอบ/แผนการสอน)
+                  </h4>
+                  <div className="grid grid-cols-3 gap-1 bg-muted p-0.5 rounded-md text-xs">
+                    {(["normal", "large", "extra"] as const).map((level) => (
+                      <button
+                        key={level}
+                        onClick={() => {
+                          setContentScale(level);
+                          setFontMenuOpen(false);
+                        }}
+                        className={`py-1 rounded-sm transition-all font-medium ${
+                          contentScale === level
+                            ? "bg-background text-foreground shadow-sm font-semibold"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {level === "normal" && "ปกติ"}
+                        {level === "large" && "ใหญ่"}
+                        {level === "extra" && "ใหญ่พิเศษ"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
 
         <div className="relative">
           <Button
@@ -221,6 +336,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const isPublic = PUBLIC_ROUTES.includes(pathname);
+  const { systemScaleValue } = useFontSize();
 
   useEffect(() => {
     if (!isPublic && !isAuthenticated()) {
@@ -233,7 +349,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-muted/30">
+    <div
+      className="flex h-screen overflow-hidden bg-muted/30"
+      style={{ "--text-scale": systemScaleValue } as React.CSSProperties}
+    >
       <Sidebar />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <AppHeader />

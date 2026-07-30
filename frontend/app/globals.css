@@ -4,25 +4,25 @@
 
 @layer components {
   .kru-card {
-    @apply bg-white border rounded-2xl p-5 shadow-sm;
+    @apply bg-card border border-border rounded-2xl p-5 shadow-sm;
   }
   .kru-badge-bloom-remember {
-    @apply bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
   .kru-badge-bloom-understand {
-    @apply bg-yellow-100 text-yellow-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-yellow-100 text-yellow-700 dark:bg-yellow-950 dark:text-yellow-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
   .kru-badge-bloom-apply {
-    @apply bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
   .kru-badge-bloom-analyze {
-    @apply bg-red-100 text-red-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
   .kru-badge-bloom-evaluate {
-    @apply bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
   .kru-badge-bloom-create {
-    @apply bg-pink-100 text-pink-700 px-2 py-0.5 rounded-full text-xs font-bold;
+    @apply bg-pink-100 text-pink-700 dark:bg-pink-950 dark:text-pink-300 px-2 py-0.5 rounded-full text-xs font-bold;
   }
 }
 
@@ -51,6 +51,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: 222.2 84% 4.9%;
     --foreground: 210 40% 98%;
     --card: 222.2 84% 4.9%;
@@ -137,6 +138,15 @@
 @keyframes slideIn {
   from {
     transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
   }
   to {
     transform: translateX(0);

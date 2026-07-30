@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, Suspense, useRef, useCallback } from "react";
+import { useState, useEffect, Suspense, useRef, useCallback, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   GraduationCap,
@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
-import { setDecryptionKey } from "@/lib/pdpa-utils";
 import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
 import { postgresApi, clearApiCache } from "@/lib/api";
 import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/kru-education";
@@ -30,6 +29,21 @@ import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSe
 import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
 import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";
+import { TextRenderer } from "@/components/kru/viewers/TextRenderer";
+import { ScoreMappingModal, type ScoreMappingModalProps } from "@/components/kru/upload/ScoreMappingModal";
+import { ScoreAnalyticsPanel, type ScoreAnalyticsData } from "@/components/kru/ScoreAnalyticsPanel";
+import { DetailedReportModal, type ReportCardDetail } from "@/components/kru/DetailedReportModal";
+import { keyring } from "@/lib/keyring";
+import { getDecryptionKeyEntry } from "@/lib/pdpa-utils";
+import { TabUploadLesson } from "./tabs/TabUploadLesson";
+import { TabAssessment } from "./tabs/TabAssessment";
+import { TabAnswerKey } from "./tabs/TabAnswerKey";
+import { TabPerformance } from "./tabs/TabPerformance";
+import { PopupModal } from "./modals/PopupModal";
+import { LpHitlPopup } from "./modals/LpHitlPopup";
+import { PlanSelectorModal } from "./modals/PlanSelectorModal";
+import { ExamDetailModal } from "./modals/ExamDetailModal";
+import { PDPAKeyModal } from "./modals/PDPAKeyModal";
 
 // ── Bilingual Mappings ───────────────────────────────────────────────────────
 const BLOOM_LEVELS: Record<string, string> = {
@@ -266,6 +280,43 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const updateItem = (idx: number, field: string, val: any) =>
     setEditedItems(prev => prev.map((it, i) => i === idx ? { ...it, [field]: val } : it));
 
+  // ── Question Insert / Duplicate / Delete helpers ──
+  const BLANK_QUESTION = {
+    title: "",
+    question_text: "",
+    question_type: "multiple_choice",
+    choices: { A: "", B: "", C: "", D: "" },
+    correct_answer: "",
+    assessment_type: "summative",
+    max_score: 1,
+    difficulty_level: "medium",
+    bloom_level: "understand",
+    language_skills: [] as string[],
+    suggested_indicators: [] as string[],
+  };
+
+  const insertQuestionAfter = (afterIdx: number) => {
+    setEditedItems(prev => {
+      const next = [...prev];
+      next.splice(afterIdx + 1, 0, { ...BLANK_QUESTION });
+      return next;
+    });
+  };
+
+  const duplicateQuestion = (idx: number) => {
+    setEditedItems(prev => {
+      const clone = JSON.parse(JSON.stringify(prev[idx]));
+      delete clone.id;
+      const next = [...prev];
+      next.splice(idx + 1, 0, clone);
+      return next;
+    });
+  };
+
+  const deleteQuestion = (idx: number) => {
+    setEditedItems(prev => prev.filter((_, i) => i !== idx));
+  };
+
   // ── Answer Key Tab state ──
   const [answerKeyExamId, setAnswerKeyExamId] = useState<string | null>(null);
   const [answerKeyMap, setAnswerKeyMap] = useState<Record<number, string>>({});
@@ -299,17 +350,32 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [lpLoading, setLpLoading] = useState(false);
   const [lpVerifying, setLpVerifying] = useState(false);
   const [lpReExtracting, setLpReExtracting] = useState(false);
+  const [lpActiveTab, setLpActiveTab] = useState<"summary" | "original">("summary");
+  const [lpExtractedText, setLpExtractedText] = useState<string | null>(null);
+  const [lpExtractedFilename, setLpExtractedFilename] = useState<string | null>(null);
+  const [lpExtractedTextLoading, setLpExtractedTextLoading] = useState(false);
+  const [lpTokenIn, setLpTokenIn] = useState<number | null>(null);
+  const [lpTokenOut, setLpTokenOut] = useState<number | null>(null);
+  const [lpCostThb, setLpCostThb] = useState<number | null>(null);
+  const lpExtractedTextFetchedRef = useRef<string | null>(null);
 
   const openLpPopup = async (planId: string) => {
     setLpPopupId(planId);
     setLpLoading(true);
     setLpObjectives([]);
     setLpAssessments([]);
+    setLpActiveTab("summary");
+    setLpExtractedText(null);
+    setLpExtractedFilename(null);
+    setLpTokenIn(null);
+    setLpTokenOut(null);
+    setLpCostThb(null);
+    lpExtractedTextFetchedRef.current = null;
     try {
       const [planRes, objRes, assRes] = await Promise.all([
         kruApi.getLessonPlans(courseId || undefined),
         kruApi.getLearningObjectives(planId),
-        kruApi.getAssessmentItems(planId),
+        kruApi.getAssessmentItems(planId, undefined, undefined, "lesson_plan"),
       ]);
       const plans = (planRes as any)?.data?.items || [];
       setLpPopupData(plans.find((p: any) => p.id === planId) || null);
@@ -322,11 +388,44 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     }
   };
 
+
   const closeLpPopup = () => {
     setLpPopupId(null);
     setLpPopupData(null);
     setLpObjectives([]);
     setLpAssessments([]);
+    setLpActiveTab("summary");
+    setLpExtractedText(null);
+    setLpExtractedFilename(null);
+    setLpTokenIn(null);
+    setLpTokenOut(null);
+    setLpCostThb(null);
+    lpExtractedTextFetchedRef.current = null;
+  };
+
+  const handleLpTabSwitch = async (tab: "summary" | "original") => {
+    setLpActiveTab(tab);
+    if (tab === "original" && lpPopupId && lpExtractedTextFetchedRef.current !== lpPopupId) {
+      lpExtractedTextFetchedRef.current = lpPopupId;
+      setLpExtractedTextLoading(true);
+      try {
+        const res = await kruApi.getExtractedText(lpPopupId);
+        const data = (res as any)?.data;
+        setLpExtractedText(data?.extracted_text ?? null);
+        setLpExtractedFilename(data?.filename ?? null);
+        setLpTokenIn(data?.token_in ?? null);
+        setLpTokenOut(data?.token_out ?? null);
+        setLpCostThb(data?.cost_thb ?? null);
+      } catch {
+        setLpExtractedText(null);
+        setLpExtractedFilename(null);
+        setLpTokenIn(null);
+        setLpTokenOut(null);
+        setLpCostThb(null);
+      } finally {
+        setLpExtractedTextLoading(false);
+      }
+    }
   };
 
   const handleVerifyLessonPlan = async () => {
@@ -407,18 +506,20 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   }, [courseId]);
 
   // ── SUBJECT/GRADE options + mappings (declared early for use in effects) ──
-  const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "ภาษาไทย", "สังคมศึกษา", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษา", "การงานอาชีพ"];
+  const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
   const GRADE_OPTIONS = ["ป.1", "ป.2", "ป.3", "ป.4", "ป.5", "ป.6", "ม.1", "ม.2", "ม.3", "ม.4", "ม.5", "ม.6"];
 
   // Mapping: English subject_area (from AcademicContext) → Thai label (for dropdown)
   const SUBJECT_EN_TO_THAI: Record<string, string> = {
     mathematics: "คณิตศาสตร์",
     science: "วิทยาศาสตร์",
+    science_additional: "วิทยาศาสตร์เพิ่มเติม",
     thai: "ภาษาไทย",
-    social_studies: "สังคมศึกษา",
+    social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    geography: "ภูมิศาสตร์",
     foreign_language: "ภาษาต่างประเทศ",
     art: "ศิลปะ",
-    health: "สุขศึกษา",
+    health: "สุขศึกษาและพลศึกษา",
     career: "การงานอาชีพ",
   };
 
@@ -429,12 +530,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const renderSourceBadge = (field: string, value: any) => {
     const src = fieldSources[field];
     if (!value || value === "" || value === 0 || value === null) {
-      return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">กรอกเอง</span>;
+      return <span className="text-xxs px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">กรอกเอง</span>;
     }
-    if (src === "exam") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">จากข้อสอบ</span>;
-    if (src === "plan") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">จากแผน</span>;
-    if (src === "course") return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-600">จากการ์ดวิชา</span>;
-    return <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">กรอกเอง</span>;
+    if (src === "exam") return <span className="text-xxs px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">จากข้อสอบ</span>;
+    if (src === "plan") return <span className="text-xxs px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">จากแผน</span>;
+    if (src === "course") return <span className="text-xxs px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">จากการ์ดวิชา</span>;
+    return <span className="text-xxs px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">กรอกเอง</span>;
   };
 
   // ── Auto-fill editedScanFields from Course Context on load ──
@@ -466,7 +567,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Helper: fetch real assessment item count for a document by document_id.
   const fetchActualItemCount = useCallback(async (doc: UploadedFile): Promise<number | null> => {
     try {
-      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined);
+      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined, "exam");
       return (res as any)?.data?.total ?? 0;
     } catch {
       return null;
@@ -520,12 +621,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     const doc = documents.find(d => d.id === answerKeyExamId);
     const planId = sd?.linkedPlanId || doc?.linkedPlanId || linkedPlanId;
     if (planId) {
-      kruApi.getAssessmentItems(planId, answerKeyExamId).then((res: any) => {
+      kruApi.getAssessmentItems(planId, answerKeyExamId, undefined, "exam").then((res: any) => {
         const dbItems = res?.data?.items || [];
         setAnswerKeyDbItems(dbItems);
       }).catch(() => setAnswerKeyDbItems([]));
     } else if (answerKeyExamId) {
-      kruApi.getAssessmentItems(undefined, answerKeyExamId).then((res: any) => {
+      kruApi.getAssessmentItems(undefined, answerKeyExamId, undefined, "exam").then((res: any) => {
         const dbItems = res?.data?.items || [];
         setAnswerKeyDbItems(dbItems);
       }).catch(() => setAnswerKeyDbItems([]));
@@ -533,6 +634,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setAnswerKeyDbItems([]);
     }
   }, [answerKeyExamId, linkedPlanId, documents]);
+
 
   // ── Auto-refresh polling ──
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -701,6 +803,66 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [scoreUploadError, setScoreUploadError] = useState<string | null>(null);
   const [scoreUploadSuccess, setScoreUploadSuccess] = useState<string | null>(null);
 
+  // ── Score preview & analytics state ──
+  const [scorePreviewData, setScorePreviewData] = useState<any>(null);
+  const [scorePreviewLoading, setScorePreviewLoading] = useState(false);
+  const [scorePreviewOpen, setScorePreviewOpen] = useState(false);
+  const [scoreAnalytics, setScoreAnalytics] = useState<ScoreAnalyticsData | null>(null);
+  const [scoreAnalyticsLoading, setScoreAnalyticsLoading] = useState(false);
+  const [scoreDownloading, setScoreDownloading] = useState(false);
+  const [selectedClassroomId, setSelectedClassroomId] = useState<string>("");
+  const [classroomList, setClassroomList] = useState<any[]>([]);
+  const [teacherIdState, setTeacherIdState] = useState<string | null>(null);
+
+  // ── Exam batch & report card state ──
+  const [examBatchList, setExamBatchList] = useState<any[]>([]);
+  const [selectedExamBatchId, setSelectedExamBatchId] = useState<string>("");
+  const [scoreTitle, setScoreTitle] = useState<string>("");
+  const [assessmentType, setAssessmentType] = useState<string>("");
+  const [examDate, setExamDate] = useState<string>("");
+  const [reportCardList, setReportCardList] = useState<any[]>([]);
+  const [reportCardLoading, setReportCardLoading] = useState(false);
+  const [reportCardDetail, setReportCardDetail] = useState<any>(null);
+  const [reportCardDetailOpen, setReportCardDetailOpen] = useState(false);
+  const [reportCardDetailLoading, setReportCardDetailLoading] = useState(false);
+  const [lastReportCardId, setLastReportCardId] = useState<string | null>(null);
+  const [reportCardDownloading, setReportCardDownloading] = useState(false);
+
+  // Load teacher profile + classrooms
+  useEffect(() => {
+    async function loadTeacherAndClassrooms() {
+      try {
+        const tRes = await postgresApi.post("/kru/teacher-profile");
+        if (tRes.data?.id) setTeacherIdState(tRes.data.id);
+      } catch {}
+      try {
+        const cRes = await kruApi.getClassrooms({ academic_year: course.year || undefined });
+        const items = (cRes as any)?.data?.items || [];
+        setClassroomList(items);
+        if (items.length > 0 && !selectedClassroomId) setSelectedClassroomId(items[0].id);
+      } catch {}
+    }
+    loadTeacherAndClassrooms();
+  }, [course.year]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Load exam batches + report cards when course changes
+  useEffect(() => {
+    async function loadExamBatchesAndReports() {
+      try {
+        const bRes = await kruApi.getExamBatches(courseId || undefined);
+        setExamBatchList((bRes as any)?.data?.items || []);
+      } catch {}
+      try {
+        setReportCardLoading(true);
+        const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
+        setReportCardList((rRes as any)?.data?.items || []);
+      } catch {} finally {
+        setReportCardLoading(false);
+      }
+    }
+    loadExamBatchesAndReports();
+  }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Smart Preview state (2-Wave Adaptive Chunking) ──
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -709,12 +871,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Preview fields managed by SmartPreviewPanel component
   const [previewFields, setPreviewFields] = useState<PreviewFields | null>(null);
 
-  // Auto-fill planName when strand selected
-  useEffect(() => {
-    if (obecSelection.strandName && !planName) {
-      setPlanName(`แผนการสอน ${obecSelection.strandName}`);
-    }
-  }, [obecSelection.strandName]);
+  // Removed auto-fill planName when strand selected to prevent overriding user input
+  // useEffect(() => {
+  //   if (obecSelection.strandName && !planName) {
+  //     setPlanName(`แผนการสอน ${obecSelection.strandName}`);
+  //   }
+  // }, [obecSelection.strandName]);
 
   useEffect(() => { /* PDPA key check */ }, []);
 
@@ -748,11 +910,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const meta: FullScanMetadata = res.data;
       setScannedMeta(meta);
       setShowPreview(true);
-      // Auto-fill plan name if unit/lesson available
-      const autoName = meta?.unit_number
+      // Auto-fill plan name if lesson_title, unit_title, or unit_number available
+      const autoName = meta?.lesson_title || meta?.unit_title || (meta?.unit_number
         ? `แผนการสอน หน่วยที่ ${meta.unit_number}${meta.lesson_number ? ` แผนที่ ${meta.lesson_number}` : ""}`
-        : "";
-      if (autoName && !planName) setPlanName(autoName);
+        : "");
+      if (autoName) setPlanName(autoName);
       // Auto-populate OBECSelector from curriculum_alignment
       if (meta.curriculum_alignment?.strand) {
         setObecSelection({
@@ -775,7 +937,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setUploadError("กรุณาเลือกไฟล์แผนการสอน");
       return;
     }
-    if (!planName.trim()) {
+    // Prioritize planName (manual/auto-filled input) then fallback to previewFields.lessonTitle
+    const finalPlanName = planName || previewFields?.lessonTitle;
+    if (!finalPlanName || !finalPlanName.trim()) {
       setUploadError("กรุณากรอกชื่อแผนการสอน");
       return;
     }
@@ -821,12 +985,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const documentId = docRes.data?.id;
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
 
-      // 4. Trigger KRU extraction with OBEC metadata
-      //    Reuse scan results from smart preview to avoid context drift and duplicate LLM work
+      // 4. Trigger KRU extraction (Wave 2)
+      //    Content extraction (objectives, assessments, methods, activities, resources)
+      //    is performed in the background by the backend, not reused from the smart preview.
       const extractRes = await kruApi.extractLessonPlan({
         document_id: documentId,
         academic_context_id: academicContextId,
-        lesson_title: planName,
+        lesson_title: finalPlanName,
         subject_area: previewFields?.subject || course.subject,
         academic_level: academicLevel,
         duration_minutes: scannedMeta?.duration_minutes || 50,
@@ -834,11 +999,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         obec_standard_codes: obecSelection.standardCode ? [obecSelection.standardCode] : undefined,
         obec_indicator_ids: obecSelection.indicatorIds,
         obec_curriculum_year: obecSelection.curriculumYear,
-        pre_scanned_objectives: scannedMeta?.learning_objectives || undefined,
-        pre_scanned_assessments: scannedMeta?.assessments || undefined,
-        pre_scanned_teaching_methods: scannedMeta?.teaching_methods || undefined,
-        pre_scanned_activities: scannedMeta?.activities || undefined,
-        pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
         pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
         unit_title: scannedMeta?.unit_title || undefined,
         unit_number: scannedMeta?.unit_number || undefined,
@@ -1043,46 +1203,166 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     }
   };
 
-  // ── Score file handlers ──
+  // ── Score file handlers (new preview-based flow) ──
   const handleScoreFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
+    if (!file) return;
     setScoreFile(file);
     setScoreUploadError(null);
     setScoreUploadSuccess(null);
   };
 
   const handleScoreUpload = async () => {
-    if (!scoreFile) {
-      setScoreUploadError("กรุณาเลือกไฟล์คะแนนสอบ");
-      return;
+    if (!scoreFile) { setScoreUploadError("⚠️ กรุณาเลือกไฟล์คะแนนสอบก่อนทำรายการ"); return; }
+    if (!selectedExamBatchId) { setScoreUploadError("⚠️ กรุณาเลือกชุดข้อสอบ (ตัวชี้วัด/Bloom)"); return; }
+    if (!assessmentType) { setScoreUploadError("⚠️ กรุณาเลือกประเภทการสอบ"); return; }
+    if (!examDate) { setScoreUploadError("⚠️ กรุณาเลือกวันที่สอบ"); return; }
+    if (!selectedClassroomId) { setScoreUploadError("กรุณาเลือกห้องเรียนก่อนอัปโหลด"); return; }
+    if (!teacherIdState) { setScoreUploadError("ไม่พบข้อมูลครู กรุณาเข้าสู่ระบบใหม่"); return; }
+    const keyEntry = getDecryptionKeyEntry(teacherIdState);
+    if (!keyEntry) { setScoreUploadError("ไม่พบ encryption key กรุณานำเข้า key ก่อน"); return; }
+
+    setScoreUploadError(null);
+    setScorePreviewLoading(true);
+    setScorePreviewOpen(true);
+    try {
+      const res = await kruApi.previewScores(scoreFile, selectedClassroomId, keyEntry.key, undefined, selectedExamBatchId || undefined);
+      setScorePreviewData((res as any)?.data ?? null);
+    } catch (err: any) {
+      setScoreUploadError(err?.response?.data?.detail || err.message || "เกิดข้อผิดพลาดในการประมวลผลไฟล์");
+      setScorePreviewOpen(false);
+    } finally {
+      setScorePreviewLoading(false);
     }
+  };
+
+  const handleScoreConfirm = async (overrides: Record<string, string>, itemColumnMappings: Record<string, string>) => {
+    if (!scoreFile || !selectedClassroomId || !teacherIdState) return;
     setScoreUploading(true);
     setScoreUploadError(null);
-    setScoreUploadSuccess(null);
     try {
-      const projectId = course.projectId;
-      console.log("[ID-VALIDATION] upload score projectId=", projectId);
-      if (!projectId) {
-        throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
+      const keyEntry = getDecryptionKeyEntry(teacherIdState);
+      if (!keyEntry) throw new Error("ไม่พบ encryption key");
+
+      const res = await kruApi.uploadScores(
+        scoreFile,
+        selectedClassroomId,
+        keyEntry.key,
+        overrides,
+        undefined,
+        course.year || undefined,
+        selectedExamBatchId || undefined,
+        itemColumnMappings,
+        scoreTitle || undefined,
+        courseId || undefined,
+        assessmentType || undefined,
+        examDate || undefined,
+      );
+      const data = (res as any)?.data;
+      if (data) {
+        setScoreAnalytics({
+          statistics: data.statistics,
+          grouping: data.grouping,
+          item_analysis: data.item_analysis,
+        });
+        setLastReportCardId(data.report_card_id || null);
+        setScoreUploadSuccess(`✅ บันทึกคะแนนสำเร็จ (${data.saved_count} รายการ)`);
+        setTimeout(() => setScoreUploadSuccess(null), 4000);
+        // Refresh report card list
+        try {
+          const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
+          setReportCardList((rRes as any)?.data?.items || []);
+        } catch {}
       }
-
-      const formData = new FormData();
-      formData.append("file", scoreFile);
-      formData.append("project_id", projectId);
-      const docRes = await kruApi.uploadDocument(formData);
-      console.log("[ID-VALIDATION] upload score response documentId=", docRes.data?.id);
-      const documentId = docRes.data?.id;
-      if (!documentId) throw new Error("ไม่ได้รับ document_id");
-
-      setScoreUploadSuccess("✅ อัปโหลดคะแนนสอบสำเร็จ");
+      setScorePreviewOpen(false);
       setScoreFile(null);
       if (scoreFileInputRef.current) scoreFileInputRef.current.value = "";
+      setAssessmentType("");
+      setExamDate("");
       await refreshAll();
-      setTimeout(() => setScoreUploadSuccess(null), 3000);
     } catch (err: any) {
       setScoreUploadError(err?.response?.data?.detail || err.message || "เกิดข้อผิดพลาด");
     } finally {
       setScoreUploading(false);
+    }
+  };
+
+  const handleScoreDownload = async (format: "excel" | "pdf") => {
+    const reportId = lastReportCardId;
+    if (!reportId) {
+      setScoreUploadError("ไม่พบรายงานที่บันทึกไว้ กรุณาอัปโหลดคะแนนก่อน");
+      return;
+    }
+    setScoreDownloading(true);
+    try {
+      const res = await kruApi.downloadReportCard(reportId, format);
+      const blob = new Blob([res.data as any], {
+        type: format === "excel"
+          ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          : "application/pdf",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `score_report_${reportId.slice(0, 8)}.${format === "excel" ? "xlsx" : "pdf"}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setScoreUploadError(err?.response?.data?.detail || err.message || "เกิดข้อผิดพลาดในการดาวน์โหลด");
+    } finally {
+      setScoreDownloading(false);
+    }
+  };
+
+  const handleReportCardClick = async (reportId: string) => {
+    setReportCardDetailOpen(true);
+    setReportCardDetailLoading(true);
+    try {
+      const res = await kruApi.getReportCard(reportId);
+      setReportCardDetail((res as any)?.data ?? null);
+    } catch (err: any) {
+      setReportCardDetail(null);
+    } finally {
+      setReportCardDetailLoading(false);
+    }
+  };
+
+  const handleReportCardDownload = async (reportId: string, format: "excel" | "pdf" | "docx", sections?: string[]) => {
+    setReportCardDownloading(true);
+    try {
+      const res = await kruApi.downloadReportCard(reportId, format, sections);
+      const mimeTypes: Record<string, string> = {
+        excel: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        pdf: "application/pdf",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      };
+      const extensions: Record<string, string> = { excel: "xlsx", pdf: "pdf", docx: "docx" };
+      const blob = new Blob([res.data as any], { type: mimeTypes[format] });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `score_report_${reportId.slice(0, 8)}.${extensions[format]}`;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      console.error("Download error:", err);
+      setScoreUploadError(err?.response?.data?.detail || err?.message || "เกิดข้อผิดพลาดในการดาวน์โหลด");
+    } finally {
+      setReportCardDownloading(false);
+    }
+  };
+
+  const handleDeleteReportCard = async (e: React.MouseEvent, reportId: string, title: string) => {
+    e.stopPropagation();
+    if (!confirm(`ลบรายงาน "${title}" ออกจากระบบ?`)) return;
+    try {
+      await kruApi.deleteReportCard(reportId);
+      setReportCardList(prev => prev.filter(rc => rc.id !== reportId));
+    } catch {
+      alert("ไม่สามารถลบรายงานได้");
     }
   };
 
@@ -1241,19 +1521,79 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const closePopup = () => { setPopupItem(null); setPopupType(null); };
 
   const getStatusBadge = (status: UploadedFile["status"]) => {
-    if (status === "uploaded") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200"><CheckCircle className="w-3 h-3" />อัพโหลดแล้ว</span>;
-    if (status === "pending_extract") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700 border border-amber-200"><Clock className="w-3 h-3" />รอสกัดข้อมูล</span>;
-    if (status === "extracted") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 border border-blue-200"><AlertCircle className="w-3 h-3" />สกัดแล้ว-รอยืนยัน</span>;
-    if (status === "completed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200"><CheckCircle className="w-3 h-3" />บันทึกลงคลังแล้ว</span>;
-    if (status === "failed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700 border border-red-200"><AlertTriangle className="w-3 h-3" />ล้มเหลว</span>;
-    return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200"><CheckCircle className="w-3 h-3" />ยืนยันแล้ว</span>;
+    if (status === "uploaded") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border"><CheckCircle className="w-3 h-3" />อัพโหลดแล้ว</span>;
+    if (status === "pending_extract") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"><Clock className="w-3 h-3" />รอสกัดข้อมูล</span>;
+    if (status === "extracted") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"><AlertCircle className="w-3 h-3" />สกัดแล้ว-รอยืนยัน</span>;
+    if (status === "completed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><CheckCircle className="w-3 h-3" />บันทึกลงคลังแล้ว</span>;
+    if (status === "failed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800"><AlertTriangle className="w-3 h-3" />ล้มเหลว</span>;
+    return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><CheckCircle className="w-3 h-3" />ยืนยันแล้ว</span>;
   };
 
   // ── Computed vars for exam detail modal (avoid IIFE in JSX for SWC compat) ──
   const detailItems = (examDetailData?.exam_items?.length > 0)
     ? examDetailData.exam_items
     : (wave2Result?.exam_items || examDetailData?.wave2Result?.exam_items || []);
-  const detailCoverage = wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage;
+  const rawCoverage = wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage;
+
+  // Normalize detailCoverage: if stored data lacks `status` fields (old backend),
+  // compute status from editedItems[].suggested_indicators
+  const detailCoverage = useMemo(() => {
+    if (!rawCoverage) return null;
+    const indicators = rawCoverage.indicators || [];
+    if (!indicators.length) return rawCoverage;
+
+    // If indicators already have status, use as-is
+    if (indicators[0]?.status) {
+      return rawCoverage;
+    }
+
+    // Collect all suggested_indicators from exam items
+    const matchedIds = new Set<string>();
+    const matchedQuestions: Record<string, string[]> = {};
+    for (const it of editedItems) {
+      const inds = it.suggested_indicators || it.curriculum_standards || it.obec_indicators || [];
+      const qn = String(it.question_number ?? (editedItems.indexOf(it) + 1));
+      for (const ref of inds) {
+        const key = String(ref);
+        matchedIds.add(key);
+        (matchedQuestions[key] ||= []).push(qn);
+      }
+    }
+
+    let covered = 0;
+    let missing = 0;
+    const normalizedIndicators = indicators.map((ind: any) => {
+      const indId = String(ind.id || ind.indicator_group_id || "");
+      const indNumber = String(ind.indicator_number || "");
+      const isCovered = matchedIds.has(indId) || matchedIds.has(indNumber);
+      if (isCovered) covered++;
+      else missing++;
+
+      const qnums = matchedQuestions[indId] || matchedQuestions[indNumber] || [];
+      return {
+        ...ind,
+        status: isCovered ? "covered" : "missing",
+        matched_question: qnums.length ? qnums.map((q: string) => `ข้อ ${q}`).join(", ") : null,
+      };
+    });
+
+    const total = normalizedIndicators.length;
+    const missingList = normalizedIndicators.filter((r: any) => r.status === "missing");
+    const ai_suggestion = rawCoverage.ai_suggestion || (missingList.length > 0
+      ? `ยังขาดข้อสอบที่วัดตัวชี้วัด ${missingList.length} รายการ (${missingList.slice(0, 5).map((r: any) => r.indicator_number).join(", ")}${missingList.length > 5 ? "…" : ""}) — ควรเพิ่มข้อสอบเพื่อครอบคลุมตัวชี้วัดที่เหลือ`
+      : "ข้อสอบครอบคลุมตัวชี้วัด OBEC ทั้งหมดแล้ว");
+
+    return {
+      ...rawCoverage,
+      indicators: normalizedIndicators,
+      total: total,
+      total_indicators: total,
+      covered,
+      partial: 0,
+      missing,
+      ai_suggestion,
+    };
+  }, [rawCoverage, editedItems]);
 
   // Diagnostic: Log computed display values
   console.log("[KRU] Computed display values:", {
@@ -1291,14 +1631,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const pagedItems = editedItems.slice(pageStart, pageStart + itemsPerPage);
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <div className="max-w-7xl mx-auto px-5 py-4">
+    <div className="min-h-screen bg-background text-foreground transition-colors duration-200">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
 
         {/* ── Compact Course Header ── */}
         <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white rounded-xl shadow-md px-4 py-3 mb-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center">
-              <GraduationCap className="w-5 h-5" />
+              <GraduationCap className="w-5 h-5 text-white" />
             </div>
             <div>
               <h2 className="text-sm font-bold leading-tight">{course.name}</h2>
@@ -1310,7 +1650,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           <div className="flex items-center gap-2">
             <button
               onClick={() => router.push("/plugins/kru/courses")}
-              className="bg-white/20 hover:bg-white/30 text-white text-xs font-semibold px-4 py-2 rounded-lg flex items-center gap-1.5 transition-all hover:scale-105 active:scale-95"
+              className="bg-white/20 hover:bg-white/30 text-white text-xs font-semibold px-4 py-2 rounded-xl flex items-center gap-1.5 transition-all hover:scale-105 active:scale-95"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               กลับสู่หน้าจัดการวิชา
@@ -1323,2267 +1663,282 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
         {/* ════════════════ TAB 1: อัพโหลดแผนการสอน — 2 columns ════════════════ */}
         {activeMode === "upload_lesson" && (
-          <div className="grid grid-cols-2 gap-5">
-            {/* Left: Upload Zone */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">📤 อัพโหลดแผนการสอน</p>
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleFileSelect}
-                accept=".pdf,.docx,.txt"
-                className="hidden"
-              />
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-gray-300 hover:border-purple-400 hover:bg-purple-50/30 rounded-2xl p-8 text-center cursor-pointer transition-all duration-300 group hover:shadow-lg mb-4"
-              >
-                {uploading ? (
-                  <div className="flex items-center justify-center gap-2 text-purple-600">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span className="font-medium text-sm">กำลังประมวลผล...</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="w-14 h-14 bg-purple-50 group-hover:bg-purple-100 rounded-2xl flex items-center justify-center mx-auto mb-3 transition-all group-hover:scale-110">
-                      <Upload className="w-6 h-6 text-purple-400" />
-                    </div>
-                    <p className="font-semibold text-gray-700 text-sm">ลากวางหรือคลิกอัพโหลด</p>
-                    <p className="text-xs text-gray-400 mt-1">.pdf, .docx, .txt — สูงสุด 50 MB</p>
-                  </>
-                )}
-              </div>
-              <div className="space-y-3">
-                {selectedFile && (
-                  <div className="bg-purple-50 border border-purple-200 rounded-lg px-3 py-2 flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-purple-500 shrink-0" />
-                    <span className="text-xs text-purple-700 truncate">{selectedFile.name}</span>
-                  </div>
-                )}
-
-                {/* Scanning state */}
-                {scanning && (
-                  <div className="flex items-center gap-2 text-purple-600 bg-purple-50 border border-purple-200 rounded-lg px-3 py-2">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span className="text-xs font-medium">🤖 AI กำลังอ่านไฟล์...</span>
-                  </div>
-                )}
-                {scanError && (
-                  <div className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                    ⚠️ {scanError}
-                  </div>
-                )}
-
-                {/* Smart Preview Form */}
-                {showPreview && (
-                  <SmartPreviewPanel
-                    scannedMeta={scannedMeta}
-                    courseFallback={{ subject: course.subject, grade: course.grade, year: course.year, semester: course.semester }}
-                    onChange={setPreviewFields}
-                  />
-                )}
-
-                {/* Fallback if no file selected */}
-                {!showPreview && !scanning && !selectedFile && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อแผนการสอน</label>
-                      <input
-                        type="text"
-                        value={planName}
-                        onChange={e => setPlanName(e.target.value)}
-                        placeholder="เช่น แผนการสอน คณิตศาสตร์ สัปดาห์ที่ 1"
-                        className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">สัปดาห์ที่</label>
-                      <select
-                        value={weekNo}
-                        onChange={e => setWeekNo(Number(e.target.value))}
-                        className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
-                      >
-                        {[1,2,3,4,5,6,7,8,9,10].map(w => <option key={w} value={w}>สัปดาห์ที่ {w}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ห้องเรียน</label>
-                      <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
-                        <option>{course.grade}/1 ({course.studentCount} คน)</option>
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                {/* OBEC Curriculum Binding */}
-                <OBECSelector
-                  subject={previewFields?.subject || course.subject}
-                  grade={previewFields?.grade || course.grade}
-                  value={obecSelection}
-                  onChange={setObecSelection}
-                  disabled={uploading}
-                  suggestedStandardCode={scannedMeta?.suggested_standard_codes?.[0]}
-                  suggestedIndicatorNumbers={scannedMeta?.suggested_indicator_numbers || []}
-                />
-
-                {uploadError && (
-                  <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                    ⚠️ {uploadError}
-                  </div>
-                )}
-                {uploadSuccess && (
-                  <div className="text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                    {uploadSuccess}
-                  </div>
-                )}
-                <button
-                  onClick={handleUpload}
-                  disabled={uploading || !selectedFile}
-                  className="w-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                >
-                  {uploading ? "⏳ กำลังประมวลผล..." : "📤 อัพโหลด"}
-                </button>
-              </div>
-            </div>
-
-            {/* Right: Status Board */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4 flex items-center gap-2">
-                📋 สถานะแผนการสอน
-                {documents.some(d => d.status === "pending_extract") && (
-                  <span className="inline-flex w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="กำลังโหลดสถานะ..." />
-                )}
-              </p>
-              <div className="space-y-2">
-                {lessonPlans.map((plan) => (
-                  <div key={plan.id}
-                    className="flex items-center justify-between p-3 rounded-xl border border-gray-200 hover:border-purple-300 hover:bg-purple-50/30 transition-all cursor-pointer"
-                    onClick={() => openLpPopup(plan.id)}>
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <FileText className="w-4 h-4 text-gray-400 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-gray-800 truncate">{plan.title}</p>
-                        <p className="text-xs text-gray-400">{plan.objectives?.slice(0, 60) || ""}{plan.objectives?.length > 60 ? "..." : ""}</p>
-                      </div>
-                    </div>
-                    <div className="shrink-0 ml-3 flex items-center gap-2">
-                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${
-                        plan.status === "verified"
-                          ? "bg-emerald-100 text-emerald-700 border-emerald-200"
-                          : plan.status === "completed" || plan.status === "extracted"
-                          ? "bg-blue-100 text-blue-700 border-blue-200"
-                          : plan.status === "processing"
-                          ? "bg-amber-100 text-amber-700 border-amber-200 animate-pulse"
-                          : plan.status === "pending"
-                          ? "bg-gray-100 text-gray-600 border-gray-200"
-                          : "bg-gray-100 text-gray-700 border-gray-200"
-                      }`}>
-                        {plan.status === "verified" ? "✅ ยืนยันแล้ว"
-                          : plan.status === "completed" || plan.status === "extracted" ? "🔍 รอยืนยัน"
-                          : plan.status === "processing" ? "⏳ กำลังสกัด"
-                          : plan.status === "pending" ? "📤 อัพโหลดแล้ว"
-                          : "📤 อัพโหลดแล้ว"}
-                      </span>
-                      <button
-                        onClick={(e) => handleDeleteLessonPlan(e, plan.id, plan.title)}
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"
-                        title="ลบแผนการสอน"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {lessonPlans.length === 0 && (
-                  <p className="text-sm text-gray-400 text-center py-4">ยังไม่มีแผนการสอน</p>
-                )}
-              </div>
-            </div>
-          </div>
+          <TabUploadLesson
+            course={course}
+            uploading={uploading}
+            uploadError={uploadError}
+            uploadSuccess={uploadSuccess}
+            planName={planName}
+            setPlanName={setPlanName}
+            weekNo={weekNo}
+            setWeekNo={setWeekNo}
+            fileInputRef={fileInputRef}
+            selectedFile={selectedFile}
+            handleFileSelect={handleFileSelect}
+            handleUpload={handleUpload}
+            scanning={scanning}
+            scanError={scanError}
+            showPreview={showPreview}
+            scannedMeta={scannedMeta}
+            previewFields={previewFields}
+            setPreviewFields={setPreviewFields}
+            obecSelection={obecSelection}
+            setObecSelection={setObecSelection}
+            lessonPlans={lessonPlans}
+            documents={documents}
+            openLpPopup={openLpPopup}
+            handleDeleteLessonPlan={handleDeleteLessonPlan}
+          />
         )}
+
+
 
         {/* ════════════════ TAB 2: อัพโหลดข้อสอบ — 2-Column Flat Layout ════════════════ */}
         {activeMode === "assessment" && (
-          <div className="grid lg:grid-cols-12 gap-5">
-            {/* ── Left Column (lg:col-span-5): Dropzone + Form + Smart Linking ── */}
-            <div className="lg:col-span-5 bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">� อัพโหลดข้อสอบ</p>
-              <input
-                type="file"
-                ref={examFileInputRef}
-                onChange={handleExamFileSelect}
-                accept=".pdf,.docx"
-                className="hidden"
-              />
-              {/* Dropzone with drag-and-drop */}
-              <div
-                onClick={() => examFileInputRef.current?.click()}
-                onDragOver={handleExamDragOver}
-                onDragLeave={handleExamDragLeave}
-                onDrop={handleExamDrop}
-                className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all duration-300 group hover:shadow-lg mb-4 ${
-                  dragOverExam
-                    ? "border-blue-500 bg-blue-50 scale-[1.02]"
-                    : "border-gray-300 hover:border-blue-400 hover:bg-blue-50/30"
-                }`}
-              >
-                {examUploading ? (
-                  <div className="flex items-center justify-center gap-2 text-blue-600">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span className="font-medium text-sm">กำลังอัปโหลด...</span>
-                  </div>
-                ) : examScanning ? (
-                  <div className="flex items-center justify-center gap-2 text-violet-600">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span className="font-medium text-sm">กำลังสกัดข้อมูลเบื้องต้น...</span>
-                  </div>
-                ) : examFile ? (
-                  <div className="flex items-center justify-center gap-2 text-blue-600">
-                    <FileText className="w-5 h-5" />
-                    <span className="text-sm font-medium truncate max-w-[200px]">{examFile.name}</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="w-14 h-14 bg-blue-50 group-hover:bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-3 transition-all group-hover:scale-110">
-                      <Upload className="w-6 h-6 text-blue-400" />
-                    </div>
-                    <p className="font-semibold text-gray-700 text-sm">ลากวางหรือคลิกอัพโหลด</p>
-                    <p className="text-xs text-gray-400 mt-1">.pdf, .docx — สูงสุด 50 MB</p>
-                    {linkedPlanId && (
-                      <p className="text-xs text-blue-500 mt-2 font-medium">📌 ผูกกับแผนการสอนหลักแล้ว</p>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* Wave 1 Scan Results — Editable SmartPreview */}
-              {examScanning && (
-                <div className="flex items-center gap-2 text-blue-600 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2.5 mb-3">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span className="text-sm font-medium">กำลังสกัดข้อมูลเบื้องต้น (Wave 1)...</span>
-                </div>
-              )}
-              {examScanError && !examScanning && (
-                <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">
-                  ⚠️ สกัดข้อมูลเบื้องต้นไม่สำเร็จ: {examScanError}
-                </div>
-              )}
-              {examScanResult && !examScanning && examScanResult.is_exam_file === false && (
-                <div className="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-start gap-2 mb-2">
-                  <span className="shrink-0">⚠️</span>
-                  <span>ระบบตรวจพบว่าไฟล์นี้อาจ<strong>ไม่ใช่ข้อสอบ</strong> — กรุณาตรวจสอบก่อนอัปโหลด</span>
-                </div>
-              )}
-              {examScanResult && !examScanning && (
-                <div className="bg-violet-50 border border-violet-200 rounded-xl p-4 mb-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-violet-700">ข้อมูลที่สกัดได้เบื้องต้น (แก้ไขได้)</span>
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                      examScanResult.wave_used === 2
-                        ? "bg-blue-100 text-blue-600"
-                        : "bg-gray-100 text-gray-500"
-                    }`}>
-                      {examScanResult.wave_used === 2 ? "Regex + LLM" : "Regex"}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">สาระ</label>
-                        {renderSourceBadge("subject_area", editedScanFields.subject_area)}
-                      </div>
-                      <select
-                        value={editedScanFields.subject_area || ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, subject_area: e.target.value })); setFieldSources(prev => ({ ...prev, subject_area: "manual" })); }}
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      >
-                        <option value="">-- เลือก --</option>
-                        {SUBJECT_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">ระดับชั้น</label>
-                        {renderSourceBadge("grade_label", editedScanFields.grade_label)}
-                      </div>
-                      <select
-                        value={editedScanFields.grade_label || ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, grade_label: e.target.value })); setFieldSources(prev => ({ ...prev, grade_label: "manual" })); }}
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      >
-                        <option value="">-- เลือก --</option>
-                        {GRADE_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
-                      </select>
-                    </div>
-                    <div className="col-span-2">
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">ชื่อข้อสอบ</label>
-                        {renderSourceBadge("exam_title", editedScanFields.exam_title)}
-                      </div>
-                      <input
-                        type="text"
-                        value={editedScanFields.exam_title || ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, exam_title: e.target.value })); setFieldSources(prev => ({ ...prev, exam_title: "manual" })); }}
-                        placeholder="ชื่อข้อสอบ"
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">จำนวนข้อ</label>
-                        {renderSourceBadge("total_items", editedScanFields.total_items)}
-                      </div>
-                      <input
-                        type="number"
-                        value={editedScanFields.total_items ?? ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, total_items: parseInt(e.target.value) || 0 })); setFieldSources(prev => ({ ...prev, total_items: "manual" })); }}
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">ภาคเรียน</label>
-                        {renderSourceBadge("semester", editedScanFields.semester)}
-                      </div>
-                      <select
-                        value={editedScanFields.semester || ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, semester: e.target.value })); setFieldSources(prev => ({ ...prev, semester: "manual" })); }}
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      >
-                        <option value="">-- เลือก --</option>
-                        <option value="1">ภาคเรียนที่ 1</option>
-                        <option value="2">ภาคเรียนที่ 2</option>
-                      </select>
-                    </div>
-                    <div className="col-span-2">
-                      <div className="flex items-center justify-between mb-0.5">
-                        <label className="block text-xs text-gray-500">ปีการศึกษา</label>
-                        {renderSourceBadge("academic_year", editedScanFields.academic_year)}
-                      </div>
-                      <input
-                        type="text"
-                        value={editedScanFields.academic_year || ""}
-                        onChange={(e) => { setEditedScanFields(prev => ({ ...prev, academic_year: e.target.value })); setFieldSources(prev => ({ ...prev, academic_year: "manual" })); }}
-                        placeholder="เช่น 2567"
-                        className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-gray-500">
-                      ความมั่นใจ: {Math.round(examScanResult.overall_confidence * 100)}%
-                    </span>
-                    {(() => {
-                      const stillMissing = examScanResult.missing_fields
-                        .filter((field: string) => EXAM_SCAN_FIELDS.includes(field))
-                        .filter((field: string) => {
-                          const val = (editedScanFields as any)[field];
-                          return !val || val === "" || val === null;
-                        });
-                      return stillMissing.length > 0 ? (
-                        <span className="text-amber-600">ขาด: {stillMissing.join(", ")}</span>
-                      ) : null;
-                    })()}
-                  </div>
-                </div>
-              )}
-
-              {/* Wave 2 analysis status */}
-              {wave2Loading && (
-                <div className="text-xs text-violet-700 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2 flex items-center gap-2">
-                  <span className="inline-block w-3 h-3 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-                  กำลังวิเคราะห์ Wave 2: สกัดรายข้อสอบ + วิเคราะห์ความครอบคลุม OBEC...
-                </div>
-              )}
-              {wave2Error && (
-                <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                  ⚠️ Wave 2: {wave2Error}
-                </div>
-              )}
-              {wave2Result && !wave2Loading && (
-                <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 space-y-1">
-                  <div>
-                    ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ
-                    {typeof wave2Result.saved_to_db === "number" && (
-                      <span className="ml-1">(บันทึกลงคลัง {wave2Result.saved_to_db} ข้อ)</span>
-                    )}
-                  </div>
-                  {wave2Result.obec_coverage && (
-                    <div>
-                      📊 ความครอบคลุม OBEC: {wave2Result.obec_coverage.covered} ครอบคลุม, {wave2Result.obec_coverage.partial} บางส่วน, {wave2Result.obec_coverage.missing} ไม่พบ (จาก {wave2Result.obec_coverage.total} ตัวชี้วัด)
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Error / Success messages */}
-              <div className="space-y-3">
-                {examUploadError && (
-                  <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                    ⚠️ {examUploadError}
-                  </div>
-                )}
-                {examUploadSuccess && (
-                  <div className="text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                    {examUploadSuccess}
-                  </div>
-                )}
-
-                {/* Form inputs */}
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อชุดข้อสอบ</label>
-                  <input
-                    type="text"
-                    value={examName}
-                    onChange={(e) => setExamName(e.target.value)}
-                    placeholder="เช่น สอบปลายภาค 2567/1"
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">ประเภทการสอบ</label>
-                  <select
-                    value={examType}
-                    onChange={(e) => setExamType(e.target.value)}
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                  >
-                    <option value="">-- เลือกประเภท --</option>
-                    <option>สอบปลายภาค</option>
-                    <option>สอบกลางภาค</option>
-                    <option>สอบย่อย</option>
-                    <option>แบบฝึกหัด</option>
-                    <option>อื่นๆ</option>
-                  </select>
-                </div>
-
-                {/* Smart Linking — Button or Smart Tag */}
-                {linkedPlanId ? (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {(() => {
-                      const plan = lessonPlans.find(p => p.id === linkedPlanId);
-                      return plan ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-100 text-blue-700 text-xs font-medium rounded-full border border-blue-200">
-                          📌 {plan.title}
-                          <button
-                            onClick={() => setLinkedPlanId(null)}
-                            className="hover:text-red-500 transition-colors"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ) : null;
-                    })()}
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => {
-                      setModalSelectedPlan(linkedPlanId);
-                      setShowPlanSelectorModal(true);
-                    }}
-                    className="w-full border-2 border-dashed border-blue-300 hover:border-blue-400 hover:bg-blue-50/50 rounded-xl px-4 py-3 text-sm text-blue-600 font-medium transition-all flex items-center justify-center gap-2"
-                  >
-                    📌 ผูกเชื่อมโยงแผนการสอนหลัก (คลิกเพื่อเลือกแผน...)
-                  </button>
-                )}
-
-                {/* Upload button */}
-                <button
-                  onClick={handleExamUpload}
-                  disabled={examUploading || !examFile}
-                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                >
-                  {examUploading ? "⏳ กำลังอัปโหลด..." : "📤 อัพโหลด"}
-                </button>
-              </div>
-            </div>
-
-            {/* ── Right Column (lg:col-span-7): Smart Datatable ── */}
-            <div className="lg:col-span-7 bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-                <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">📊 คลังข้อสอบ</p>
-                <div className="flex items-center gap-3 text-[11px] text-gray-400 font-medium">
-                  <span className="flex items-center gap-1"><Eye className="w-3.5 h-3.5" /> ตรวจ/ดูข้อมูล</span>
-                  <span className="flex items-center gap-1"><Key className="w-3.5 h-3.5" /> บันทึกเฉลย</span>
-                  <span className="flex items-center gap-1"><BarChart2 className="w-3.5 h-3.5" /> นำเข้าคะแนน</span>
-                  <span className="flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> ลบ</span>
-                </div>
-              </div>
-              {examDocs.length === 0 ? (
-                <div className="text-center py-12 text-gray-400 text-sm">
-                  <FileText className="w-10 h-10 mx-auto mb-2 opacity-40" />
-                  ยังไม่มีข้อสอบในคลัง
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-gray-200">
-                        <th className="text-left py-2 px-3 text-xs font-bold text-gray-500">ชื่อชุดข้อสอบ</th>
-                        <th className="text-left py-2 px-3 text-xs font-bold text-gray-500 whitespace-nowrap">วันที่บันทึก</th>
-                        <th className="text-center py-2 px-3 text-xs font-bold text-gray-500">สถานะ</th>
-                        <th className="text-right py-2 px-3 text-xs font-bold text-gray-500">การจัดการ</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {examDocs.map((item) => {
-                        const scanData = (() => {
-                          try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); }
-                          catch { return null; }
-                        })();
-                        return (
-                          <tr key={item.id} className="hover:bg-gray-50 transition-colors">
-                            <td className="py-3 px-3">
-                              <div className="flex items-center gap-2">
-                                <FileText className="w-4 h-4 text-gray-400 shrink-0" />
-                                <div className="min-w-0">
-                                  <p className="text-sm font-medium text-gray-800 truncate">{item.examName || item.exam_title || scanData?.examName || item.filename}</p>
-                                  <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-0.5">
-                                    {(scanData?.examType || item.examType) && <span>{scanData?.examType || item.examType}</span>}
-                                    {(scanData?.examType || item.examType) && <span>·</span>}
-                                    <span>
-                                      {((item.totalItems && item.totalItems > 0 ? item.totalItems : null) ?? scanData?.total_items ?? "—")} ข้อ
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 text-xs text-gray-400 whitespace-nowrap">{item.uploadTime}</td>
-                            <td className="text-center py-3 px-3">{getStatusBadge(item.status)}</td>
-                            <td className="py-3 px-3">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  onClick={async () => {
-                                    const planId = item.linkedPlanId || undefined;
-                                    const docId = item.id;
-                                    try {
-                                      const assRes = await kruApi.getAssessmentItems(planId, docId);
-                                      const dbItems = (assRes as any)?.data?.items || [];
-                                      setPreviewQuestions(dbItems);
-                                      setEditedMetadata(prev => ({
-                                        ...prev,
-                                        exam_title: item.examName || item.exam_title || item.filename || ""
-                                      }));
-                                      setIsPreviewOpen(true);
-                                    } catch (err) {
-                                      console.warn("Failed to load preview items:", err);
-                                    }
-                                  }}
-                                  className="px-2 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold rounded-lg transition-all border border-blue-200 flex items-center gap-1 shrink-0 whitespace-nowrap"
-                                  title="พรีวิวข้อสอบ"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>พรีวิวข้อสอบ</span>
-                                </button>
-                                <button
-                                  onClick={async () => {
-                                    setExamDetailId(item.id);
-
-                                    // Try database first, then fall back to localStorage draft
-                                    const draftData = (() => {
-                                      try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); }
-                                      catch { return null; }
-                                    })();
-
-                                    try {
-                                      // Prioritize document-specific linked plan only; never fall back to
-                                      // global linkedPlanId to avoid cross-document contamination.
-                                      const docId = item.id;
-                                      const planId = item.linkedPlanId || undefined;
-                                      const assRes = await kruApi.getAssessmentItems(planId, docId);
-                                      const dbItems = (assRes as any)?.data?.items || [];
-                                      const dbObecCoverage = (assRes as any)?.data?.obec_coverage || null;
-                                      
-                                      // Diagnostic: Log DB load
-                                      console.log("[KRU] Loaded from DB:", {
-                                        docId,
-                                        planId,
-                                        dbItems_count: dbItems.length,
-                                        dbObecCoverage,
-                                        sample_item: dbItems[0] || null
-                                      });
-                                      
-                                      if (dbItems.length > 0) {
-                                          setExamDetailData({
-                                            ...scanData,
-                                            examName: item.examName || scanData?.examName || item.filename,
-                                            examType: item.examType || scanData?.examType || "",
-                                            subject_area: item.subject_area || scanData?.subject_area || "",
-                                            grade_label: item.grade_label || scanData?.grade_label || "",
-                                            exam_title: item.exam_title || scanData?.exam_title || "",
-                                            academic_year: item.academic_year || scanData?.academic_year || "",
-                                            semester: item.semester || scanData?.semester || "",
-                                            linkedPlanId: planId,
-                                            wave2Result: { obec_coverage: dbObecCoverage || item.obec_coverage || null },
-                                            exam_items: dbItems.map((it: any) => ({
-                                              title: it.title,
-                                              question_text: it.question_text,
-                                              question_type: it.question_type,
-                                              options: it.options || {},
-                                              choices: it.choices || it.options || {},
-                                              correct_answer: it.correct_answer,
-                                              assessment_type: it.assessment_type,
-                                              max_points: it.max_points,
-                                              difficulty_level: it.difficulty_level,
-                                              cognitive_demand: it.cognitive_demand,
-                                              bloom_level: it.bloom_level || it.cognitive_demand,
-                                              assessed_skills: it.assessed_skills || [],
-                                              language_skills: it.assessed_skills || [],
-                                              curriculum_standards: it.curriculum_standards || [],
-                                              obec_indicators: it.curriculum_standards || [],
-                                              suggested_indicators: it.curriculum_standards || [],
-                                            })),
-                                            total_items: dbItems.length,
-                                          });
-                                          setWave2Result({ obec_coverage: dbObecCoverage || item.obec_coverage || null });
-                                          return;
-                                        }
-                                    } catch (err) {
-                                      console.warn("Failed to fetch assessment items from DB:", err);
-                                    }
-
-                                    // Fallback to localStorage draft when DB is empty
-                                    if (draftData) {
-                                      setExamDetailData(draftData);
-                                      setWave2Result(draftData?.wave2Result || null);
-                                      return;
-                                    }
-
-                                    // Nothing in DB or localStorage — use minimal scan metadata
-                                    setExamDetailData(scanData);
-                                    setWave2Result(scanData?.wave2Result || null);
-                                  }}
-                                  className="p-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-all"
-                                  title="ตรวจ/ดูข้อมูล"
-                                >
-                                  <Eye className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setAnswerKeyExamId(item.id);
-                                    setAnswerKeyMap({});
-                                    setAnswerKeySaved(false);
-                                    setActiveMode("answer_key");
-                                  }}
-                                  className="p-2 bg-amber-100 hover:bg-amber-200 text-amber-700 rounded-lg transition-all"
-                                  title="บันทึกเฉลย"
-                                >
-                                  <Key className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setPrefilledAssessmentId(item.id);
-                                    setSelectedExamCheckboxes([item.id]);
-                                    setActiveMode("performance");
-                                  }}
-                                  className="p-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 rounded-lg transition-all"
-                                  title="นำเข้าคะแนน"
-                                >
-                                  <BarChart2 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={async () => {
-                                    if (!confirm(`ลบข้อสอบ "${item.examName || scanData?.examName || item.filename}" ออกจากคลัง?`)) return;
-                                    try {
-                                      await kruApi.deleteDocument(item.id);
-                                      localStorage.removeItem(`examScan_${item.id}`);
-                                      setDocuments(prev => prev.filter(d => d.id !== item.id));
-                                    } catch {
-                                      alert("ไม่สามารถลบข้อสอบได้");
-                                    }
-                                  }}
-                                  className="p-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg transition-all"
-                                  title="ลบ"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
+          <TabAssessment
+            course={course}
+            examFile={examFile}
+            examUploading={examUploading}
+            examUploadError={examUploadError}
+            examUploadSuccess={examUploadSuccess}
+            examScanning={examScanning}
+            examScanResult={examScanResult}
+            examScanError={examScanError}
+            examName={examName}
+            setExamName={setExamName}
+            examType={examType}
+            setExamType={setExamType}
+            editedScanFields={editedScanFields}
+            setEditedScanFields={setEditedScanFields}
+            fieldSources={fieldSources}
+            setFieldSources={setFieldSources}
+            dragOverExam={dragOverExam}
+            handleExamDragOver={handleExamDragOver}
+            handleExamDragLeave={handleExamDragLeave}
+            handleExamDrop={handleExamDrop}
+            handleExamFileSelect={handleExamFileSelect}
+            handleExamUpload={handleExamUpload}
+            examFileInputRef={examFileInputRef}
+            wave2Loading={wave2Loading}
+            wave2Result={wave2Result}
+            wave2Error={wave2Error}
+            linkedPlanId={linkedPlanId}
+            setLinkedPlanId={setLinkedPlanId}
+            lessonPlans={lessonPlans}
+            documents={documents}
+            examDocs={examDocs}
+            setDocuments={setDocuments}
+            SUBJECT_OPTIONS={SUBJECT_OPTIONS}
+            GRADE_OPTIONS={GRADE_OPTIONS}
+            EXAM_SCAN_FIELDS={EXAM_SCAN_FIELDS}
+            renderSourceBadge={renderSourceBadge}
+            getStatusBadge={getStatusBadge}
+            setShowPlanSelectorModal={setShowPlanSelectorModal}
+            setModalSelectedPlan={setModalSelectedPlan}
+            setExamDetailId={setExamDetailId}
+            setExamDetailData={setExamDetailData}
+            setWave2Result={setWave2Result}
+            setAnswerKeyExamId={setAnswerKeyExamId}
+            setAnswerKeyMap={setAnswerKeyMap}
+            setAnswerKeySaved={setAnswerKeySaved}
+            setActiveMode={setActiveMode}
+            setPrefilledAssessmentId={setPrefilledAssessmentId}
+            setSelectedExamCheckboxes={setSelectedExamCheckboxes}
+            setPreviewQuestions={setPreviewQuestions}
+            setEditedMetadata={setEditedMetadata}
+            setIsPreviewOpen={setIsPreviewOpen}
+          />
         )}
 
         {/* ════════════════ TAB 2.5: บันทึกเฉลย — Matrix Grid ════════════════ */}
         {activeMode === "answer_key" && (
-          <div className="space-y-4">
-            {/* Exam selector */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
-              <div className="flex items-center gap-3">
-                <label className="text-xs font-bold text-gray-500 uppercase tracking-wider shrink-0">เลือกชุดข้อสอบ:</label>
-                <select
-                  value={answerKeyExamId || ""}
-                  onChange={(e) => {
-                    setAnswerKeyExamId(e.target.value || null);
-                    setAnswerKeyMap({});
-                    setAnswerKeySaved(false);
-                    setAnswerKeyTypeOverrides({});
-                    setAnswerKeyDbItems([]);
-                  }}
-                  className="flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
-                >
-                  <option value="">— เลือกข้อสอบ —</option>
-                  {examDocs.map((item) => {
-                    const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); } catch { return null; } })();
-                    return (
-                      <option key={item.id} value={item.id}>
-                        {sd?.examName || item.examName || item.filename}
-                      </option>
-                    );
-                  })}
-                </select>
-                {answerKeyExamId && (
-                  <button
-                    onClick={async () => {
-                      // Always prefer localStorage draft (most recent scan data)
-                      const sd = (() => {
-                        try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); }
-                        catch { return null; }
-                      })();
-                      if (sd) {
-                        setExamDetailId(answerKeyExamId);
-                        setExamDetailData(sd);
-                        setWave2Result(sd?.wave2Result || null);
-                        return;
-                      }
-                      // Fallback to DB if no localStorage draft
-                      try {
-                        const doc = documents.find((d: any) => d.id === answerKeyExamId);
-                        // Use only the document's own linked plan; never fall back to
-                        // global linkedPlanId to avoid cross-document contamination.
-                        const planId = doc?.linkedPlanId || undefined;
-                        const docId = answerKeyExamId || undefined;
-                        const assRes = await kruApi.getAssessmentItems(planId, docId);
-                        const dbItems = (assRes as any)?.data?.items || [];
-                        const dbObecCoverage = (assRes as any)?.data?.obec_coverage || null;
-                        
-                        // Diagnostic: Log DB load (answer key mode)
-                        console.log("[KRU] Loaded from DB (answer key mode):", {
-                          docId,
-                          planId,
-                          dbItems_count: dbItems.length,
-                          dbObecCoverage,
-                          sample_item: dbItems[0] || null
-                        });
-                        
-                        if (dbItems.length > 0) {
-                          setExamDetailId(answerKeyExamId);
-                          const dbDoc = documents.find((d: any) => d.id === answerKeyExamId);
-                          setExamDetailData({
-                            examName: dbDoc?.examName || dbDoc?.filename || "",
-                            examType: dbDoc?.examType || "",
-                            subject_area: dbDoc?.subject_area || "",
-                            grade_label: dbDoc?.grade_label || "",
-                            exam_title: dbDoc?.exam_title || "",
-                            academic_year: dbDoc?.academic_year || "",
-                            semester: dbDoc?.semester || "",
-                            linkedPlanId: planId,
-                            wave2Result: { obec_coverage: dbObecCoverage || dbDoc?.obec_coverage || null },
-                            exam_items: dbItems.map((it: any) => ({
-                              title: it.title,
-                              question_text: it.question_text,
-                              question_type: it.question_type,
-                              options: it.options || {},
-                              choices: it.choices || it.options || {},
-                              correct_answer: it.correct_answer,
-                              assessment_type: it.assessment_type,
-                              max_points: it.max_points,
-                              difficulty_level: it.difficulty_level,
-                              cognitive_demand: it.cognitive_demand,
-                              bloom_level: it.bloom_level || it.cognitive_demand,
-                              assessed_skills: it.assessed_skills || [],
-                              language_skills: it.assessed_skills || [],
-                              curriculum_standards: it.curriculum_standards || [],
-                              obec_indicators: it.curriculum_standards || [],
-                              suggested_indicators: it.curriculum_standards || [],
-                            })),
-                            total_items: dbItems.length,
-                          });
-                          setWave2Result({ obec_coverage: dbObecCoverage || dbDoc?.obec_coverage || null });
-                        }
-                      } catch (err) {
-                        console.warn("Failed to fetch from DB:", err);
-                      }
-                    }}
-                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 shadow-sm"
-                  >
-                    📝 ตรวจสอบ/แก้ไขข้อสอบ
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Paywall banner */}
-            <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-lg">🤖</span>
-                <div>
-                  <p className="text-xs font-semibold text-amber-800">⚡ ระบบ AI สแกนเฉลยอัตโนมัติ</p>
-                  <p className="text-xs text-amber-600">โควต้าใช้งานฟรีรายวันของคุณหมดแล้ว — อัปเกรดเป็นแพ็กเกจรายเดือนเพื่อสแกนเฉลยไร้ขีดจำกัด</p>
-                </div>
-              </div>
-              <button className="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg text-xs font-semibold transition-all shrink-0">
-                อัปเกรด
-              </button>
-            </div>
-
-            {/* Matrix Grid */}
-            {answerKeyExamId ? (
-              (() => {
-                const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); } catch { return null; } })();
-                const localItems = sd?.wave2Result?.exam_items || sd?.exam_items || [];
-                // Prefer DB items, fallback to localStorage draft
-                const items = answerKeyDbItems.length > 0
-                  ? answerKeyDbItems.map((it: any) => ({
-                      ...it,
-                      question_type: it.question_type || "multiple_choice",
-                      choices: it.options || {},
-                    }))
-                  : localItems;
-                if (items.length === 0) {
-                  return (
-                    <div className="text-center py-12 text-gray-400 text-sm bg-gray-50 rounded-xl border border-gray-100">
-                      📋 ยังไม่มีข้อมูลรายข้อสอบ — กรุณาวิเคราะห์ Wave 2 ก่อน
-                    </div>
-                  );
-                }
-                const half = Math.ceil(items.length / 2);
-                const col1 = items.slice(0, half);
-                const col2 = items.slice(half);
-                const renderAnswerInput = (item: any, idx: number) => {
-                  const qType = answerKeyTypeOverrides[idx] || item.question_type || "multiple_choice";
-                  const val = answerKeyMap[idx] || "";
-                  if (qType === "multiple_choice") {
-                    const rawChoices = item.choices && typeof item.choices === "object" ? item.choices : {};
-                    const rawKeys = Object.keys(rawChoices);
-                    const keys = (rawKeys.length > 0 && rawKeys.every(k => /^[A-Za-z]$/.test(k)))
-                      ? rawKeys
-                      : ["A", "B", "C", "D"];
-                    return (
-                      <div className="flex gap-1.5" ref={(el) => { answerKeyRefs.current[idx] = el; }} tabIndex={0}
-                        onKeyDown={(e) => {
-                          const upper = e.key.toUpperCase();
-                          if (keys.includes(upper)) { setAnswerKey(idx, upper); focusNextAnswerKey(idx); }
-                        }}
-                      >
-                        {keys.map((k) => (
-                          <button
-                            key={k}
-                            onClick={() => { setAnswerKey(idx, k); focusNextAnswerKey(idx); }}
-                            className={`w-9 h-9 rounded-lg text-xs font-bold transition-all ${
-                              val === k
-                                ? "bg-green-500 text-white shadow-md scale-110"
-                                : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                            }`}
-                          >
-                            {k}
-                          </button>
-                        ))}
-                      </div>
-                    );
-                  }
-                  if (qType === "true_false") {
-                    return (
-                      <div className="flex gap-1.5" ref={(el) => { answerKeyRefs.current[idx] = el; }} tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "1" || e.key.toLowerCase() === "t") { setAnswerKey(idx, "true"); focusNextAnswerKey(idx); }
-                          if (e.key === "0" || e.key.toLowerCase() === "f") { setAnswerKey(idx, "false"); focusNextAnswerKey(idx); }
-                        }}
-                      >
-                        <button
-                          onClick={() => { setAnswerKey(idx, "true"); focusNextAnswerKey(idx); }}
-                          className={`px-3 h-9 rounded-lg text-xs font-bold transition-all ${
-                            val === "true" ? "bg-green-500 text-white shadow-md scale-110" : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                          }`}
-                        >ถูก</button>
-                        <button
-                          onClick={() => { setAnswerKey(idx, "false"); focusNextAnswerKey(idx); }}
-                          className={`px-3 h-9 rounded-lg text-xs font-bold transition-all ${
-                            val === "false" ? "bg-red-500 text-white shadow-md scale-110" : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                          }`}
-                        >ผิด</button>
-                      </div>
-                    );
-                  }
-                  if (qType === "short_answer") {
-                    return (
-                      <input
-                        ref={(el) => { answerKeyRefs.current[idx] = el; }}
-                        type="text"
-                        value={val}
-                        onChange={(e) => setAnswerKey(idx, e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") focusNextAnswerKey(idx); }}
-                        className="w-full border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
-                        placeholder="พิมพ์คำตอบ..."
-                      />
-                    );
-                  }
-                  // essay: score buttons 0..max_score
-                  const maxScore = Math.floor(item.max_score || 3);
-                  const scoreBtns = Array.from({ length: maxScore + 1 }, (_, i) => i);
-                  return (
-                    <div className="flex flex-wrap gap-1" ref={(el) => { answerKeyRefs.current[idx] = el; }} tabIndex={0}
-                      onKeyDown={(e) => {
-                        const n = parseInt(e.key, 10);
-                        if (!isNaN(n) && n >= 0 && n <= maxScore) { setAnswerKey(idx, String(n)); focusNextAnswerKey(idx); }
-                      }}
-                    >
-                      {scoreBtns.map((n) => (
-                        <button
-                          key={n}
-                          onClick={() => { setAnswerKey(idx, String(n)); focusNextAnswerKey(idx); }}
-                          className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${
-                            val === String(n)
-                              ? "bg-green-500 text-white shadow-md scale-110"
-                              : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-                  );
-                };
-                const renderColumn = (colItems: any[], startIdx: number) => (
-                  <div className="space-y-2">
-                    {colItems.map((item, ci) => {
-                      const idx = startIdx + ci;
-                      const effectiveType = answerKeyTypeOverrides[idx] || item.question_type || "multiple_choice";
-                      const typeLabel = { multiple_choice: "ปรนัย", true_false: "ถูก/ผิด", short_answer: "เติมคำ", essay: "อัตนัย" };
-                      const typeColor = {
-                        multiple_choice: "bg-blue-50 text-blue-700 border-blue-200",
-                        true_false: "bg-gray-50 text-gray-700 border-gray-200",
-                        short_answer: "bg-purple-50 text-purple-700 border-purple-200",
-                        essay: "bg-amber-50 text-amber-700 border-amber-200",
-                      };
-                      return (
-                        <div key={idx} className="flex items-center gap-3 bg-white border border-gray-200 rounded-lg px-3 py-2">
-                          <span className="text-xs font-bold text-gray-600 shrink-0 w-6 text-right">{idx + 1}</span>
-                          <select
-                            value={effectiveType}
-                            onChange={(e) => setAnswerKeyTypeOverrides(prev => ({ ...prev, [idx]: e.target.value }))}
-                            className={`shrink-0 text-[10px] rounded px-1 py-0.5 border outline-none focus:ring-1 focus:ring-amber-400 ${typeColor[effectiveType as keyof typeof typeColor] || typeColor.multiple_choice}`}
-                          >
-                            <option value="multiple_choice">{typeLabel.multiple_choice}</option>
-                            <option value="true_false">{typeLabel.true_false}</option>
-                            <option value="short_answer">{typeLabel.short_answer}</option>
-                            <option value="essay">{typeLabel.essay}</option>
-                          </select>
-                          <div className="flex-1 min-w-0">
-                            {renderAnswerInput(item, idx)}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-                return (
-                  <>
-                    <div className="grid grid-cols-2 gap-4">
-                      {renderColumn(col1, 0)}
-                      {renderColumn(col2, half)}
-                    </div>
-                    {/* Save bar */}
-                    <div className="flex items-center justify-between bg-white border border-gray-200 rounded-xl px-4 py-3">
-                      <span className="text-xs text-gray-500">
-                        {Object.keys(answerKeyMap).length} / {items.length} ข้อที่กรอกแล้ว
-                        {answerKeySaved && <span className="text-green-600 ml-2">✅ บันทึกแล้ว</span>}
-                      </span>
-                      <button
-                        onClick={() => {
-                          setAnswerKeySaved(true);
-                          // Merge answerKeyMap into editedItems
-                          setEditedItems(prev => prev.map((it, i) => answerKeyMap[i] !== undefined ? { ...it, correct_answer: answerKeyMap[i] } : it));
-                        }}
-                        className="bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm px-5 py-2 rounded-xl transition-all"
-                      >
-                        💾 บันทึกเฉลย
-                      </button>
-                    </div>
-                  </>
-                );
-              })()
-            ) : (
-              <div className="text-center py-12 text-gray-400 text-sm bg-gray-50 rounded-xl border border-gray-100">
-                🔑 เลือกชุดข้อสอบด้านบนเพื่อเริ่มบันทึกเฉลย
-              </div>
-            )}
-          </div>
+          <TabAnswerKey
+            answerKeyExamId={answerKeyExamId}
+            setAnswerKeyExamId={setAnswerKeyExamId}
+            answerKeyMap={answerKeyMap}
+            setAnswerKeyMap={setAnswerKeyMap}
+            answerKeyRefs={answerKeyRefs}
+            answerKeySaved={answerKeySaved}
+            setAnswerKeySaved={setAnswerKeySaved}
+            answerKeyDbItems={answerKeyDbItems}
+            setAnswerKeyDbItems={setAnswerKeyDbItems}
+            answerKeyTypeOverrides={answerKeyTypeOverrides}
+            setAnswerKeyTypeOverrides={setAnswerKeyTypeOverrides}
+            setAnswerKey={setAnswerKey}
+            focusNextAnswerKey={focusNextAnswerKey}
+            examDocs={examDocs}
+            documents={documents}
+            setExamDetailId={setExamDetailId}
+            setExamDetailData={setExamDetailData}
+            setWave2Result={setWave2Result}
+            setEditedItems={setEditedItems}
+          />
         )}
 
         {/* ════════════════ TAB 3: อัพโหลดคะแนนสอบ — 3 columns ════════════════ */}
         {activeMode === "performance" && (
-          <>
-          {prefilledAssessmentId && (
-            <div className="mb-4 flex items-center justify-between bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3">
-              <div className="flex items-center gap-2 text-sm text-emerald-700">
-                <span className="font-medium">📊 กำลังนำเข้าคะแนนสอบสำหรับ:</span>
-                <span className="font-bold">
-                  {examDocs.find(e => e.id === prefilledAssessmentId)?.filename || "ข้อสอบที่เลือก"}
-                </span>
-              </div>
-              <button
-                onClick={() => setPrefilledAssessmentId(null)}
-                className="text-emerald-600 hover:text-emerald-800 text-xs font-medium"
-              >
-                ยกเลิกการเชื่อมโยง
-              </button>
-            </div>
-          )}
-          <div className="grid grid-cols-[260px_1fr_280px] gap-5">
-            {/* Left: Exams Checkboxes */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">📝 เลือกข้อสอบ</p>
-              <p className="text-xs text-gray-400 mb-3">เลือกข้อสอบที่ไฟล์คะแนนนี้เชื่อมโยง</p>
-              <div className="space-y-2">
-                {examDocs.map((exam) => {
-                  const checked = selectedExamCheckboxes.includes(exam.id);
-                  return (
-                    <div key={exam.id} onClick={() => toggleExamCheckbox(exam.id)}
-                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${checked ? "border-emerald-400 bg-emerald-50 ring-2 ring-emerald-200" : "border-gray-200 hover:border-emerald-300 hover:bg-gray-50"}`}>
-                      <div className={`w-4 h-4 mt-0.5 rounded border-2 flex items-center justify-center shrink-0 transition-all ${checked ? "bg-emerald-600 border-emerald-600" : "border-gray-400"}`}>
-                        {checked && <CheckCircle className="w-3 h-3 text-white" />}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-gray-800 truncate">{exam.filename}</p>
-                        {exam.examType && <p className="text-xs text-gray-500 mt-0.5">{exam.examType}</p>}
-                        <div className="mt-1">{getStatusBadge(exam.status)}</div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {selectedExamCheckboxes.length > 0 && (
-                <p className="text-xs font-medium text-emerald-600 mt-3">เลือกแล้ว {selectedExamCheckboxes.length} ชุดข้อสอบ</p>
-              )}
-            </div>
-
-            {/* Center: Upload Zone */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">📤 อัพโหลดคะแนนสอบ</p>
-              <input
-                type="file"
-                ref={scoreFileInputRef}
-                onChange={handleScoreFileSelect}
-                accept=".csv,.xlsx"
-                className="hidden"
-              />
-              <div
-                onClick={() => scoreFileInputRef.current?.click()}
-                className="border-2 border-dashed border-gray-300 hover:border-emerald-400 hover:bg-emerald-50/30 rounded-2xl p-8 text-center cursor-pointer transition-all duration-300 group hover:shadow-lg mb-4"
-              >
-                {scoreUploading ? (
-                  <div className="flex items-center justify-center gap-2 text-emerald-600">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span className="font-medium text-sm">กำลังอัปโหลด...</span>
-                  </div>
-                ) : scoreFile ? (
-                  <div className="flex items-center justify-center gap-2 text-emerald-600">
-                    <FileText className="w-5 h-5" />
-                    <span className="text-sm font-medium truncate max-w-[200px]">{scoreFile.name}</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="w-14 h-14 bg-emerald-50 group-hover:bg-emerald-100 rounded-2xl flex items-center justify-center mx-auto mb-3 transition-all group-hover:scale-110">
-                      <Upload className="w-6 h-6 text-emerald-400" />
-                    </div>
-                    <p className="font-semibold text-gray-700 text-sm">ลากวางหรือคลิกอัพโหลด</p>
-                    <p className="text-xs text-gray-400 mt-1">.csv, .xlsx — สูงสุด 50 MB</p>
-                    {selectedExamCheckboxes.length > 0 && (
-                      <p className="text-xs text-emerald-500 mt-2 font-medium">ผูกกับ {selectedExamCheckboxes.length} ชุดข้อสอบ</p>
-                    )}
-                  </>
-                )}
-              </div>
-              <div className="space-y-3">
-                {scoreUploadError && (
-                  <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                    ⚠️ {scoreUploadError}
-                  </div>
-                )}
-                {scoreUploadSuccess && (
-                  <div className="text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                    {scoreUploadSuccess}
-                  </div>
-                )}
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อชุดคะแนน</label>
-                  <input type="text" placeholder="เช่น คะแนนสอบกลางภาค ม.1/1" className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">เลือกห้องเรียน</label>
-                  <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400">
-                    <option value="">-- เลือกห้องเรียน --</option>
-                    <option>{course.grade}/1 ({course.studentCount} คน)</option>
-                    <option>{course.grade}/2</option>
-                    <option>{course.grade}/3</option>
-                  </select>
-                </div>
-                <button
-                  onClick={handleScoreUpload}
-                  disabled={scoreUploading || !scoreFile}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                >
-                  {scoreUploading ? "⏳ กำลังอัปโหลด..." : "📤 อัพโหลด"}
-                </button>
-              </div>
-            </div>
-
-            {/* Right: Status Board */}
-            <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-sm">
-              <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-4">📊 สถานะคะแนนสอบ</p>
-              <div className="space-y-2">
-                {scoreDocs.map((item) => (
-                  <div key={item.id} onClick={() => openPopup(item, "score")}
-                    className="flex items-center justify-between p-3 rounded-xl border border-gray-200 hover:border-emerald-300 hover:bg-emerald-50/30 cursor-pointer transition-all">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <FileText className="w-4 h-4 text-gray-400 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-gray-800 truncate">{item.examName || item.filename}</p>
-                        <p className="text-xs text-gray-400">{item.uploadTime} · {item.fileSize}</p>
-                        {item.scoreName && <p className="text-xs text-emerald-500 font-medium">{item.scoreName}</p>}
-                      </div>
-                    </div>
-                    <div className="shrink-0 ml-2">{getStatusBadge(item.status)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-          </>
+          <TabPerformance
+            prefilledAssessmentId={prefilledAssessmentId}
+            setPrefilledAssessmentId={setPrefilledAssessmentId}
+            examDocs={examDocs}
+            scoreFileInputRef={scoreFileInputRef}
+            handleScoreFileSelect={handleScoreFileSelect}
+            scoreUploading={scoreUploading}
+            scoreFile={scoreFile}
+            scoreUploadError={scoreUploadError}
+            scoreUploadSuccess={scoreUploadSuccess}
+            scoreTitle={scoreTitle}
+            setScoreTitle={setScoreTitle}
+            assessmentType={assessmentType}
+            setAssessmentType={setAssessmentType}
+            examDate={examDate}
+            setExamDate={setExamDate}
+            selectedExamBatchId={selectedExamBatchId}
+            setSelectedExamBatchId={setSelectedExamBatchId}
+            examBatchList={examBatchList}
+            selectedClassroomId={selectedClassroomId}
+            setSelectedClassroomId={setSelectedClassroomId}
+            classroomList={classroomList}
+            handleScoreUpload={handleScoreUpload}
+            scorePreviewLoading={scorePreviewLoading}
+            reportCardLoading={reportCardLoading}
+            reportCardList={reportCardList}
+            handleReportCardClick={handleReportCardClick}
+            handleDeleteReportCard={handleDeleteReportCard}
+          />
         )}
 
       </div>
 
+      {/* ════════════════ Score Mapping Modal ════════════════ */}
+      <ScoreMappingModal
+        open={scorePreviewOpen}
+        onClose={() => setScorePreviewOpen(false)}
+        previewData={scorePreviewData}
+        loading={scorePreviewLoading}
+        onConfirm={handleScoreConfirm}
+        uploading={scoreUploading}
+      />
+
+      {/* ════════════════ Detailed Report Modal ════════════════ */}
+      <DetailedReportModal
+        open={reportCardDetailOpen}
+        onClose={() => setReportCardDetailOpen(false)}
+        data={reportCardDetail as ReportCardDetail | null}
+        loading={reportCardDetailLoading}
+        onDownload={(format, sections) => {
+          if (reportCardDetail) handleReportCardDownload(reportCardDetail.id, format, sections);
+        }}
+        downloading={reportCardDownloading}
+      />
+
       {/* ════════════════ Popup Modal ════════════════ */}
       {popupItem && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={closePopup}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-5">
-                <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-gray-500" />
-                  {popupType === "plan" ? "รายละเอียดแผนการสอน" : popupType === "exam" ? "รายละเอียดข้อสอบ" : "รายละเอียดคะแนนสอบ"}
-                </h2>
-                <button onClick={closePopup} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-              </div>
-
-              {/* File info */}
-              <div className="bg-gray-50 rounded-xl p-4 mb-4 space-y-2">
-                <div className="flex justify-between text-sm"><span className="text-gray-500">ชื่อไฟล์</span><span className="font-medium text-gray-800">{popupItem.examName || popupItem.filename}</span></div>
-                <div className="flex justify-between text-sm"><span className="text-gray-500">อัพโหลดเมื่อ</span><span className="font-medium text-gray-800">{popupItem.uploadTime}</span></div>
-                <div className="flex justify-between text-sm"><span className="text-gray-500">ผู้บันทึก</span><span className="font-medium text-gray-800">{popupItem.uploader}</span></div>
-                <div className="flex justify-between text-sm"><span className="text-gray-500">ขนาดไฟล์</span><span className="font-medium text-gray-800">{popupItem.fileSize}</span></div>
-                <div className="flex justify-between text-sm items-center"><span className="text-gray-500">สถานะ</span>{getStatusBadge(popupItem.status)}</div>
-              </div>
-
-              {/* Editable fields */}
-              <div className="space-y-3">
-                {popupType === "plan" && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อแผนการสอน</label>
-                      <input type="text" defaultValue={popupItem.planName} className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400" />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">สัปดาห์ที่</label>
-                      <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
-                        {[1,2,3,4,5,6,7,8,9,10].map(w => <option key={w}>สัปดาห์ที่ {w}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ห้องเรียน</label>
-                      <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
-                        <option>{course.grade}/1</option>
-                      </select>
-                    </div>
-                  </>
-                )}
-                {popupType === "exam" && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อชุดข้อสอบ</label>
-                      <input type="text" defaultValue={popupItem.examName || popupItem.filename.replace(".pdf","").replace(".docx","")} className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ประเภทการสอบ</label>
-                      <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
-                        <option>สอบปลายภาค</option>
-                        <option>สอบกลางภาค</option>
-                        <option>สอบย่อย</option>
-                        <option>แบบฝึกหัด</option>
-                        <option>อื่นๆ</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">แผนการสอนที่ผูกไว้</label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(popupItem.linkedPlanIds || []).map(pid => {
-                          const plan = lessonPlans.find((p: LessonPlan) => p.id === pid);
-                          return plan ? <span key={pid} className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">{plan.title}</span> : null;
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
-                {popupType === "score" && (
-                  <>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ชื่อชุดคะแนน</label>
-                      <input type="text" defaultValue={popupItem.scoreName} className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ห้องเรียน</label>
-                      <select className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400">
-                        <option>{popupItem.className}</option>
-                        <option>{course.grade}/2</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-gray-600 mb-1">ข้อสอบที่ผูกไว้</label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(popupItem.linkedExamIds || []).map(eid => {
-                          const exam = documents.find((e: UploadedFile) => e.id === eid);
-                          return exam ? <span key={eid} className="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-xs rounded-full">{exam.filename}</span> : null;
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Action buttons */}
-              <div className="flex gap-3 mt-5">
-                <button onClick={closePopup} className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-sm py-2.5 rounded-xl transition-all">
-                  ปิด
-                </button>
-                <button className={`flex-1 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md ${
-                  popupType === "plan" ? "bg-purple-600 hover:bg-purple-700" :
-                  popupType === "exam" ? "bg-blue-600 hover:bg-blue-700" : "bg-emerald-600 hover:bg-emerald-700"
-                }`}>
-                  ✅ ยืนยันข้อมูล
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <PopupModal
+          popupItem={popupItem}
+          popupType={popupType}
+          course={course}
+          lessonPlans={lessonPlans}
+          documents={documents}
+          closePopup={closePopup}
+          getStatusBadge={getStatusBadge}
+        />
       )}
 
       {/* ════════════════ Lesson Plan HITL Popup ════════════════ */}
       {lpPopupId && lpPopupData && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={closeLpPopup}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-5">
-                <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-gray-500" />
-                  {lpPopupData.title}
-                </h2>
-                <button onClick={closeLpPopup} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-              </div>
-
-              {/* Status badge */}
-              <div className="mb-4">
-                <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border ${
-                  lpPopupData.processing_status === "verified"
-                    ? "bg-emerald-100 text-emerald-700 border-emerald-200"
-                    : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                    ? "bg-blue-100 text-blue-700 border-blue-200"
-                    : "bg-amber-100 text-amber-700 border-amber-200"
-                }`}>
-                  {lpPopupData.processing_status === "verified" ? "✅ ยืนยันแล้ว"
-                    : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                    ? "🔍 รอยืนยัน"
-                    : "⏳ รอสกัดข้อมูล"}
-                </span>
-              </div>
-
-              {lpLoading ? (
-                <div className="flex items-center justify-center py-12">
-                  <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
-                  <span className="ml-2 text-sm text-gray-500">กำลังโหลดข้อมูล...</span>
-                </div>
-              ) : (
-                <>
-                  {/* Unit Info */}
-                  {(lpPopupData.unit_number || lpPopupData.unit_title) && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📖 ข้อมูลหน่วย</h3>
-                      <div className="bg-gray-50 rounded-lg p-3 border border-gray-100 space-y-1">
-                        <p className="text-sm text-gray-700">
-                          {lpPopupData.unit_number ? `หน่วยที่ ${lpPopupData.unit_number}` : ""}
-                          {lpPopupData.unit_title ? ` — ${lpPopupData.unit_title}` : ""}
-                          {lpPopupData.lesson_number ? ` / แผนที่ ${lpPopupData.lesson_number}` : ""}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* OBEC Curriculum */}
-                  {(lpPopupData.obec_strand_name || (lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0)) && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📌 หลักสูตร OBEC</h3>
-                      <div className="bg-gray-50 rounded-lg p-3 border border-gray-100 space-y-1">
-                        {lpPopupData.subject_area && (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-gray-500 w-16 shrink-0">สาระ</span>
-                            <span className="text-sm text-gray-800">{SUBJECT_TH[lpPopupData.subject_area] || lpPopupData.subject_area}</span>
-                          </div>
-                        )}
-                        {lpPopupData.obec_strand_name && (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-gray-500 w-16 shrink-0">สาขา</span>
-                            <span className="text-sm text-gray-800">{lpPopupData.obec_strand_name}</span>
-                          </div>
-                        )}
-                        {lpPopupData.obec_standard_codes && lpPopupData.obec_standard_codes.length > 0 && (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-gray-500 w-16 shrink-0">มาตรฐาน</span>
-                            <span className="text-sm text-gray-800">{lpPopupData.obec_standard_codes.join(", ")}</span>
-                          </div>
-                        )}
-                        {lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0 && (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-gray-500 w-16 shrink-0">ตัวชี้วัด</span>
-                            <span className="text-sm text-gray-800">{lpPopupData.obec_indicator_ids.length} ข้อ</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Learning Objectives */}
-                  {lpObjectives.length > 0 && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้</h3>
-                      <div className="space-y-2">
-                        {lpObjectives.map((obj: any, idx: number) => (
-                          <div key={obj.id || idx} className="bg-gray-50 rounded-lg p-3 border border-gray-100">
-                            <p className="text-sm font-medium text-gray-800">{obj.title || obj.description || "ไม่มีชื่อ"}</p>
-                            <div className="flex items-center gap-2 mt-1">
-                              {obj.bloom_taxonomy_level && (
-                                <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-xs rounded">{BLOOM_LEVELS[obj.bloom_taxonomy_level] || obj.bloom_taxonomy_level}</span>
-                              )}
-                              {obj.difficulty_level && (
-                                <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 text-xs rounded">ระดับ {obj.difficulty_level}</span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Missing objectives placeholder */}
-                  {lpObjectives.length === 0 &&
-                    (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
-                    <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700">
-                      ⚠️ ไม่พบวัตถุประสงค์การเรียนรู้ — กด "สกัดข้อมูลใหม่" เพื่อสกัดข้อมูลชุดใหม่
-                    </div>
-                  )}
-
-                  {/* Assessment Items */}
-                  {lpAssessments.length > 0 && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📝 รายการประเมิน</h3>
-                      <div className="space-y-2">
-                        {lpAssessments.map((ass: any, idx: number) => (
-                          <div key={ass.id || idx} className="bg-gray-50 rounded-lg p-3 border border-gray-100">
-                            <p className="text-sm font-medium text-gray-800">{ass.title || ass.question_text || "ไม่มีชื่อ"}</p>
-                            <div className="flex items-center gap-2 mt-1">
-                              {ass.assessment_type && (
-                                <span className="px-1.5 py-0.5 bg-blue-100 text-blue-700 text-xs rounded">{ASSESSMENT_TYPES[ass.assessment_type] || ass.assessment_type}</span>
-                              )}
-                              {ass.question_type && (
-                                <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 text-xs rounded">{TOOL_TYPES[ass.question_type] || ass.question_type}</span>
-                              )}
-                              {ass.max_points !== undefined && (
-                                <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 text-xs rounded">{ass.max_points} คะแนน</span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Teaching Methods */}
-                  {lpPopupData.teaching_methods && lpPopupData.teaching_methods.length > 0 && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📖 วิธีการสอน</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {lpPopupData.teaching_methods.map((m: string, i: number) => (
-                          <span key={i} className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">{m}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Activities / Teaching Materials */}
-                  {lpPopupData.teaching_materials && lpPopupData.teaching_materials.length > 0 && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">🎬 กิจกรรมการเรียนรู้</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {lpPopupData.teaching_materials.map((m: string, i: number) => (
-                          <span key={i} className="px-2 py-0.5 bg-purple-100 text-purple-700 text-xs rounded-full">{m}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Resources Needed */}
-                  {lpPopupData.resources_needed && lpPopupData.resources_needed.length > 0 && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📚 แหล่งเรียนรู้/สื่อการสอน</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {lpPopupData.resources_needed.map((r: string, i: number) => (
-                          <span key={i} className="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-xs rounded-full">{r}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Homework Assignment */}
-                  {lpPopupData.homework_assignment && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">📝 การบ้าน</h3>
-                      <p className="text-sm text-gray-700 bg-gray-50 rounded-lg p-3 border border-gray-100">{lpPopupData.homework_assignment}</p>
-                    </div>
-                  )}
-
-                  {/* Duration */}
-                  {lpPopupData.duration_minutes && (
-                    <div className="mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">⏱️ ระยะเวลาการสอน</h3>
-                      <p className="text-sm text-gray-700">{lpPopupData.duration_minutes} นาที</p>
-                    </div>
-                  )}
-
-                  {/* Missing lesson details placeholder */}
-                  {!lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length &&
-                    !lpPopupData.resources_needed?.length &&
-                    (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
-                    <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700">
-                      ⚠️ ไม่พบวิธีการสอน กิจกรรม และสื่อการสอน — กด "สกัดข้อมูลใหม่"
-                    </div>
-                  )}
-
-                  {lpObjectives.length === 0 && lpAssessments.length === 0 && (
-                    <div className="space-y-4">
-                      {/* Plan metadata fallback */}
-                      {lpPopupData.learning_objectives_text && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">🎯 วัตถุประสงค์ (ข้อความดิบ)</h3>
-                          <p className="text-sm text-gray-700 whitespace-pre-wrap bg-gray-50 rounded-lg p-3 border border-gray-100">{lpPopupData.learning_objectives_text}</p>
-                        </div>
-                      )}
-                      {lpPopupData.teaching_methods && lpPopupData.teaching_methods.length > 0 && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">📚 วิธีการสอน</h3>
-                          <div className="flex flex-wrap gap-1.5">
-                            {lpPopupData.teaching_methods.map((m: string, i: number) => (
-                              <span key={i} className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">{m}</span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {lpPopupData.assessment_methods && lpPopupData.assessment_methods.length > 0 && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">📝 วิธีการประเมิน</h3>
-                          <div className="flex flex-wrap gap-1.5">
-                            {lpPopupData.assessment_methods.map((m: string, i: number) => (
-                              <span key={i} className="px-2 py-0.5 bg-purple-100 text-purple-700 text-xs rounded-full">{m}</span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {(lpPopupData.unit_number || lpPopupData.unit_title) && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">📖 ข้อมูลหน่วย</h3>
-                          <p className="text-sm text-gray-700">
-                            {lpPopupData.unit_number ? `หน่วยที่ ${lpPopupData.unit_number}` : ""}
-                            {lpPopupData.unit_title ? ` — ${lpPopupData.unit_title}` : ""}
-                            {lpPopupData.lesson_number ? ` / แผนที่ ${lpPopupData.lesson_number}` : ""}
-                          </p>
-                        </div>
-                      )}
-                      {lpPopupData.duration_minutes && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">⏱️ เวลา</h3>
-                          <p className="text-sm text-gray-700">{lpPopupData.duration_minutes} นาที</p>
-                        </div>
-                      )}
-                      {lpPopupData.obec_strand_name && (
-                        <div>
-                          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">📌 หลักสูตร OBEC</h3>
-                          <p className="text-sm text-gray-700">สาระ: {lpPopupData.obec_strand_name}</p>
-                          {lpPopupData.obec_standard_codes && lpPopupData.obec_standard_codes.length > 0 && (
-                            <p className="text-sm text-gray-700">มาตรฐาน: {lpPopupData.obec_standard_codes.join(", ")}</p>
-                          )}
-                          {lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0 && (
-                            <p className="text-sm text-gray-700">ตัวชี้วัด: {lpPopupData.obec_indicator_ids.length} ข้อ</p>
-                          )}
-                        </div>
-                      )}
-                      {!lpPopupData.learning_objectives_text && !lpPopupData.teaching_methods?.length && !lpPopupData.assessment_methods?.length && !lpPopupData.unit_number && !lpPopupData.unit_title && !lpPopupData.duration_minutes && !lpPopupData.obec_strand_name && (
-                        <div className="text-center py-8 text-gray-400 text-sm bg-gray-50 rounded-lg border border-gray-100">
-                          ⚠️ ไม่พบข้อมูลที่สกัดได้ (LLM ไม่ส่งคืน JSON ที่ถูกต้อง)<br/>
-                          <span className="text-xs text-gray-300 mt-1 block">ลองอัพโหลดไฟล์ใหม่หรือเปลี่ยน model LLM</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {/* Action buttons */}
-              <div className="flex gap-3 mt-5">
-                <button onClick={closeLpPopup} className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-sm py-2.5 rounded-xl transition-all">
-                  ปิด
-                </button>
-                {(lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
-                  <button
-                    onClick={handleVerifyLessonPlan}
-                    disabled={lpVerifying}
-                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                  >
-                    {lpVerifying ? "⏳ กำลังบันทึก..." : "✅ ยืนยันข้อมูล"}
-                  </button>
-                )}
-                {lpPopupData.processing_status !== "pending" &&
-                  (lpObjectives.length === 0 || !lpPopupData.teaching_methods?.length) && (
-                  <button
-                    onClick={handleReExtract}
-                    disabled={lpReExtracting}
-                    className="flex-1 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                  >
-                    {lpReExtracting ? "⏳ กำลังสั่งสกัด..." : "🔄 สกัดข้อมูลใหม่"}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <LpHitlPopup
+          lpPopupId={lpPopupId}
+          lpPopupData={lpPopupData}
+          lpObjectives={lpObjectives}
+          lpAssessments={lpAssessments}
+          lpLoading={lpLoading}
+          lpVerifying={lpVerifying}
+          lpReExtracting={lpReExtracting}
+          lpActiveTab={lpActiveTab}
+          lpExtractedText={lpExtractedText}
+          lpExtractedFilename={lpExtractedFilename}
+          lpExtractedTextLoading={lpExtractedTextLoading}
+          lpTokenIn={lpTokenIn}
+          lpTokenOut={lpTokenOut}
+          lpCostThb={lpCostThb}
+          closeLpPopup={closeLpPopup}
+          handleLpTabSwitch={handleLpTabSwitch}
+          handleVerifyLessonPlan={handleVerifyLessonPlan}
+          handleReExtract={handleReExtract}
+          BLOOM_LEVELS={BLOOM_LEVELS}
+          ASSESSMENT_TYPES={ASSESSMENT_TYPES}
+          TOOL_TYPES={TOOL_TYPES}
+          onLessonPlanUpdated={() => { if (lpPopupId) openLpPopup(lpPopupId); }}
+        />
       )}
 
       {/* ════════════════ Smart Plan Selector Modal (Single-Select) ════════════════ */}
       {showPlanSelectorModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setShowPlanSelectorModal(false)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 max-h-[80vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-base font-bold text-gray-900">📌 เลือกแผนการสอนหลัก</h2>
-                <button onClick={() => setShowPlanSelectorModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-              </div>
-
-              {/* Sort buttons */}
-              <div className="flex items-center gap-2 mb-4">
-                <button
-                  onClick={() => setPlanSortMode("date")}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
-                    planSortMode === "date" ? "bg-blue-100 text-blue-700 border border-blue-200" : "bg-gray-100 text-gray-500 hover:bg-gray-200"
-                  }`}
-                >
-                  📅 เรียงตามเวลาอัปโหลดล่าสุด
-                </button>
-                <button
-                  onClick={() => setPlanSortMode("name")}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all ${
-                    planSortMode === "name" ? "bg-blue-100 text-blue-700 border border-blue-200" : "bg-gray-100 text-gray-500 hover:bg-gray-200"
-                  }`}
-                >
-                  🔤 เรียงตามรายชื่อแผน/สัปดาห์
-                </button>
-              </div>
-
-              {/* Plan card list */}
-              <div className="space-y-2 max-h-[50vh] overflow-y-auto">
-                {[...lessonPlansRaw]
-                  .sort((a: any, b: any) => {
-                    if (planSortMode === "date") {
-                      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
-                    }
-                    return (a.title || a.unit_title || "").localeCompare(b.title || b.unit_title || "");
-                  })
-                  .map((lp: any) => {
-                    const selected = modalSelectedPlan === lp.id;
-                    const title = lp.title || lp.unit_title || "ไม่มีชื่อ";
-                    const objectives = lp.description || lp.learning_objectives_text || "";
-                    const objLines = objectives.split("\n").filter((s: string) => s.trim()).slice(0, 3);
-                    return (
-                      <div
-                        key={lp.id}
-                        onClick={() => setModalSelectedPlan(lp.id)}
-                        className={`flex items-start gap-3 p-4 rounded-xl border cursor-pointer transition-all ${
-                          selected ? "border-blue-400 bg-blue-50 ring-2 ring-blue-200" : "border-gray-200 hover:border-blue-300 hover:bg-gray-50"
-                        }`}
-                      >
-                        <div className={`w-5 h-5 mt-0.5 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
-                          selected ? "bg-blue-600 border-blue-600" : "border-gray-400"
-                        }`}>
-                          {selected && <div className="w-2 h-2 bg-white rounded-full" />}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-gray-800">{title}</p>
-                          {objLines.length > 0 && (
-                            <div className="mt-1 space-y-0.5">
-                              {objLines.map((line: string, i: number) => (
-                                <p key={i} className="text-xs text-gray-500 line-clamp-1">{line.trim()}</p>
-                              ))}
-                            </div>
-                          )}
-                          {lp.obec_strand_name && (
-                            <p className="text-xs text-blue-500 mt-1">📌 {lp.obec_strand_name}</p>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                {lessonPlansRaw.length === 0 && (
-                  <div className="text-center py-8 text-gray-400 text-sm">ยังไม่มีแผนการสอนในระบบ</div>
-                )}
-              </div>
-
-              {/* Footer */}
-              <div className="flex gap-3 mt-5">
-                <button
-                  onClick={() => setShowPlanSelectorModal(false)}
-                  className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-sm py-2.5 rounded-xl transition-all"
-                >
-                  ยกเลิก
-                </button>
-                <button
-                  onClick={() => {
-                    if (modalSelectedPlan) {
-                      setLinkedPlanId(modalSelectedPlan);
-                      applyPlanAutoFill(modalSelectedPlan);
-                    }
-                    setShowPlanSelectorModal(false);
-                  }}
-                  disabled={!modalSelectedPlan}
-                  className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                >
-                  ตกลง
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <PlanSelectorModal
+          showPlanSelectorModal={showPlanSelectorModal}
+          planSortMode={planSortMode}
+          setPlanSortMode={setPlanSortMode}
+          modalSelectedPlan={modalSelectedPlan}
+          setModalSelectedPlan={setModalSelectedPlan}
+          lessonPlansRaw={lessonPlansRaw}
+          setShowPlanSelectorModal={setShowPlanSelectorModal}
+          setLinkedPlanId={setLinkedPlanId}
+          applyPlanAutoFill={applyPlanAutoFill}
+        />
       )}
 
       {/* ════════════════ Exam Detail Full-width Modal ════════════════ */}
       {examDetailId && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => { setExamDetailId(null); setExamDetailData(null); }}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl mx-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-5">
-                <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-gray-500" />
-                  ตรวจสอบ/แก้ไขข้อสอบ
-                </h2>
-                <button onClick={() => { setExamDetailId(null); setExamDetailData(null); }} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-              </div>
-
-              {examDetailData ? (
-                <>
-                  {/* Editable metadata fields */}
-                  <div className="bg-violet-50 border border-violet-200 rounded-xl p-4 mb-5">
-                    <h3 className="text-xs font-bold text-violet-700 mb-3">ข้อมูลชุดข้อสอบ (แก้ไขได้)</h3>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">สาระ</label>
-                        <input
-                          type="text"
-                          value={editedMetadata.subject_area}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, subject_area: e.target.value }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">ระดับชั้น</label>
-                        <input
-                          type="text"
-                          value={editedMetadata.grade_label}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, grade_label: e.target.value }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">จำนวนข้อ</label>
-                        <input
-                          type="number"
-                          value={editedMetadata.total_items || ""}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, total_items: parseFloat(e.target.value) || 0 }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div className="col-span-3">
-                        <label className="block text-xs text-gray-500 mb-1">ชื่อข้อสอบ</label>
-                        <input
-                          type="text"
-                          value={editedMetadata.exam_title}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, exam_title: e.target.value }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">ปีการศึกษา</label>
-                        <input
-                          type="text"
-                          value={editedMetadata.academic_year}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, academic_year: e.target.value }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">ภาคเรียน</label>
-                        <input
-                          type="text"
-                          value={editedMetadata.semester}
-                          onChange={(e) => setEditedMetadata(prev => ({ ...prev, semester: e.target.value }))}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                      <div className="col-span-3">
-                        <label className="block text-xs text-gray-500 mb-1">ผูกกับแผนการสอน</label>
-                        <select
-                          value={editedMetadata.linkedPlanId || ""}
-                          onChange={(e) => {
-                            const planId = e.target.value || null;
-                            setEditedMetadata(prev => ({ ...prev, linkedPlanId: planId || undefined }));
-                            console.log("[DEBUG] Selected lesson plan:", planId);
-                          }}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        >
-                          <option value="">-- เลือกแผนการสอน --</option>
-                          {lessonPlans.map((lp) => (
-                            <option key={lp.id} value={lp.id}>
-                              {lp.title} ({lp.status})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs text-gray-500 mb-1">ประเภทการสอบ</label>
-                        <input
-                          type="text"
-                          defaultValue={examDetailData.examType || ""}
-                          className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* OBEC Coverage Analysis */}
-                  {detailCoverage && (
-                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-5">
-                      <h3 className="text-xs font-bold text-blue-700 mb-3">📊 ความครอบคลุมตัวชี้วัด OBEC</h3>
-                      <div className="flex gap-4 mb-3 text-xs">
-                        <span className="text-emerald-600 font-semibold">✅ ครอบคลุม: {detailCoverage.covered}</span>
-                        <span className="text-amber-600 font-semibold">⚠️ บางส่วน: {detailCoverage.partial}</span>
-                        <span className="text-red-600 font-semibold">❌ ไม่พบ: {detailCoverage.missing}</span>
-                        <span className="text-gray-500">รวมตัวชี้วัด: {detailCoverage.total}</span>
-                      </div>
-                      <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                        {detailCoverage.indicators.map((ind: any, idx: number) => (
-                          <div key={idx} className="flex items-start gap-2 text-xs">
-                            <span className={`shrink-0 px-1.5 py-0.5 rounded font-medium ${
-                              ind.status === "covered" ? "bg-emerald-100 text-emerald-700" :
-                              ind.status === "partial" ? "bg-amber-100 text-amber-700" :
-                              "bg-red-100 text-red-700"
-                            }`}>
-                              {ind.status === "covered" ? "✅" : ind.status === "partial" ? "⚠️" : "❌"}
-                            </span>
-                            <div className="flex-1">
-                              <span className="font-medium text-gray-700">{ind.indicator_number}</span>
-                              <span className="text-gray-500"> ({ind.standard_code})</span>
-                              <span className="text-gray-600"> — {ind.indicator_description}</span>
-                              {ind.matched_question && (
-                                <span className="text-blue-600 ml-1">→ {ind.matched_question}</span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      {detailCoverage.ai_suggestion && (
-                        <div className="mt-3 text-xs text-blue-700 bg-blue-100 rounded-lg px-3 py-2">
-                          💡 {detailCoverage.ai_suggestion}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Exam questions (if available) */}
-                  {editedItems.length > 0 ? (
-                    <div className="space-y-4 mb-5">
-                      <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">📝 รายโจทย์ข้อสอบ (แก้ไขได้)</h3>
-
-                      {/* Items Per Page Selector — Always visible when there are items */}
-                      <div className="flex items-center justify-between py-2 px-1 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-gray-500">ข้อต่อหน้า:</span>
-                          {[5, 10, 20].map(n => (
-                            <button key={n}
-                              onClick={() => {
-                                setItemsPerPage(n);
-                                setCurrentPage(1);
-                                try {
-                                  localStorage.setItem('kru_itemsPerPage', n.toString());
-                                } catch {}
-                              }}
-                              className={`px-2 py-1 rounded text-xs font-medium transition-all ${itemsPerPage === n ? "bg-blue-600 text-white" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}
-                            >{n}</button>
-                          ))}
-                          <span className="text-xs text-gray-400 ml-2">รวม {editedItems.length} ข้อ · หน้า {currentPage}/{totalPages}</span>
-                        </div>
-                        {/* Page Navigation — Only visible when totalPages > 1 */}
-                        {totalPages > 1 && (
-                          <div className="flex items-center gap-1">
-                            <button disabled={currentPage === 1}
-                              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                            >◀</button>
-                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-                              <button key={p} onClick={() => setCurrentPage(p)}
-                                className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${currentPage === p ? "bg-blue-600 text-white shadow" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}
-                              >{p}</button>
-                            ))}
-                            <button disabled={currentPage === totalPages}
-                              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                            >▶</button>
-                          </div>
-                        )}
-                      </div>
-
-                      {pagedItems.map((item: any, pageIdx: number) => {
-                        const idx = pageStart + pageIdx;
-                        return (
-                        <div key={idx} className="bg-gray-50 border border-gray-200 rounded-xl p-4">
-                          <div className="flex items-center justify-between mb-3">
-                            <span className="text-xs font-bold text-gray-600">ข้อ {idx + 1}</span>
-                            <div className="flex items-center gap-2">
-                              <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                                (item.question_type || "").toLowerCase() === "multiple_choice" ? "bg-blue-100 text-blue-700" :
-                                (item.question_type || "").toLowerCase() === "short_answer" ? "bg-purple-100 text-purple-700" :
-                                (item.question_type || "").toLowerCase() === "essay" ? "bg-amber-100 text-amber-700" :
-                                "bg-gray-100 text-gray-700"
-                              }`}>
-                                {(item.question_type || "").toLowerCase() === "multiple_choice" ? "ปรนัย" :
-                                 (item.question_type || "").toLowerCase() === "short_answer" ? "เติมคำ" :
-                                 (item.question_type || "").toLowerCase() === "essay" ? "อัตนัย" :
-                                 (item.question_type || "").toLowerCase() === "true_false" ? "ถูก/ผิด" : "ไม่ระบุ"}
-                              </span>
-                              <span
-                                className="text-xs text-gray-400 flex items-center gap-1 cursor-not-allowed"
-                                title="อยู่ระหว่างพัฒนา"
-                              >
-                                🖼️ ดูภาพต้นฉบับ (อยู่ระหว่างพัฒนา)
-                              </span>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-12 gap-4">
-                            {/* Left Column - Content Area (55%) */}
-                            <div className="col-span-7 space-y-3">
-                              <textarea
-                                value={item.question_text || ""}
-                                onChange={(e) => updateItem(idx, "question_text", e.target.value)}
-                                className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                                placeholder="โจทย์คำถาม"
-                                rows={3}
-                              />
-                              {((item.question_type || "").toLowerCase() === "multiple_choice" || (item.question_type || "").toLowerCase() === "true_false") && item.choices && typeof item.choices === "object" && Object.keys(item.choices).length > 0 && (
-                                <div className="space-y-1">
-                                  {Object.entries(item.choices).map(([key, val]) => (
-                                    <div
-                                      key={key}
-                                      className={`flex items-center gap-2 px-2 py-1 rounded text-xs border ${
-                                        item.correct_answer === key
-                                          ? "bg-green-50 border-green-200 text-green-700 font-semibold"
-                                          : "bg-white border-gray-200 text-gray-600"
-                                      }`}
-                                    >
-                                      <span className="font-bold shrink-0 w-5">{key}.</span>
-                                      <input
-                                        type="text"
-                                        value={val as string}
-                                        onChange={(e) => updateItem(idx, "choices", { ...item.choices, [key]: e.target.value })}
-                                        className="flex-1 bg-transparent border-none outline-none text-xs"
-                                      />
-                                      {item.correct_answer === key && (
-                                        <span className="text-green-600 shrink-0">✓</span>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                            {/* Right Column - Analysis Settings (45%) */}
-                            <div className="col-span-5 space-y-3">
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">ลักษณะข้อสอบ{item.question_type && <span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-violet-100 text-violet-600 font-medium">🤖 AI</span>}</label>
-                                <select
-                                  value={item.question_type || "multiple_choice"}
-                                  onChange={(e) => {
-                                    const newType = e.target.value;
-                                    const updates: any = { question_type: newType };
-                                    if (newType === "multiple_choice") {
-                                      const existingKeys = Object.keys(item.choices || {});
-                                      const isCompatible = existingKeys.length > 0 && existingKeys.every(k => /^[A-Za-z]$/.test(k));
-                                      if (!isCompatible) updates.choices = { A: "", B: "", C: "", D: "" };
-                                    } else if (newType === "true_false") {
-                                      updates.choices = { ถูก: "ถูก", ผิด: "ผิด" };
-                                    } else {
-                                      updates.choices = {};
-                                    }
-                                    setEditedItems(prev => prev.map((it, i) => i === idx ? { ...it, ...updates } : it));
-                                  }}
-                                  className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                                >
-                                  <option value="multiple_choice">ปรนัย (MCQ)</option>
-                                  <option value="short_answer">เติมคำ/ตอบสั้น</option>
-                                  <option value="essay">แสดงวิธีทำ/อัตนัย</option>
-                                  <option value="true_false">ถูก/ผิด</option>
-                                </select>
-                              </div>
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">คะแนนเต็ม</label>
-                                <input
-                                  type="number"
-                                  value={item.max_score ?? 1}
-                                  onChange={(e) => updateItem(idx, "max_score", parseFloat(e.target.value) || 1)}
-                                  className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">🧠 ระดับทางปัญญา (Bloom's){item.bloom_level && <span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-violet-100 text-violet-600 font-medium">🤖 AI</span>}</label>
-                                <select
-                                  value={item.bloom_level || ""}
-                                  onChange={(e) => updateItem(idx, "bloom_level", e.target.value)}
-                                  className="w-full border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                                >
-                                  <option value="">— เลือก —</option>
-                                  <option value="remember">จำ (Remember)</option>
-                                  <option value="understand">เข้าใจ (Understand)</option>
-                                  <option value="apply">ประยุกต์ (Apply)</option>
-                                  <option value="analyze">วิเคราะห์ (Analyze)</option>
-                                  <option value="evaluate">ประเมิน (Evaluate)</option>
-                                  <option value="create">สร้างสรรค์ (Create)</option>
-                                </select>
-                              </div>
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">🔬 ทักษะย่อย (Domain Skills){(item.language_skills?.length > 0) && <span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-indigo-100 text-indigo-600 font-medium">🤖 แนะนำ</span>}</label>
-                                <div className="flex flex-wrap gap-1">
-                                  {detailMicroSkills.map((skill) => {
-                                    const selected: string[] = item.language_skills || [];
-                                    const isSelected = selected.includes(skill);
-                                    return (
-                                      <button
-                                        key={skill}
-                                        onClick={() => {
-                                          const current = item.language_skills || [];
-                                          updateItem(idx, "language_skills", isSelected
-                                            ? current.filter((s: string) => s !== skill)
-                                            : [...current, skill]);
-                                        }}
-                                        className={`px-2 py-1 rounded-full text-[10px] font-medium transition-all ${
-                                          isSelected
-                                            ? "bg-indigo-500 text-white shadow-sm"
-                                            : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                                        }`}
-                                      >
-                                        {skill}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">📊 ระดับความยาก{item.difficulty_level && <span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-violet-100 text-violet-600 font-medium">🤖 AI</span>}</label>
-                                <div className="flex gap-1.5">
-                                  {[
-                                    { val: "easy", label: "ง่าย", color: "bg-green-500" },
-                                    { val: "medium", label: "ปานกลาง", color: "bg-amber-500" },
-                                    { val: "hard", label: "ยาก", color: "bg-red-500" },
-                                  ].map((lvl) => (
-                                    <button
-                                      key={lvl.val}
-                                      onClick={() => updateItem(idx, "difficulty_level", lvl.val)}
-                                      className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                                        (item.difficulty_level || "") === lvl.val
-                                          ? `${lvl.color} text-white shadow-md`
-                                          : "bg-gray-100 hover:bg-gray-200 text-gray-600"
-                                      }`}
-                                    >
-                                      {lvl.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                              <div>
-                                <label className="block text-xs text-gray-500 mb-1">ตัวชี้วัดจากแผน{(item.suggested_indicators?.length > 0) && <span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-violet-100 text-violet-600 font-medium">🤖 AI</span>}</label>
-                                <div className="border rounded-lg px-2 py-1.5 text-xs bg-white">
-                                  {detailCoverage?.indicators?.length > 0 ? (
-                                    <div className="space-y-1">
-                                      {detailCoverage.indicators.map((ind: any, ti: number) => (
-                                        <label key={ti} className="flex items-start gap-2 text-xs py-1 hover:bg-gray-50 rounded px-1 cursor-pointer">
-                                          <input
-                                            type="checkbox"
-                                            checked={
-                                              (item.suggested_indicators || []).includes(ind.id) ||
-                                              (item.suggested_indicators || []).includes(ind.indicator_group_id) ||
-                                              (item.suggested_indicators || []).includes(ind.indicator_number)
-                                            }
-                                            onChange={(e) => {
-                                              const current = item.suggested_indicators || [];
-                                              const targetId = ind.id || ind.indicator_group_id || ind.indicator_number;
-                                              if (e.target.checked) {
-                                                updateItem(idx, "suggested_indicators", [...current, targetId]);
-                                              } else {
-                                                updateItem(idx, "suggested_indicators", current.filter((x: string) => 
-                                                  x !== ind.id && x !== ind.indicator_group_id && x !== ind.indicator_number
-                                                ));
-                                              }
-                                            }}
-                                            className="text-indigo-600 mt-0.5"
-                                          />
-                                          <span className="text-gray-700">
-                                            <strong>
-                                              {ind.standard_code || ""} {ind.grade || ""}/{ind.indicator_number}:
-                                            </strong>{" "}
-                                            {ind.indicator_description}
-                                          </span>
-                                        </label>
-                                      ))}
-                                    </div>
-                                  ) : (
-                                    <span className="text-gray-400">ไม่มีตัวชี้วัดจากแผน</span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                        );
-                      })}
-
-                      {/* Pagination Controls — Bottom */}
-                      {totalPages > 1 && (
-                        <div className="flex items-center justify-between py-2 px-1 bg-gray-50 rounded-lg">
-                          <span className="text-xs text-gray-400">รวม {editedItems.length} ข้อ · หน้า {currentPage}/{totalPages}</span>
-                          <div className="flex items-center gap-1">
-                            <button disabled={currentPage === 1}
-                              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                            >◀ ย้อนกลับ</button>
-                            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
-                              <button key={p} onClick={() => setCurrentPage(p)}
-                                className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${currentPage === p ? "bg-blue-600 text-white shadow" : "bg-gray-100 hover:bg-gray-200 text-gray-600"}`}
-                              >{p}</button>
-                            ))}
-                            <button disabled={currentPage === totalPages}
-                              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                            >ถัดไป ▶</button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : wave2Loading ? (
-                    <div className="text-center py-8 text-violet-600 text-sm bg-violet-50 rounded-xl border border-violet-100 mb-5 flex items-center justify-center gap-2">
-                      <span className="inline-block w-4 h-4 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-                      กำลังวิเคราะห์รายข้อสอบ (Wave 2)...
-                    </div>
-                  ) : (
-                    <div className="text-center py-8 text-gray-400 text-sm bg-gray-50 rounded-xl border border-gray-100 mb-5">
-                      📋 ยังไม่มีข้อมูลรายข้อสอบ — ผูกแผนการสอนเพื่อเริ่มวิเคราะห์ Wave 2
-                    </div>
-                  )}
-
-                  {/* PDF Preview Popover */}
-                  {pdfPreviewOpen !== null && examPreviewUrlRef.current && (
-                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setPdfPreviewOpen(null)}>
-                      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 max-h-[85vh] overflow-hidden" onClick={e => e.stopPropagation()}>
-                        <div className="p-4 border-b flex items-center justify-between">
-                          <h3 className="text-sm font-bold text-gray-900">🖼️ ภาพต้นฉบับ PDF</h3>
-                          <button onClick={() => setPdfPreviewOpen(null)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-                        </div>
-                        <div className="p-4">
-                          <embed src={examPreviewUrlRef.current} type="application/pdf" width="100%" height="600px" className="border rounded-lg" />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Strict pre-save validation */}
-                  {!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId) && (
-                    <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">
-                      ⚠️ ยังไม่ได้ผูกแผนการสอนหลัก — กรุณาเลือกแผนในคอลัมน์ซ้ายก่อนบันทึก
-                    </div>
-                  )}
-
-                  {/* Action buttons */}
-                  <div className="flex gap-3">
-                    <button
-                      onClick={() => { setExamDetailId(null); setExamDetailData(null); }}
-                      className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-sm py-2.5 rounded-xl transition-all"
-                    >
-                      ปิด
-                    </button>
-                    <button
-                      onClick={() => {
-                        setAnswerKeyExamId(examDetailId);
-                        setAnswerKeyMap({});
-                        setAnswerKeySaved(false);
-                        setExamDetailId(null);
-                        setExamDetailData(null);
-                        setActiveMode("answer_key");
-                      }}
-                      className="flex-1 bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
-                    >
-                      🔑 ไปบันทึกเฉลย
-                    </button>
-                    <button
-                      disabled={!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId)}
-                      onClick={async () => {
-                        const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
-                        if (!planId) return;
-
-                        try {
-                          // Save assessment items to database via bulk API
-                          console.log("[DEBUG] Saving assessment items with OBEC indicators:", obecSelection.indicatorIds);
-                          const response = await kruApi.bulkCreateAssessmentItems({
-                            lesson_plan_id: planId,
-                            academic_context_id: courseId || undefined,
-                            document_id: examDetailId || undefined,
-                            items: editedItems.map((it: any, idx: number) => {
-                              const itemData = {
-                                title: it.title || `Question ${idx + 1}`,
-                                question_text: it.question_text || it.question || "",
-                                question_type: it.question_type || it.type || "multiple_choice",
-                                options: it.options || it.choices || [],
-                                correct_answer: it.correct_answer || it.answer || "",
-                                assessment_type: it.assessment_type || "summative",
-                                max_points: it.max_points || it.max_score || it.points || 1.0,
-                                difficulty_level: it.difficulty_level || "medium",
-                                cognitive_demand: it.cognitive_demand || it.bloom_level || "understand",
-                                assessed_skills: it.assessed_skills || it.language_skills || [],
-                                curriculum_standards: it.curriculum_standards || it.obec_indicators || it.suggested_indicators || obecSelection.indicatorIds || [],
-                                position_in_lesson: idx + 1,
-                              };
-                              console.log(`[DEBUG] Item ${idx} curriculum_standards:`, itemData.curriculum_standards);
-                              return itemData;
-                            }),
-                          });
-
-                          // Check if all items were saved successfully
-                          const savedCount = response?.data?.saved || 0;
-                          const totalCount = response?.data?.total || editedItems.length;
-                          const errors = response?.data?.errors || [];
-
-                          if (savedCount < totalCount) {
-                            console.error(`[ERROR] Only ${savedCount}/${totalCount} items saved. Errors:`, errors);
-                            alert(`บันทึกข้อสอบไม่สำเร็จบางส่วน: ${savedCount}/${totalCount} ข้อ\n\nรายละเอียด:\n${errors.map((e: any) => `ข้อที่ ${e.index + 1}: ${e.message}`).join('\n')}`);
-                            return; // Don't proceed if save failed
-                          }
-
-                          console.log(`[DEBUG] Successfully saved ${savedCount}/${totalCount} assessment items`);
-
-                          // Store custom exam name and item count in document metadata (preserve original filename)
-                          const customExamName = editedMetadata.exam_title || examDetailData?.examName || examDetailData?.exam_title || examDetailData?.exam_name || "";
-                          if (examDetailId && customExamName) {
-                            try {
-                              await kruApi.updateDocument(examDetailId, {
-                                processing_status: "completed",
-                                metadata: {
-                                  exam_name: customExamName,
-                                  exam_type: examDetailData?.examType || "",
-                                  total_items: editedItems.length,
-                                  linked_plan_id: planId,
-                                  subject_area: editedMetadata.subject_area || examDetailData?.subject_area || "",
-                                  grade_label: editedMetadata.grade_label || examDetailData?.grade_label || "",
-                                  exam_title: customExamName,
-                                  academic_year: editedMetadata.academic_year || examDetailData?.academic_year || "",
-                                  semester: editedMetadata.semester || examDetailData?.semester || "",
-                                  obec_coverage: wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage || null,
-                                }
-                              });
-                              // Optimistically update local state so UI reflects immediately
-                              setDocuments(prev => prev.map(d =>
-                                d.id === examDetailId
-                                  ? { ...d, examName: customExamName, examType: examDetailData?.examType || "", totalItems: editedItems.length, status: "verified" }
-                                  : d
-                              ));
-                            } catch (err) {
-                              console.warn("Failed to update document exam name metadata:", err);
-                            }
-                          }
-
-                          // Clear localStorage draft after successful DB save
-                          if (examDetailId) {
-                            localStorage.removeItem(`examScan_${examDetailId}`);
-                          }
-
-                          // Refresh documents list from all user projects (courseId is academic_context, not project_id)
-                          // refreshDocuments will also fetch real assessment item counts
-                          await refreshDocuments();
-
-                          // Close modal
-                          setExamDetailId(null);
-                          setExamDetailData(null);
-                        } catch (err: any) {
-                          console.error("Failed to save assessment items:", err);
-                          alert(err?.response?.data?.detail || "บันทึกข้อสอบไม่สำเร็จ");
-                        }
-                      }}
-                      className={`flex-1 font-semibold text-sm py-2.5 rounded-xl transition-all ${
-                        (examDetailData?.linkedPlanId || linkedPlanId)
-                          ? "bg-blue-600 hover:bg-blue-700 text-white hover:scale-105 active:scale-95 shadow-md"
-                          : "bg-gray-300 text-gray-500 cursor-not-allowed"
-                      }`}
-                    >
-                      {(examDetailData?.linkedPlanId || linkedPlanId) ? "💾 บันทึกชุดข้อสอบลงคลังวิชา" : "🔒 กรุณาผูกแผนการสอนหลักก่อนบันทึก"}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="text-center py-12 text-gray-400 text-sm">
-                  ไม่พบข้อมูลสแกนสำหรับข้อสอบนี้
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <ExamDetailModal
+          examDetailId={examDetailId}
+          examDetailData={examDetailData}
+          setExamDetailId={setExamDetailId}
+          setExamDetailData={setExamDetailData}
+          editedMetadata={editedMetadata}
+          setEditedMetadata={setEditedMetadata}
+          editedItems={editedItems}
+          setEditedItems={setEditedItems}
+          updateItem={updateItem}
+          lessonPlans={lessonPlans}
+          linkedPlanId={linkedPlanId}
+          wave2Loading={wave2Loading}
+          wave2Result={wave2Result}
+          detailCoverage={detailCoverage}
+          detailMicroSkills={detailMicroSkills}
+          currentPage={currentPage}
+          setCurrentPage={setCurrentPage}
+          itemsPerPage={itemsPerPage}
+          setItemsPerPage={setItemsPerPage}
+          totalPages={totalPages}
+          pageStart={pageStart}
+          pagedItems={pagedItems}
+          pdfPreviewOpen={pdfPreviewOpen}
+          setPdfPreviewOpen={setPdfPreviewOpen}
+          examPreviewUrlRef={examPreviewUrlRef}
+          courseId={courseId}
+          obecSelection={obecSelection}
+          setDocuments={setDocuments}
+          refreshDocuments={refreshDocuments}
+          setAnswerKeyExamId={setAnswerKeyExamId}
+          setAnswerKeyMap={setAnswerKeyMap}
+          setAnswerKeySaved={setAnswerKeySaved}
+          setActiveMode={setActiveMode}
+          insertQuestionAfter={insertQuestionAfter}
+          duplicateQuestion={duplicateQuestion}
+          deleteQuestion={deleteQuestion}
+        />
       )}
 
       {/* PDPA Key Modal */}
       {showKeyModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <Card className="w-full max-w-sm p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-gray-900 flex items-center gap-2">
-                <Lock className="w-5 h-5 text-red-500" />ปลดล็อกชื่อนักเรียน
-              </h3>
-              <button onClick={() => setShowKeyModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
-            </div>
-            <input type="password" value={keyInput} onChange={(e) => setKeyInput(e.target.value)} placeholder="กรอกรหัสลับ..."
-              className="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 mb-4"
-              onKeyDown={(e) => e.key === "Enter" && handleUnlock()} />
-            <button onClick={handleUnlock} disabled={!keyInput.trim()}
-              className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white font-semibold text-sm py-2.5 rounded-xl transition-all">
-              🔓 ปลดล็อก
-            </button>
-            <div className="mt-3 flex items-center gap-1.5 text-xs text-amber-600 bg-amber-50 rounded-lg p-2">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>ระบบนี้เป็นไปตามมาตรฐาน PDPA · ข้อมูลถูกเข้ารหัสใน localStorage</span>
-            </div>
-          </Card>
-        </div>
+        <PDPAKeyModal
+          showKeyModal={showKeyModal}
+          setShowKeyModal={setShowKeyModal}
+          keyInput={keyInput}
+          setKeyInput={setKeyInput}
+          handleUnlock={handleUnlock}
+        />
       )}
 
       {/* Exam Preview Modal */}

@@ -14,13 +14,18 @@ import { detectDataAsymmetry } from "@/lib/data-asymmetry-detector";
 import { apiFetch } from "@/lib/api/client";
 import { Upload, FileSpreadsheet, AlertCircle, AlertTriangle, Shield } from "lucide-react";
 import { hasTeacherEncryptionKey } from "@/lib/keyStorage";
+import { keyring } from "@/lib/keyring";
+import { importAesKey, aesGcmEncrypt } from "@/lib/aes-gcm";
+import { kruApi } from "@/lib/kru-api";
 
 interface StudentUploadProps {
   classroom: string;
+  classroomToken: string;
   academicYear: string;
   gradeLevel: number;
   subjectCode: string;
   onUploadComplete?: () => void;
+  teacherId?: string;
 }
 
 interface ParsedStudent {
@@ -29,7 +34,7 @@ interface ParsedStudent {
   realName: string;
 }
 
-export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode, onUploadComplete }: StudentUploadProps) {
+export function StudentUpload({ classroom, classroomToken, academicYear, gradeLevel, subjectCode, onUploadComplete, teacherId }: StudentUploadProps) {
   const [hasKey, setHasKey] = useState(false);
   useEffect(() => { setHasKey(hasTeacherEncryptionKey()); }, []);
 
@@ -78,9 +83,22 @@ export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode
     for (let i = startIndex; i < lines.length; i++) {
       const parts = lines[i]?.split(',');
       if (parts && parts.length >= 3) {
-        const studentId = parts[0]?.trim();
-        const nationalId = parts[1]?.trim();
-        const realName = parts[2]?.trim();
+        // Handle format: classroom,student_id,national_id,full_name (skip first column)
+        // or format: student_id,national_id,full_name
+        let studentId, nationalId, realName;
+        
+        if (parts.length >= 4 && parts[0]?.includes('/')) {
+          // Format with classroom column
+          studentId = parts[1]?.trim();
+          nationalId = parts[2]?.trim();
+          realName = parts[3]?.trim();
+        } else {
+          // Format without classroom column
+          studentId = parts[0]?.trim();
+          nationalId = parts[1]?.trim();
+          realName = parts[2]?.trim();
+        }
+        
         if (studentId && nationalId && realName) {
           students.push({ studentId, nationalId, realName });
         }
@@ -111,7 +129,42 @@ export function StudentUpload({ classroom, academicYear, gradeLevel, subjectCode
     const students = parseCSV(content);
     setParsedStudents(students);
 
-    // Generate tokens and create mappings
+    // Encrypt and send to backend if teacherId is available
+    if (teacherId && keyring.hasKeys(teacherId)) {
+      try {
+        const latestKey = keyring.getLatestKey(teacherId);
+        if (latestKey) {
+          const cryptoKey = await importAesKey(latestKey.key);
+          
+          const bulkItems = await Promise.all(students.map(async student => {
+            const masterToken = generateMasterToken(student.studentId, student.nationalId);
+            const compositeToken = generateCompositeToken(
+              masterToken,
+              gradeLevel,
+              classroom,
+              academicYear,
+              subjectCode
+            );
+
+            return {
+              anonymized_id: compositeToken,
+              encrypted_name: await aesGcmEncrypt(student.realName, cryptoKey),
+              encrypted_student_id: await aesGcmEncrypt(student.studentId, cryptoKey),
+              classroom_id: classroomToken,
+              encryption_key_version: latestKey.version,
+            };
+          }));
+
+          await kruApi.bulkCreateStudents({ items: bulkItems });
+          console.log(`Successfully uploaded ${bulkItems.length} students to backend`);
+        }
+      } catch (err) {
+        console.error("Failed to upload students to backend:", err);
+        // Continue with local mapping even if backend upload fails
+      }
+    }
+
+    // Generate tokens and create mappings for local storage
     const mappings: StudentMapping[] = students.map(student => {
       const masterToken = generateMasterToken(student.studentId, student.nationalId);
       const compositeToken = generateCompositeToken(

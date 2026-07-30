@@ -30,8 +30,13 @@ interface Indicator {
 
 interface Standard {
   code: string;
-  strand_name: string;
+  description: string;
   indicators: Indicator[];
+}
+
+interface Strand {
+  strand_name: string;
+  standards: Standard[];
 }
 
 // ---------------------------------------------------------------------------
@@ -44,6 +49,7 @@ interface ApiIndicator {
   curriculum_year: number;
   standard_code: string;
   strand_name: string;
+  standard_description?: string;
   indicator_number: string;
   indicator_description: string;
   indicator_group_id: string;
@@ -54,9 +60,23 @@ interface ApiIndicator {
   has_content: number; // 0 or 1
 }
 
-const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "ภาษาไทย", "สังคมศึกษา", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา"];
+const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
 const GRADE_OPTIONS   = ["ป.1","ป.2","ป.3","ป.4","ป.5","ป.6","ม.1","ม.2","ม.3","ม.4","ม.5","ม.6"];
 const YEAR_OPTIONS    = [{ label: "2560 (ปัจจุบัน)", value: 2560 }, { label: "2551", value: 2551 }];
+
+// Default curriculum year for each subject
+const SUBJECT_DEFAULT_YEAR: Record<string, number> = {
+  "คณิตศาสตร์": 2560,
+  "วิทยาศาสตร์": 2560,
+  "วิทยาศาสตร์เพิ่มเติม": 2560,
+  "ภาษาไทย": 2551,
+  "สังคมศึกษา ศาสนา และวัฒนธรรม": 2560,
+  "ภูมิศาสตร์": 2560,
+  "ภาษาต่างประเทศ": 2551,
+  "ศิลปะ": 2551,
+  "สุขศึกษาและพลศึกษา": 2551,
+  "การงานอาชีพ": 2551,
+};
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -156,18 +176,36 @@ function IndicatorRow({ ind }: { ind: Indicator }) {
 // Page
 // ---------------------------------------------------------------------------
 
-function groupByStandard(items: ApiIndicator[]): Standard[] {
-  const map = new Map<string, Standard>();
+function groupByStrand(items: ApiIndicator[]): Strand[] {
+  const strandMap = new Map<string, Strand>();
+  
   for (const item of items) {
-    const code = item.standard_code;
-    if (!map.has(code)) {
-      map.set(code, {
-        code,
-        strand_name: item.strand_name || code,
-        indicators: [],
+    const strandName = item.strand_name || "ไม่ระบุสาระ";
+    const standardCode = item.standard_code;
+    
+    // Get or create strand
+    if (!strandMap.has(strandName)) {
+      strandMap.set(strandName, {
+        strand_name: strandName,
+        standards: [],
       });
     }
-    map.get(code)!.indicators.push({
+    
+    const strand = strandMap.get(strandName)!;
+    
+    // Find or create standard within strand
+    let standard = strand.standards.find(s => s.code === standardCode);
+    if (!standard) {
+      standard = {
+        code: standardCode,
+        description: item.standard_description || "",
+        indicators: [],
+      };
+      strand.standards.push(standard);
+    }
+    
+    // Add indicator to standard
+    standard.indicators.push({
       id: item.indicator_group_id || item.indicator_number,
       standard_code: item.standard_code,
       indicator_number: item.indicator_number,
@@ -180,7 +218,13 @@ function groupByStandard(items: ApiIndicator[]): Standard[] {
       has_content: Boolean(item.has_content),
     });
   }
-  return Array.from(map.values());
+  
+  // Sort standards within each strand by code
+  for (const strand of strandMap.values()) {
+    strand.standards.sort((a, b) => a.code.localeCompare(b.code));
+  }
+  
+  return Array.from(strandMap.values());
 }
 
 export default function CurriculumAuditorPage() {
@@ -198,6 +242,14 @@ export default function CurriculumAuditorPage() {
   const [rawItems, setRawItems] = useState<ApiIndicator[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError]       = useState<string | null>(null);
+
+  // Auto-select curriculum year when subject changes
+  useEffect(() => {
+    const defaultYear = SUBJECT_DEFAULT_YEAR[subject];
+    if (defaultYear && defaultYear !== year) {
+      setYear(defaultYear);
+    }
+  }, [subject]);
 
   // Load available strands whenever subject/grade/year changes
   useEffect(() => {
@@ -249,24 +301,27 @@ export default function CurriculumAuditorPage() {
     return () => { cancelled = true; };
   }, [subject, grade, year, search, strand]);
 
-  const standards = useMemo(() => groupByStandard(rawItems), [rawItems]);
+  const strands = useMemo(() => groupByStrand(rawItems), [rawItems]);
 
   const filtered = useMemo(() => {
-    if (!search) return standards;
+    if (!search) return strands;
     const q = search.toLowerCase();
-    return standards.map(std => ({
-      ...std,
-      indicators: std.indicators.filter(
-        ind =>
-          ind.indicator_description.toLowerCase().includes(q) ||
-          ind.standard_code.toLowerCase().includes(q) ||
-          ind.technical_keywords.toLowerCase().includes(q),
-      ),
-    })).filter(std => std.indicators.length > 0);
-  }, [search, standards]);
+    return strands.map(strand => ({
+      ...strand,
+      standards: strand.standards.map(std => ({
+        ...std,
+        indicators: std.indicators.filter(
+          ind =>
+            ind.indicator_description.toLowerCase().includes(q) ||
+            ind.standard_code.toLowerCase().includes(q) ||
+            ind.technical_keywords.toLowerCase().includes(q),
+        ),
+      })).filter(std => std.indicators.length > 0),
+    })).filter(strand => strand.standards.length > 0);
+  }, [search, strands]);
 
-  const totalInd   = filtered.reduce((s, std) => s + std.indicators.length, 0);
-  const withContent = filtered.reduce((s, std) => s + std.indicators.filter(i => i.has_content).length, 0);
+  const totalInd   = filtered.reduce((s, strand) => s + strand.standards.reduce((ss, std) => ss + std.indicators.length, 0), 0);
+  const withContent = filtered.reduce((s, strand) => s + strand.standards.reduce((ss, std) => ss + std.indicators.filter(i => i.has_content).length, 0), 0);
   const coverage   = totalInd > 0 ? Math.round((withContent / totalInd) * 100) : 0;
 
   const router = useRouter();
@@ -409,25 +464,40 @@ export default function CurriculumAuditorPage() {
           </div>
         )}
 
-        {/* Standards list */}
-        <div className="space-y-4">
-          {filtered.map(std => (
-            <Card key={std.code} className="border shadow-sm overflow-hidden">
-              <div className="bg-gradient-to-r from-blue-600 to-blue-500 px-4 py-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-sm font-bold text-white">{std.code}</span>
-                  <span className="text-blue-100 text-sm">{std.strand_name}</span>
-                </div>
-                <Badge className="bg-white/20 text-white text-xs border-0">
-                  {std.indicators.length} ตัวชี้วัด
+        {/* Strands list */}
+        <div className="space-y-6">
+          {filtered.map(strand => (
+            <div key={strand.strand_name} className="space-y-3">
+              {/* Strand header */}
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-semibold text-gray-900">{strand.strand_name}</h3>
+                <Badge variant="outline" className="text-xs">
+                  {strand.standards.length} มาตรฐาน
                 </Badge>
               </div>
-              <CardContent className="p-3 space-y-2">
-                {std.indicators.map(ind => (
-                  <IndicatorRow key={ind.id} ind={ind} />
+              
+              {/* Standards within strand */}
+              <div className="space-y-3 pl-4">
+                {strand.standards.map(std => (
+                  <Card key={std.code} className="border shadow-sm overflow-hidden">
+                    <div className="bg-gradient-to-r from-blue-600 to-blue-500 px-4 py-3 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-white">{std.code}</span>
+                        <span className="text-blue-100 text-sm">{std.description}</span>
+                      </div>
+                      <Badge className="bg-white/20 text-white text-xs border-0">
+                        {std.indicators.length} ตัวชี้วัด
+                      </Badge>
+                    </div>
+                    <CardContent className="p-3 space-y-2">
+                      {std.indicators.map(ind => (
+                        <IndicatorRow key={ind.id} ind={ind} />
+                      ))}
+                    </CardContent>
+                  </Card>
                 ))}
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           ))}
         </div>
 

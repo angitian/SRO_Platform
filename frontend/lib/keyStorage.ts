@@ -111,14 +111,30 @@ export class KeyStorage {
 
 export function hasTeacherEncryptionKey(): boolean {
   if (typeof window === "undefined") return false;
+  
+  // Check old storage system
   const raw = localStorage.getItem(TEACHER_STORAGE_KEY);
-  if (!raw) return false;
-  try {
-    const obj = JSON.parse(raw);
-    return Object.keys(obj).length > 0;
-  } catch {
-    return false;
+  if (raw) {
+    try {
+      const obj = JSON.parse(raw);
+      if (Object.keys(obj).length > 0) return true;
+    } catch {
+      // Continue to check new system
+    }
   }
+  
+  // Check new keyring system
+  const keyringRaw = localStorage.getItem("kru_versioned_keyrings");
+  if (keyringRaw) {
+    try {
+      const obj = JSON.parse(keyringRaw);
+      return Object.keys(obj).length > 0;
+    } catch {
+      return false;
+    }
+  }
+  
+  return false;
 }
 
 export const keyStorage = new KeyStorage();

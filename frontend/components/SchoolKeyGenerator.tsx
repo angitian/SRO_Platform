@@ -46,13 +46,13 @@ export function SchoolKeyGenerator() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-muted-foreground">
         Key สำหรับเข้ารหัสข้อมูลนักเรียนแบบโรงเรียน (School Mode)
         เมื่อเปิด School Mode ครูทุกคนต้องใช้ key นี้ร่วมกัน
       </p>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm">
+        <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-3 text-sm">
           {error}
         </div>
       )}
@@ -62,7 +62,7 @@ export function SchoolKeyGenerator() {
         value={schoolId}
         onChange={(e) => setSchoolId(e.target.value)}
         placeholder="School ID (UUID)"
-        className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"
+        className="w-full border border-input bg-transparent rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-ring outline-none"
       />
       <button
         onClick={handleGenerate}
@@ -80,14 +80,14 @@ export function SchoolKeyGenerator() {
       </button>
 
       {key && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-          <p className="text-sm text-amber-800 mb-2 font-medium">
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
+          <p className="text-sm text-amber-800 dark:text-amber-300 mb-2 font-medium">
             ⚠️ บันทึก key นี้อย่างปลอดภัย จะไม่สามารถแสดงได้อีกครั้ง
           </p>
-          <div className="bg-white p-3 rounded-lg border mb-3">
-            <code className="text-xs break-all font-mono text-gray-700">{key}</code>
+          <div className="bg-card p-3 rounded-lg border border-border mb-3">
+            <code className="text-xs break-all font-mono text-muted-foreground">{key}</code>
           </div>
-          <div className="text-xs text-amber-600 mb-3">
+          <div className="text-xs text-amber-600 dark:text-amber-400 mb-3">
             Key Version: {keyVersion} | บันทึกลง browser แล้ว (localStorage)
           </div>
           <button

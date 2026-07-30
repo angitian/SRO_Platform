@@ -1,0 +1,493 @@
+# -*- coding: utf-8 -*-
+"""Assessment item and student performance endpoints."""
+
+import logging
+import uuid
+import hashlib
+from typing import Dict, Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, and_, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user, get_database_session
+from app.models.user import User
+from app.models.document import Document
+from plugins.kru.models import (
+    LessonPlan, AssessmentItem,
+    Student, StudentPerformance, AssessmentType,
+)
+from app.api.dependencies.rbac import _inject_user_context
+
+from ._shared import _get_or_create_school_teacher, _enum_val
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+# ── Assessment Item endpoints ─────────────────────────────────────────────────
+
+@router.post("/assessment-items/bulk")
+async def bulk_create_assessment_items(
+    payload: Dict[str, Any],
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Bulk upsert assessment items for a lesson plan."""
+    await _inject_user_context(db, current_user.id)
+
+    lesson_plan_id = payload.get("lesson_plan_id")
+    document_id = payload.get("document_id")
+    items_data = payload.get("items", [])
+    source_type_val = payload.get("source_type")
+    if not source_type_val:
+        source_type_val = "exam" if document_id else "lesson_plan"
+
+    if not lesson_plan_id:
+        raise HTTPException(status_code=422, detail="lesson_plan_id is required")
+    if not items_data:
+        raise HTTPException(status_code=422, detail="items array is required")
+
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    lp_res = await db.execute(select(LessonPlan).where(LessonPlan.id == lp_uuid))
+    lesson_plan = lp_res.scalar_one_or_none()
+    if not lesson_plan:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    # Upsert strategy: match by id or question_body_hash, UPDATE if found, CREATE if not.
+    # This prevents duplicate rows when user saves edits to Wave 2 extracted items.
+
+    upserted = []
+    errors = []
+    DIFFICULTY_MAP = {
+        "easy": 2, "medium": 3, "hard": 4,
+        "1": 1, "2": 2, "3": 3, "4": 4, "5": 5,
+    }
+
+    for idx, item in enumerate(items_data):
+        try:
+            assess_type_val = item.get("assessment_type", "formative")
+            try:
+                assess_type = AssessmentType(assess_type_val)
+            except ValueError:
+                assess_type = AssessmentType("formative")
+
+            diff_val = item.get("difficulty_level")
+            if isinstance(diff_val, str):
+                diff_val = DIFFICULTY_MAP.get(diff_val.lower(), 3)
+            elif diff_val is None:
+                diff_val = 3
+            try:
+                diff_val = int(diff_val)
+            except (ValueError, TypeError):
+                diff_val = 3
+
+            # ── Upsert: try to find existing item by id or question_body_hash ──
+            existing_item = None
+
+            # Try match by id
+            item_id = item.get("id")
+            if item_id:
+                try:
+                    item_uuid = uuid.UUID(item_id) if isinstance(item_id, str) else item_id
+                    ex_res = await db.execute(
+                        select(AssessmentItem).where(AssessmentItem.id == item_uuid)
+                    )
+                    existing_item = ex_res.scalar_one_or_none()
+                except (ValueError, Exception):
+                    pass
+
+            # Try match by question_body_hash (compute from question_text)
+            if not existing_item:
+                q_text = item.get("question_text") or ""
+                q_hash = hashlib.sha256(q_text.strip().encode("utf-8")).hexdigest() if q_text.strip() else None
+                if q_hash:
+                    ex_res = await db.execute(
+                        select(AssessmentItem).where(
+                            and_(
+                                AssessmentItem.lesson_plan_id == lp_uuid,
+                                AssessmentItem.question_body_hash == q_hash,
+                                AssessmentItem.is_active == True,
+                            )
+                        )
+                    )
+                    existing_items = ex_res.scalars().all()
+                    existing_item = existing_items[0] if existing_items else None
+
+            bloom_val = item.get("bloom_level") or item.get("cognitive_demand")
+            cog_val = item.get("cognitive_demand") or item.get("bloom_level")
+            extraction_batch = item.get("extraction_batch_id")
+            try:
+                extraction_batch_uuid = uuid.UUID(extraction_batch) if extraction_batch else None
+            except (ValueError, TypeError):
+                extraction_batch_uuid = None
+
+            if existing_item:
+                # ── UPDATE existing item ──
+                existing_item.title = item.get("title", f"Question {idx + 1}")
+                existing_item.description = item.get("description")
+                existing_item.assessment_type = assess_type
+                existing_item.question_text = item.get("question_text")
+                existing_item.question_type = item.get("question_type")
+                existing_item.options = item.get("options")
+                existing_item.correct_answer = item.get("correct_answer")
+                existing_item.scoring_rubric = item.get("scoring_rubric")
+                existing_item.max_points = float(item.get("max_points", 1.0))
+                existing_item.difficulty_level = diff_val
+                existing_item.cognitive_demand = cog_val
+                existing_item.bloom_level = bloom_val
+                existing_item.content_area = item.get("content_area")
+                existing_item.curriculum_standards = item.get("curriculum_standards", [])
+                existing_item.assessed_skills = item.get("assessed_skills", [])
+                existing_item.position_in_lesson = item.get("position_in_lesson", idx + 1)
+                existing_item.is_active = True
+                # Preserve extraction_batch_id if it was already set or if provided
+                if extraction_batch_uuid and not existing_item.extraction_batch_id:
+                    existing_item.extraction_batch_id = extraction_batch_uuid
+                existing_item.source_type = source_type_val
+                upserted.append(existing_item)
+            else:
+                # ── CREATE new item ──
+                ai = AssessmentItem(
+                    lesson_plan_id=lp_uuid,
+                    document_id=document_id if document_id else None,
+                    teacher_id=lesson_plan.teacher_id,
+                    title=item.get("title", f"Question {idx + 1}"),
+                    description=item.get("description"),
+                    assessment_type=assess_type,
+                    question_text=item.get("question_text"),
+                    question_type=item.get("question_type"),
+                    options=item.get("options"),
+                    correct_answer=item.get("correct_answer"),
+                    scoring_rubric=item.get("scoring_rubric"),
+                    max_points=float(item.get("max_points", 1.0)),
+                    difficulty_level=diff_val,
+                    cognitive_demand=cog_val,
+                    bloom_level=bloom_val,
+                    content_area=item.get("content_area"),
+                    curriculum_standards=item.get("curriculum_standards", []),
+                    assessed_skills=item.get("assessed_skills", []),
+                    position_in_lesson=item.get("position_in_lesson", idx + 1),
+                    is_active=True,
+                    source_type=source_type_val,
+                    extraction_batch_id=extraction_batch_uuid,
+                )
+                db.add(ai)
+                upserted.append(ai)
+        except Exception as e:
+            logger.warning(f"Failed to upsert assessment item {idx}: {str(e)}")
+            errors.append({"index": idx, "message": str(e)})
+            continue
+
+    await db.flush()
+
+    if document_id:
+        try:
+            doc_uuid = uuid.UUID(document_id)
+            doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+            doc = doc_res.scalar_one_or_none()
+            if doc:
+                doc.processing_status = "completed"
+        except Exception as e:
+            logging.warning(f"Failed to update document status: {e}")
+
+    await db.commit()
+
+    return {
+        "saved": len(upserted),
+        "total": len(items_data),
+        "errors": errors if errors else None,
+        "lesson_plan_id": lesson_plan_id,
+        "document_id": document_id,
+        "message": f"Successfully saved {len(upserted)} assessment items",
+    }
+
+
+@router.get("/assessment-items")
+async def get_assessment_items(
+    lesson_plan_id: Optional[str] = Query(None),
+    document_id: Optional[str] = Query(None),
+    academic_context_id: Optional[str] = Query(None),
+    assessment_type: Optional[str] = Query(None),
+    source_type: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    # Sanitize string & integer query parameters
+    lesson_plan_id = lesson_plan_id if isinstance(lesson_plan_id, str) else None
+    document_id = document_id if isinstance(document_id, str) else None
+    academic_context_id = academic_context_id if isinstance(academic_context_id, str) else None
+    assessment_type = assessment_type if isinstance(assessment_type, str) else None
+    source_type = source_type if isinstance(source_type, str) else None
+    page = page if isinstance(page, int) else 1
+    size = size if isinstance(size, int) else 50
+
+    q = select(AssessmentItem).where(
+        and_(
+            AssessmentItem.teacher_id == teacher.id,
+            AssessmentItem.is_active == True
+        )
+    )
+
+    if lesson_plan_id:
+        try:
+            q = q.where(AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id))
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    if document_id:
+        try:
+            validated_doc_uuid = uuid.UUID(document_id)
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(status_code=400, detail="Invalid document_id")
+
+        if lesson_plan_id:
+            try:
+                link_check = await db.execute(
+                    select(func.count(AssessmentItem.id)).where(
+                        AssessmentItem.document_id == document_id,
+                        AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id),
+                        AssessmentItem.is_active == True,
+                    )
+                )
+                linked_count = link_check.scalar() or 0
+                if linked_count == 0:
+                    lesson_plan_id = None
+                    q = select(AssessmentItem).where(
+                        and_(
+                            AssessmentItem.teacher_id == teacher.id,
+                            AssessmentItem.is_active == True,
+                        )
+                    )
+            except (ValueError, TypeError, AttributeError):
+                pass
+
+        q = q.where(AssessmentItem.document_id == document_id)
+
+    if academic_context_id:
+        try:
+            ctx_uuid = uuid.UUID(academic_context_id)
+            q = q.join(LessonPlan, AssessmentItem.lesson_plan_id == LessonPlan.id)
+            q = q.where(LessonPlan.academic_context_id == ctx_uuid)
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(status_code=400, detail="Invalid academic_context_id")
+
+    if assessment_type:
+        try:
+            q = q.where(AssessmentItem.assessment_type == AssessmentType(assessment_type))
+        except ValueError:
+            pass
+
+    if source_type:
+        q = q.where(AssessmentItem.source_type == source_type)
+
+    total_res = await db.execute(select(func.count()).select_from(q.subquery()))
+    total = total_res.scalar() or 0
+
+    q = q.order_by(AssessmentItem.position_in_lesson).offset((page - 1) * size).limit(size)
+    res = await db.execute(q)
+    items_db = res.scalars().all()
+
+    items = [
+        {
+            "id": str(a.id),
+            "lesson_plan_id": str(a.lesson_plan_id) if a.lesson_plan_id else None,
+            "learning_objective_id": str(a.learning_objective_id) if a.learning_objective_id else None,
+            "title": a.title,
+            "description": a.description,
+            "assessment_type": _enum_val(a.assessment_type),
+            "question_text": a.question_text,
+            "question_type": a.question_type,
+            "options": a.options,
+            "choices": getattr(a, 'choices', None) or a.options,
+            "correct_answer": a.correct_answer,
+            "scoring_rubric": a.scoring_rubric,
+            "max_points": a.max_points,
+            "difficulty_level": a.difficulty_level,
+            "estimated_time_minutes": a.estimated_time_minutes,
+            "cognitive_demand": a.cognitive_demand,
+            "bloom_level": getattr(a, 'bloom_level', None) or a.cognitive_demand,
+            "curriculum_standards": a.curriculum_standards,
+            "assessed_skills": a.assessed_skills,
+            "extraction_confidence": a.extraction_confidence,
+            "position_in_lesson": a.position_in_lesson,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+            "question_no": getattr(a, 'question_no', None),
+            "question_body": getattr(a, 'question_body', None) or a.question_text,
+            "choices_reference": getattr(a, 'choices_reference', None),
+            "associated_objects": getattr(a, 'associated_objects', None),
+            "question_type_v2": getattr(a, 'question_type_v2', None),
+            "source_type": a.source_type,
+        }
+        for a in items_db
+    ]
+
+    obec_coverage = None
+    if document_id:
+        try:
+            doc_uuid = uuid.UUID(document_id)
+            doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+            doc = doc_res.scalar_one_or_none()
+            if doc and doc.doc_metadata:
+                obec_coverage = doc.doc_metadata.get("obec_coverage")
+        except Exception as e:
+            logging.warning(f"Failed to load obec_coverage from document metadata: {e}")
+
+    return {"items": items, "total": total, "page": page, "size": size, "obec_coverage": obec_coverage}
+
+
+@router.get("/assessments")
+async def get_assessments(
+    course_id: Optional[str] = Query(None, description="Filter by lesson plan (course) ID"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Return summative assessment items for the current teacher's courses."""
+    try:
+        school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+        q = (
+            select(AssessmentItem)
+            .where(
+                and_(
+                    AssessmentItem.teacher_id == teacher.id,
+                    AssessmentItem.is_active == True,
+                    AssessmentItem.assessment_type == AssessmentType("summative"),
+                )
+            )
+            .order_by(AssessmentItem.created_at.desc())
+        )
+
+        if course_id:
+            try:
+                q = q.where(AssessmentItem.lesson_plan_id == uuid.UUID(course_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid course_id")
+
+        res = await db.execute(q)
+        items_db = res.scalars().all()
+
+        items = [
+            {
+                "id": str(a.id),
+                "name": a.title,
+                "assessment_type": _enum_val(a.assessment_type),
+                "question_type": a.question_type,
+                "max_points": a.max_points,
+                "difficulty_level": a.difficulty_level,
+                "lesson_plan_id": str(a.lesson_plan_id) if a.lesson_plan_id else None,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in items_db
+        ]
+
+        return {"items": items, "total": len(items)}
+    except Exception as e:
+        logger.warning("KRU: assessments query failed: %s", e)
+        return {"items": [], "total": 0}
+
+
+# ── Student Performance endpoints ─────────────────────────────────────────────
+
+@router.get("/student-performances")
+async def get_student_performances(
+    lesson_plan_id: Optional[str] = Query(None),
+    assessment_item_id: Optional[str] = Query(None),
+    academic_context_id: Optional[str] = Query(None, description="Filter via LessonPlan.academic_context_id"),
+    anonymized: bool = Query(True, description="Return anonymized student IDs"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Return student performance records with strengths/weaknesses analysis."""
+    try:
+        await _inject_user_context(db, current_user.id)
+        q = select(StudentPerformance, Student).outerjoin(Student, StudentPerformance.student_id == Student.id).where(StudentPerformance.is_active == True)
+
+        if lesson_plan_id:
+            try:
+                q = q.where(StudentPerformance.lesson_plan_id == uuid.UUID(lesson_plan_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+        if academic_context_id:
+            try:
+                ctx_uuid = uuid.UUID(academic_context_id)
+                q = q.join(LessonPlan, StudentPerformance.lesson_plan_id == LessonPlan.id).where(
+                    and_(LessonPlan.academic_context_id == ctx_uuid, LessonPlan.is_active == True)
+                )
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid academic_context_id")
+
+        if assessment_item_id:
+            try:
+                q = q.where(StudentPerformance.assessment_item_id == uuid.UUID(assessment_item_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid assessment_item_id")
+
+        total_res = await db.execute(select(func.count()).select_from(q.subquery()))
+        total = total_res.scalar() or 0
+
+        q = q.order_by(StudentPerformance.assessment_date.desc()).offset((page - 1) * size).limit(size)
+        res = await db.execute(q)
+        rows = res.all()
+
+        perfs = [r[0] for r in rows]
+        scores = [p.score for p in perfs if p.score is not None]
+        avg_score = round(sum(scores) / len(scores), 2) if scores else None
+        max_score = max(scores) if scores else None
+        min_score = min(scores) if scores else None
+
+        items = []
+        for p, stud in rows:
+            anon_id = (stud.anonymized_id if stud and stud.anonymized_id else f"STD-{str(p.student_id)[:8].upper()}") if anonymized else str(p.student_id)
+            items.append({
+                "id": str(p.id),
+                "student_id": anon_id,
+                "raw_student_id": str(p.student_id),
+                "anonymized_id": stud.anonymized_id if stud else None,
+                "encrypted_name": stud.encrypted_name if stud else None,
+                "encryption_key_version": stud.encryption_key_version if stud else 1,
+                "lesson_plan_id": str(p.lesson_plan_id) if p.lesson_plan_id else None,
+                "assessment_item_id": str(p.assessment_item_id) if p.assessment_item_id else None,
+                "score": p.score,
+                "max_score": p.max_score,
+                "percentage": p.percentage,
+                "performance_level": p.performance_level.value if p.performance_level and hasattr(p.performance_level, "value") else p.performance_level,
+                "assessment_date": p.assessment_date.isoformat() if p.assessment_date else None,
+                "strengths": p.strengths,
+                "weaknesses": p.weaknesses,
+                "improvement_suggestions": p.improvement_suggestions,
+                "next_steps": p.next_steps,
+                "feedback": p.feedback,
+                "teacher_comments": p.teacher_comments,
+                "auto_graded": p.auto_graded,
+                "manual_review_required": p.manual_review_required,
+            })
+
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "size": size,
+            "stats": {
+                "avg_score": avg_score,
+                "max_score": max_score,
+                "min_score": min_score,
+                "count": len(scores),
+            },
+        }
+    except Exception as e:
+        logger.warning("KRU: student-performances query failed: %s", e)
+        return {
+            "items": [], "total": 0, "page": page, "size": size,
+            "stats": {"avg_score": None, "max_score": None, "min_score": None, "count": 0},
+        }

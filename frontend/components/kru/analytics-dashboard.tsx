@@ -2,20 +2,18 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronUp, AlertTriangle, BarChart2, Filter, Loader2, SearchX, CheckCircle2 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Filter, Loader2 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
-import { SUBJECT_TH } from "@/lib/constants/kru-education";
-import { useApi } from "@/lib/hooks/useApi";
-import { TabLessonPlan } from "./tabs/tab-lesson-plan";
-import { TabAssessment } from "./tabs/tab-assessment";
-import { TabStudentLearning } from "./tabs/tab-student-learning";
-import { TabSROHub } from "./tabs/tab-sro-hub";
-import { TabDbDashboard } from "./tabs/tab-db-dashboard";
-import { TabAiWorkspace } from "./tabs/tab-ai-workspace";
-import { TabAiSroReport } from "./tabs/tab-ai-sro-report";
+import { SidebarFilter } from "./sidebar-filter";
+import { OverviewDashboard } from "./overview-dashboard";
+import { SingleFactorAnalysis } from "./single-factor-analysis";
+import { MultiFactorAnalysis } from "./multi-factor-analysis";
+import { AIAnalysis } from "./ai-analysis";
+import { TabDataBrowser } from "./tabs/tab-data-browser";
 
-type AnalyticsTab = "lesson-plan" | "assessment" | "student-learning" | "sro-hub" | "db-dashboard" | "ai-workspace" | "ai-sro-report";
+export type AnalyticsTab = "overview" | "data-browser" | "single-factor" | "multi-factor" | "ai-analysis";
+
+export type DataBrowserView = "classrooms" | "students" | "lesson-plans" | "assessment-items" | "report-cards";
 
 // ── Shared filter context ──
 export interface FilterContext {
@@ -26,44 +24,39 @@ export interface FilterContext {
   dimension: string;
   classrooms: string[];
   exams: string[];
-}
-
-// Real API-driven data replaces previous MOCK_CLASSROOMS / MOCK_EXAMS
-
-// ── Tag Badge ─────────────────────────────────────────────────────────────
-function Tag({ label, onRemove }: { label: string; onRemove: () => void }) {
-  return (
-    <span className="inline-flex items-center gap-1 bg-blue-50 text-blue-700 text-xs px-2 py-1 rounded-md border border-blue-200">
-      {label}
-      <button onClick={onRemove} className="hover:text-blue-900 leading-none">×</button>
-    </span>
-  );
+  refreshKey: number;
 }
 
 // ── Main Component ────────────────────────────────────────────────────────
 interface AnalyticsDashboardProps {
   courseId: string;
   activeTab?: AnalyticsTab;
+  activeSub?: string;
 }
 
-export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-plan" }: AnalyticsDashboardProps) {
+export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview", activeSub }: AnalyticsDashboardProps) {
   const router = useRouter();
   const [tab, setTab] = useState<AnalyticsTab>(initialTab);
+  const [subTab, setSubTab] = useState<string>(activeSub || "");
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   // Sync tab state with URL changes
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    setSubTab(activeSub || "");
+  }, [activeSub]);
+
   const [selClassrooms, setSelClassrooms] = useState<string[]>([]);
   const [selExams, setSelExams]           = useState<string[]>([]);
   const [clsOpen, setClsOpen]             = useState(false);
   const [examOpen, setExamOpen]           = useState(false);
-  const [reportCls, setReportCls]         = useState("ม.1/1");
   const [year, setYear]                   = useState("2567");
   const [semester, setSemester]           = useState("1");
   const [subject, setSubject]             = useState("");
-  const [dimension, setDimension]         = useState("รายห้องเรียน");
+  const [dimension, setDimension]         = useState("classroom");
   const [filterError, setFilterError]     = useState(false);
   const [contextLocked, setContextLocked] = useState(false);
 
@@ -72,18 +65,24 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
   const [appliedFilter, setAppliedFilter]     = useState<FilterContext | null>(null);
   const [procLoading, setProcLoading]         = useState(false);
   const [procError, setProcError]             = useState<string | null>(null);
+  const [refreshKey, setRefreshKey]           = useState(0);
 
   // Context options from API (year/subject lists)
   const [contextOptions, setContextOptions]   = useState<{ academic_years: string[]; semesters: string[]; subject_areas: string[] }>({ academic_years: [], semesters: [], subject_areas: [] });
   const [optionsLoading, setOptionsLoading]   = useState(true);
 
-  // Local states for Classrooms API loading (to prevent infinite loops from useApi with inline fns)
+  // Local states for Classrooms API loading
   const [classroomsRes, setClassroomsRes] = useState<any>(null);
   const [clsLoading, setClsLoading] = useState(true);
 
-  // Local states for Exams API loading
+  // Local states for Exams API loading (ExamBatches, not individual items)
   const [examsRes, setExamsRes] = useState<any>(null);
   const [exLoading, setExLoading] = useState(false);
+
+  // Course/Lesson Plan selector (cascading from year+semester+subject)
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(courseId || "");
+  const [courseOptions, setCourseOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const [coursesLoading, setCoursesLoading] = useState(false);
 
   // Load classrooms once on mount
   useEffect(() => {
@@ -104,21 +103,42 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
     };
   }, []);
 
-  // Load exams when appliedCourseId or courseId changes
-  const targetCourseId = appliedCourseId || courseId;
+  // Load courses when year/semester/subject changes
   useEffect(() => {
-    if (!targetCourseId) {
-      setExamsRes(null);
-      return;
-    }
+    if (!year || !semester) { setCourseOptions([]); setSelectedCourseId(""); return; }
+    let cancelled = false;
+    setCoursesLoading(true);
+    kruApi.getAcademicContexts({ academic_year: year, semester, subject_area: subject || undefined })
+      .then((res) => {
+        if (!cancelled) {
+          const items: Array<{ id: string; name: string }> = (res as any)?.data?.items || [];
+          setCourseOptions(items);
+          if (items.length > 0) {
+            // Check if current course id is in the list, otherwise select the first one
+            const currentInList = items.find(item => item.id === selectedCourseId);
+            if (!currentInList) {
+              setSelectedCourseId(items[0]?.id || "");
+            }
+          } else {
+            setSelectedCourseId("");
+          }
+        }
+      })
+      .catch(() => { if (!cancelled) setCourseOptions([]); })
+      .finally(() => { if (!cancelled) setCoursesLoading(false); });
+    return () => { cancelled = true; };
+  }, [year, semester, subject]);
+
+  // Load exam batches when selectedCourseId changes
+  useEffect(() => {
     let cancelled = false;
     setExLoading(true);
-    kruApi.getAssessments(targetCourseId)
+    kruApi.getExamBatches(selectedCourseId || undefined)
       .then((res) => {
         if (!cancelled) setExamsRes(res);
       })
       .catch((err) => {
-        console.error("Error loading exams:", err);
+        console.error("Error loading exam batches:", err);
       })
       .finally(() => {
         if (!cancelled) setExLoading(false);
@@ -126,12 +146,12 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
     return () => {
       cancelled = true;
     };
-  }, [targetCourseId]);
+  }, [selectedCourseId]);
 
   const classrooms: string[] = ((classroomsRes as any)?.data?.items || []).map((c: any) => c.name);
-  const exams: Array<{ id: string; name: string }> = ((examsRes as any)?.data?.items || []).map((a: any) => ({
-    id: a.id,
-    name: a.name,
+  const exams: Array<{ id: string; name: string }> = ((examsRes as any)?.data?.items || []).map((b: any) => ({
+    id: b.id,
+    name: `${b.source_filename || "ชุดข้อสอบ"} (${b.total_items_extracted || 0} ข้อ)`,
   }));
 
   // Load cascading options on mount
@@ -156,6 +176,49 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
     loadOptions();
   }, []);
 
+  // ── Reactive Refresh & Auto-initialization of Course Context ──
+  // Auto-apply filter when a course is selected but not yet applied.
+  // For overview/data-browser, always auto-apply (they don't need explicit "process").
+  // For analysis tabs, auto-apply only if no filter has been applied yet (e.g. direct URL navigation).
+  useEffect(() => {
+    if (selectedCourseId && (!appliedCourseId || tab === "overview" || tab === "data-browser")) {
+      setAppliedCourseId(selectedCourseId);
+      setAppliedFilter({
+        courseId: selectedCourseId,
+        year,
+        semester,
+        subject,
+        dimension,
+        classrooms: selClassrooms,
+        exams: selExams,
+        refreshKey,
+      });
+    }
+  }, [tab, selectedCourseId, year, semester, subject, dimension, selClassrooms, selExams, appliedCourseId, refreshKey]);
+
+  const handleTabChange = (newTab: AnalyticsTab, newSub?: string) => {
+    setTab(newTab);
+    let defaultSub = "";
+    if (newTab === "single-factor") defaultSub = "lesson";
+    else if (newTab === "multi-factor") defaultSub = "overview";
+    else if (newTab === "ai-analysis") defaultSub = "summary";
+    else if (newTab === "data-browser") defaultSub = "classrooms";
+
+    const finalSub = newSub !== undefined ? newSub : defaultSub;
+    setSubTab(finalSub);
+
+    // Sync URL search parameters
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", newTab);
+    if (finalSub) {
+      params.set("sub", finalSub);
+    } else {
+      params.delete("sub");
+    }
+    router.push(`/plugins/kru/analytics?${params.toString()}`);
+    setIsSidebarOpen(false); // Close sidebar on mobile selection click
+  };
+
   function toggleCls(v: string) {
     setSelClassrooms((p) => p.includes(v) ? p.filter((x) => x !== v) : [...p, v]);
   }
@@ -169,40 +232,27 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
       setTimeout(() => setFilterError(false), 3000);
       return;
     }
+    if (!selectedCourseId) {
+      setProcError("กรุณาเลือกวิชา/แผนการสอนก่อนประมวลผล");
+      return;
+    }
     setFilterError(false);
     setProcLoading(true);
     setProcError(null);
 
     try {
-      const res = await kruApi.getAcademicContexts({
-        academic_year: year,
-        semester,
-        subject_area: subject || undefined,
-      });
-      const items: Array<{ id: string; name: string }> = (res as any)?.data?.items || [];
-
-      if (items.length === 0) {
-        setProcError("ไม่พบข้อมูลที่ตรงกับเงื่อนไขที่เลือก");
-        setAppliedCourseId("");
-        setAppliedFilter(null);
-        return;
-      }
-
-      // Auto-select if single, or let user pick via dropdown
-      const selected = items[0];
-      if (!selected) {
-        setProcError("ไม่พบข้อมูลที่ตรงกับเงื่อนไขที่เลือก");
-        return;
-      }
-      setAppliedCourseId(selected.id);
+      const newKey = refreshKey + 1;
+      setRefreshKey(newKey);
+      setAppliedCourseId(selectedCourseId);
       setAppliedFilter({
-        courseId: selected.id,
+        courseId: selectedCourseId,
         year,
         semester,
         subject,
         dimension,
         classrooms: selClassrooms,
         exams: selExams,
+        refreshKey: newKey,
       });
       setContextLocked(true);
       setTimeout(() => setContextLocked(false), 4000);
@@ -216,276 +266,101 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "lesson-p
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-muted/30">
       <div className="w-full px-4 py-6">
 
         {/* ── Body: Sidebar + Content ─────────────────────────── */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 w-full items-start">
 
           {/* ── LEFT SIDEBAR ──────────────────────────────────── */}
-          <div className="lg:col-span-3 space-y-4">
-            <div className="bg-white border rounded-2xl p-4 shadow-sm sticky top-20">
-
-              <p className="text-xs font-semibold text-gray-500 uppercase mb-4 flex items-center gap-2">
-                <Filter className="w-3.5 h-3.5" /> ตัวเลือกกรองข้อมูล
-              </p>
-
-              {/* Filter Validation Alert */}
-              {filterError && (
-                <div className="mb-3 bg-red-50 border border-red-300 rounded-xl p-3 flex items-start gap-2 animate-pulse">
-                  <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                  <p className="text-xs font-semibold text-red-700">
-                    กรุณาเลือก ปีการศึกษา และ ภาคเรียน ก่อนประมวลผล
-                  </p>
-                </div>
-              )}
-
-              {/* Context Lock Badge */}
-              {contextLocked && (
-                <div className="mb-3 bg-green-50 border border-green-200 rounded-xl p-2 text-center">
-                  <div className="text-xs font-semibold text-green-700">✓ ล็อกข้อมูลแล้ว</div>
-                  <div className="text-xs text-green-500 mt-0.5">{year} เทอม {semester} · {selClassrooms.length} ห้อง</div>
-                </div>
-              )}
-
-              {/* Subject */}
-              <div className="mb-3">
-                <label className="text-xs font-semibold text-gray-700 mb-1.5 block">กลุ่มสาระ</label>
-                <select
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  disabled={optionsLoading || contextOptions.subject_areas.length === 0}
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none bg-white disabled:bg-gray-100 disabled:text-gray-400"
-                >
-                  <option value="">ทั้งหมด</option>
-                  {contextOptions.subject_areas.map((s) => (
-                    <option key={s} value={s}>{SUBJECT_TH[s] || s}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Year + Term */}
-              <div className="grid grid-cols-2 gap-2 mb-3">
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 mb-1.5 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" /> ปีการศึกษา *
-                  </label>
-                  <select
-                    value={year}
-                    onChange={(e) => setYear(e.target.value)}
-                    disabled={optionsLoading || contextOptions.academic_years.length === 0}
-                    className={cn(
-                      "w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none bg-white disabled:bg-gray-100 disabled:text-gray-400",
-                      filterError ? "border-red-400" : "border-gray-200"
-                    )}
-                  >
-                    {optionsLoading ? (
-                      <option>กำลังโหลด...</option>
-                    ) : contextOptions.academic_years.length === 0 ? (
-                      <option disabled>ไม่มีข้อมูลในระบบ</option>
-                    ) : (
-                      contextOptions.academic_years.map((y) => (
-                        <option key={y} value={y}>{y}</option>
-                      ))
-                    )}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 mb-1.5 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" /> ภาคเรียน *
-                  </label>
-                  <select
-                    value={semester}
-                    onChange={(e) => setSemester(e.target.value)}
-                    disabled={optionsLoading || contextOptions.semesters.length === 0}
-                    className={cn(
-                      "w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none bg-white disabled:bg-gray-100 disabled:text-gray-400",
-                      filterError ? "border-red-400" : "border-gray-200"
-                    )}
-                  >
-                    {optionsLoading ? (
-                      <option>กำลังโหลด...</option>
-                    ) : contextOptions.semesters.length === 0 ? (
-                      <option disabled>ไม่มีข้อมูลในระบบ</option>
-                    ) : (
-                      contextOptions.semesters.map((s) => (
-                        <option key={s} value={s}>ภาค {s}</option>
-                      ))
-                    )}
-                  </select>
-                </div>
-              </div>
-
-              {/* Dimension */}
-              <div className="mb-3">
-                <label className="text-xs font-semibold text-gray-700 mb-1.5 block">มิติการวิเคราะห์</label>
-                <select
-                  value={dimension}
-                  onChange={(e) => setDimension(e.target.value)}
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none bg-white"
-                >
-                  <option value="รายห้องเรียน">รายห้องเรียน</option>
-                  <option value="รายบุคคล">รายบุคคล</option>
-                  <option value="รายระดับชั้น">รายระดับชั้น</option>
-                </select>
-              </div>
-
-              {/* Classroom Accordion */}
-              <div className="mb-2 border border-gray-200 rounded-xl overflow-hidden">
-                <button
-                  onClick={() => setClsOpen((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2.5 bg-gray-50 hover:bg-gray-100 transition-colors text-left"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-gray-700">ห้องเรียน</span>
-                    <span className="bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full font-medium">{selClassrooms.length} เลือก</span>
-                  </div>
-                  {clsOpen ? <ChevronUp className="w-3.5 h-3.5 text-gray-400" /> : <ChevronDown className="w-3.5 h-3.5 text-gray-400" />}
-                </button>
-                <div className="px-3 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1">
-                  {selClassrooms.map((c) => <Tag key={c} label={c} onRemove={() => toggleCls(c)} />)}
-                  {selClassrooms.length === 0 && <span className="text-xs text-gray-400 italic">ยังไม่เลือก</span>}
-                </div>
-                {clsOpen && (
-                  <div className="px-3 py-2 bg-white border-t border-gray-100 space-y-1 max-h-36 overflow-y-auto">
-                    {clsLoading && !classroomsRes ? (
-                      <div className="flex items-center gap-2 text-gray-400 text-sm py-2">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> กำลังโหลด...
-                      </div>
-                    ) : (
-                      classrooms.map((c) => (
-                        <label key={c} className="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-colors">
-                          <input type="checkbox" checked={selClassrooms.includes(c)} onChange={() => toggleCls(c)} className="w-3.5 h-3.5 accent-indigo-600 rounded" />
-                          <span className="text-sm text-gray-700">{c}</span>
-                        </label>
-                      ))
-                    )}
-                    {!clsLoading && classrooms.length === 0 && (
-                      <span className="text-xs text-gray-400 italic py-2 block">ไม่มีข้อมูลห้องเรียน</span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Exam Accordion */}
-              <div className="mb-4 border border-gray-200 rounded-xl overflow-hidden">
-                <button
-                  onClick={() => setExamOpen((v) => !v)}
-                  className="w-full flex items-center justify-between px-3 py-2.5 bg-gray-50 hover:bg-gray-100 transition-colors text-left"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-gray-700">ชุดข้อสอบ</span>
-                    <span className="bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full font-medium">{selExams.length} เลือก</span>
-                  </div>
-                  {examOpen ? <ChevronUp className="w-3.5 h-3.5 text-gray-400" /> : <ChevronDown className="w-3.5 h-3.5 text-gray-400" />}
-                </button>
-                <div className="px-3 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1">
-                  {selExams.map((id) => {
-                    const ex = exams.find((e) => e.id === id);
-                    return ex ? <Tag key={id} label={ex.name} onRemove={() => toggleExam(id)} /> : null;
-                  })}
-                  {selExams.length === 0 && <span className="text-xs text-gray-400 italic">ยังไม่เลือก</span>}
-                </div>
-                {examOpen && (
-                  <div className="px-3 py-2 bg-white border-t border-gray-100 space-y-1 max-h-36 overflow-y-auto">
-                    {exLoading && !examsRes ? (
-                      <div className="flex items-center gap-2 text-gray-400 text-sm py-2">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> กำลังโหลด...
-                      </div>
-                    ) : (
-                      exams.map((ex) => (
-                        <label key={ex.id} className="flex items-center gap-2 cursor-pointer hover:bg-gray-50 px-2 py-1 rounded transition-colors">
-                          <input type="checkbox" checked={selExams.includes(ex.id)} onChange={() => toggleExam(ex.id)} className="w-3.5 h-3.5 accent-indigo-600 rounded" />
-                          <span className="text-sm text-gray-700 truncate">{ex.name}</span>
-                        </label>
-                      ))
-                    )}
-                    {!exLoading && exams.length === 0 && (
-                      <span className="text-xs text-gray-400 italic py-2 block">ไม่มีข้อมูลชุดข้อสอบ</span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Empty DB banner */}
-              {!optionsLoading && contextOptions.academic_years.length === 0 && (
-                <div className="mb-3 bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-800 leading-relaxed">
-                    ยังไม่มีข้อมูลบริบทการเรียนในระบบ<br />
-                    กรุณาสร้างข้อมูลก่อนใช้งาน
-                  </p>
-                </div>
-              )}
-
-              {/* Process Button */}
-              <button
-                onClick={handleProcess}
-                disabled={procLoading || optionsLoading || contextOptions.academic_years.length === 0}
-                className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 disabled:opacity-60 text-white font-bold text-sm py-3 rounded-xl flex items-center justify-center gap-2 transition-all shadow-md"
-              >
-                {procLoading ? (
-                  <><Loader2 className="w-4 h-4 animate-spin" /> กำลังโหลด…</>
-                ) : (
-                  <><BarChart2 className="w-4 h-4" /> ▶ ประมวลผล</>
-                )}
-              </button>
-
-              {/* No data / error */}
-              {procError && (
-                <div className="mt-3 bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2">
-                  <SearchX className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="text-xs font-semibold text-amber-700">{procError}</p>
-                </div>
-              )}
-
-              {/* Applied context summary */}
-              {appliedFilter && (
-                <div className="mt-3 bg-blue-50 border border-blue-200 rounded-xl p-3">
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
-                    <span className="text-xs font-semibold text-blue-700">ชุดข้อมูลที่เลือก</span>
-                  </div>
-                  <p className="text-xs text-blue-600 font-mono truncate">{appliedFilter.courseId}</p>
-                </div>
-              )}
-
-              <hr className="my-4 border-gray-100" />
-
-              {/* Quick Stats */}
-              <p className="text-xs font-semibold text-gray-500 uppercase mb-3">📋 สถิติภาพรวม</p>
-              <div className="space-y-2 mb-4">
-                {[
-                  { label: "วิชาเรียนที่เลือก", value: appliedFilter ? "1" : "0" },
-                  { label: "ห้องเรียนที่เลือก",  value: String(selClassrooms.length) },
-                  { label: "ชุดข้อสอบที่เลือก",  value: String(selExams.length) },
-                  { label: "ปีการศึกษา",         value: `${year} ภาค ${semester}`, hi: true },
-                ].map((s) => (
-                  <div key={s.label} className="flex items-center justify-between">
-                    <span className="text-xs text-gray-500">{s.label}</span>
-                    <span className={cn("text-xs font-bold", s.hi ? "text-emerald-600" : "text-gray-700")}>{s.value}</span>
-                  </div>
-                ))}
-              </div>
-
-            </div>
-          </div>
+          <SidebarFilter
+            tab={tab}
+            year={year}
+            semester={semester}
+            subject={subject}
+            dimension={dimension}
+            selClassrooms={selClassrooms}
+            selExams={selExams}
+            clsOpen={clsOpen}
+            examOpen={examOpen}
+            filterError={filterError}
+            contextLocked={contextLocked}
+            selectedCourseId={selectedCourseId}
+            onYearChange={setYear}
+            onSemesterChange={setSemester}
+            onSubjectChange={setSubject}
+            onCourseChange={setSelectedCourseId}
+            onDimensionChange={setDimension}
+            onToggleCls={toggleCls}
+            onToggleExam={toggleExam}
+            onClsOpenChange={setClsOpen}
+            onExamOpenChange={setExamOpen}
+            contextOptions={contextOptions}
+            optionsLoading={optionsLoading}
+            classrooms={classrooms}
+            clsLoading={clsLoading}
+            classroomsRes={classroomsRes}
+            exams={exams}
+            exLoading={exLoading}
+            examsRes={examsRes}
+            courseOptions={courseOptions}
+            coursesLoading={coursesLoading}
+            procLoading={procLoading}
+            procError={procError}
+            appliedFilter={appliedFilter}
+            onProcess={handleProcess}
+            isMobileOpen={isSidebarOpen}
+            onMobileClose={() => setIsSidebarOpen(false)}
+          />
 
           {/* ── MAIN CONTENT ──────────────────────────────────── */}
           <div className="lg:col-span-9">
-            {!appliedCourseId && !procLoading && (
-              <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-                <Filter className="w-12 h-12 mb-3 opacity-30" />
-                <p className="text-sm font-medium">เลือกเงื่อนไขแล้วกด "ประมวลผล" เพื่อดูข้อมูล</p>
+            {/* Mobile Header Toggle */}
+            <div className="lg:hidden flex items-center justify-between bg-card border border-border p-4 rounded-2xl mb-4 shadow-sm">
+              <span className="font-bold text-foreground text-sm">📊 แดชบอร์ดวิเคราะห์สถิติ</span>
+              <button
+                onClick={() => setIsSidebarOpen(true)}
+                className="p-2 border border-indigo-200 dark:border-indigo-800 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 text-xs text-indigo-700 dark:text-indigo-400 font-bold"
+              >
+                <Filter className="w-3.5 h-3.5" />
+                ตัวกรองสถิติ
+              </button>
+            </div>
+
+            {/* Overview — always visible, no filter required */}
+            {tab === "overview" && (
+              <OverviewDashboard
+                courseId={appliedCourseId || courseId || selectedCourseId}
+                filter={appliedFilter}
+                onNavigate={(view) => handleTabChange(view as AnalyticsTab)}
+              />
+            )}
+
+            {/* Data Browser — always visible, respects active course context */}
+            {tab === "data-browser" && (
+              <TabDataBrowser
+                courseId={appliedCourseId || courseId || selectedCourseId}
+                filter={appliedFilter}
+                view={(subTab as DataBrowserView) || "classrooms"}
+              />
+            )}
+
+            {/* Analysis tabs — require applied filter */}
+            {tab !== "overview" && tab !== "data-browser" && !appliedCourseId && !procLoading && (
+              <div className="flex flex-col items-center justify-center py-20 text-muted-foreground bg-card border border-border rounded-2xl shadow-sm">
+                <Filter className="w-12 h-12 mb-3 opacity-30 text-indigo-500" />
+                <p className="text-sm font-medium">กรุณาเลือกวิชาและห้องเรียนในตัวกรองด้านซ้าย แล้วกดปุ่ม "▶ ประมวลผล"</p>
               </div>
             )}
-            {appliedCourseId && tab === "lesson-plan"      && <TabLessonPlan     courseId={appliedCourseId} filter={appliedFilter} />}
-            {appliedCourseId && tab === "assessment"       && <TabAssessment      courseId={appliedCourseId} filter={appliedFilter} />}
-            {appliedCourseId && tab === "student-learning" && <TabStudentLearning courseId={appliedCourseId} filter={appliedFilter} />}
-            {appliedCourseId && tab === "sro-hub"          && <TabSROHub          courseId={appliedCourseId} filter={appliedFilter} />}
-            {appliedCourseId && tab === "db-dashboard"     && <TabDbDashboard     courseId={appliedCourseId} filter={appliedFilter} />}
-            {appliedCourseId && tab === "ai-workspace"     && <TabAiWorkspace     filter={appliedFilter} />}
-            {appliedCourseId && tab === "ai-sro-report"    && <TabAiSroReport     filter={appliedFilter} />}
+            {appliedCourseId && tab === "single-factor" && (
+              <SingleFactorAnalysis key={`sf-${appliedFilter?.refreshKey ?? 0}`} courseId={appliedCourseId} filter={appliedFilter} subTab={subTab} />
+            )}
+            {appliedCourseId && tab === "multi-factor" && (
+              <MultiFactorAnalysis courseId={appliedCourseId} filter={appliedFilter} subTab={subTab} />
+            )}
+            {appliedCourseId && tab === "ai-analysis" && (
+              <AIAnalysis courseId={appliedCourseId} filter={appliedFilter} subTab={subTab} />
+            )}
           </div>
 
         </div>

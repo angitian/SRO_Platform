@@ -20,6 +20,7 @@ export interface OBECSelectorProps {
   disabled?: boolean;
   suggestedStandardCode?: string;
   suggestedIndicatorNumbers?: string[];
+  skipReset?: boolean;
 }
 
 // ── Component ───────────────────────────────────────────────────────────────
@@ -31,7 +32,9 @@ export default function OBECSelector({
   disabled = false,
   suggestedStandardCode,
   suggestedIndicatorNumbers,
+  skipReset = false,
 }: OBECSelectorProps) {
+
   const [availableStrands, setAvailableStrands] = useState<{ name: string; year: number }[]>([]);
   const [loadingStrands, setLoadingStrands] = useState(false);
 
@@ -48,9 +51,11 @@ export default function OBECSelector({
     let cancelled = false;
     async function loadStrands() {
       setLoadingStrands(true);
-      onChange({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
-      setAvailableStandards([]);
-      setAvailableIndicators([]);
+      if (!skipReset) {
+        onChange({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
+        setAvailableStandards([]);
+        setAvailableIndicators([]);
+      }
       try {
         const subjectTh = SUBJECT_TH[subject] || subject;
         const res = await kruApi.getOBECIndicators(subjectTh, grade);
@@ -95,10 +100,13 @@ export default function OBECSelector({
   useEffect(() => {
     let cancelled = false;
     async function loadIndicators() {
-      onChange({ ...value, standardCode: "", indicatorIds: [] });
-      setAvailableStandards([]);
-      setAvailableIndicators([]);
+      if (!skipReset) {
+        onChange({ ...value, standardCode: "", indicatorIds: [] });
+        setAvailableStandards([]);
+        setAvailableIndicators([]);
+      }
       if (!value.strandName) return;
+
       try {
         const subjectTh = SUBJECT_TH[subject] || subject;
         const res = await kruApi.getOBECIndicators(subjectTh, grade, undefined, undefined, value.strandName);
@@ -206,22 +214,22 @@ export default function OBECSelector({
   const hasSuggestions = Boolean(suggestedStandardCode || suggestedIndicatorNumbers?.length);
 
   return (
-    <div className="pt-2 border-t border-gray-100">
+    <div className="pt-2 border-t border-border">
       <div className="flex items-center gap-2 mb-2">
-        <p className="text-xs font-semibold text-purple-700">📋 ผูกตัวชี้วัดหลักสูตร OBEC</p>
+        <p className="text-xs font-semibold text-purple-700 dark:text-purple-400">📋 ผูกตัวชี้วัดหลักสูตร OBEC</p>
         {hasSuggestions && (
-          <span className="text-[10px] bg-purple-100 text-purple-600 px-1.5 py-0.5 rounded-full">🤖 สกัดอัตโนมัติ</span>
+          <span className="text-xxs bg-purple-100 text-purple-600 dark:bg-purple-950 dark:text-purple-300 px-1.5 py-0.5 rounded-full">🤖 สกัดอัตโนมัติ</span>
         )}
       </div>
       <div className="space-y-2">
         {/* Strand */}
         <div>
-          <label className="block text-xs font-medium text-gray-500 mb-1">สาระ</label>
+          <label className="block text-xs font-medium text-muted-foreground mb-1">สาระ</label>
           <select
             value={value.strandName}
             onChange={e => onChange({ ...value, strandName: e.target.value, standardCode: "", indicatorIds: [] })}
             disabled={disabled || loadingStrands || availableStrands.length === 0}
-            className="w-full border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full border border-input rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <option value="">{loadingStrands ? "กำลังโหลด…" : "— เลือกสาระ —"}</option>
             {availableStrands.map(s => (
@@ -232,12 +240,12 @@ export default function OBECSelector({
 
         {/* Standard */}
         <div>
-          <label className="block text-xs font-medium text-gray-500 mb-1">มาตรฐาน</label>
+          <label className="block text-xs font-medium text-muted-foreground mb-1">มาตรฐาน</label>
           <select
             value={value.standardCode}
             onChange={e => onChange({ ...value, standardCode: e.target.value, indicatorIds: [] })}
             disabled={disabled || !value.strandName || availableStandards.length === 0}
-            className="w-full border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full border border-input rounded-lg px-3 py-2 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <option value="">— เลือกมาตรฐาน —</option>
             {availableStandards.map(std => (
@@ -249,38 +257,38 @@ export default function OBECSelector({
         {/* Indicators */}
         <div>
           <div className="flex items-center justify-between mb-1">
-            <label className="text-xs font-medium text-gray-500">ตัวชี้วัด (เลือกได้หลายข้อ)</label>
+            <label className="text-xs font-medium text-muted-foreground">ตัวชี้วัด (เลือกได้หลายข้อ)</label>
             {visibleIndicators.length > 0 && (
               <button
                 type="button"
                 onClick={toggleSelectAll}
-                className="text-[11px] text-purple-600 hover:text-purple-800 font-medium"
+                className="text-xs-minus text-purple-600 dark:text-purple-400 hover:text-purple-800 font-medium"
               >
                 {allVisibleSelected ? "ยกเลิกทั้งหมด" : "เลือกทั้งหมด"}
               </button>
             )}
           </div>
-          <div className="border rounded-lg p-2 max-h-32 overflow-y-auto space-y-1 bg-gray-50">
+          <div className="border border-border rounded-lg p-2 max-h-32 overflow-y-auto space-y-1 bg-muted/40">
             {visibleIndicators.map(ind => {
               const checked = value.indicatorIds.includes(ind.id);
               return (
-                <label key={ind.id} className="flex items-start gap-2 cursor-pointer hover:bg-white rounded px-1 py-0.5">
+                <label key={ind.id} className="flex items-start gap-2 cursor-pointer hover:bg-accent/60 rounded px-1 py-0.5">
                   <input
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleIndicator(ind.id)}
-                    className="mt-0.5 w-3.5 h-3.5 text-purple-600 rounded border-gray-300"
+                    className="mt-0.5 w-3.5 h-3.5 text-purple-600 rounded border-border"
                   />
-                  <span className="text-xs text-gray-700 leading-tight">{ind.number}: {ind.desc}</span>
+                  <span className="text-xs text-foreground leading-tight">{ind.number}: {ind.desc}</span>
                 </label>
               );
             })}
             {visibleIndicators.length === 0 && (
-              <p className="text-xs text-gray-400 px-1">เลือกสาระและมาตรฐานก่อน</p>
+              <p className="text-xs text-muted-foreground px-1">เลือกสาระและมาตรฐานก่อน</p>
             )}
           </div>
           {value.indicatorIds.length > 0 && (
-            <p className="text-xs text-purple-600 mt-1">เลือกแล้ว {value.indicatorIds.length} ตัวชี้วัด</p>
+            <p className="text-xs text-purple-600 dark:text-purple-400 mt-1">เลือกแล้ว {value.indicatorIds.length} ตัวชี้วัด</p>
           )}
         </div>
       </div>

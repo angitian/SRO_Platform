@@ -50,22 +50,22 @@ export function CourseCard({ course }: CourseCardProps) {
       <div className="p-4">
         <div className="grid grid-cols-3 gap-4 text-center">
           <div>
-            <div className="text-2xl font-bold text-blue-600">
+            <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">
               {course.lesson_plans_count}
             </div>
-            <div className="text-xs text-gray-500">แผนการสอน</div>
+            <div className="text-xs text-muted-foreground">แผนการสอน</div>
           </div>
           <div>
-            <div className="text-2xl font-bold text-green-600">
+            <div className="text-2xl font-bold text-green-600 dark:text-green-400">
               {course.assessments_count}
             </div>
-            <div className="text-xs text-gray-500">ข้อสอบ</div>
+            <div className="text-xs text-muted-foreground">ข้อสอบ</div>
           </div>
           <div>
-            <div className="text-2xl font-bold text-purple-600">
+            <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">
               {course.students_count}
             </div>
-            <div className="text-xs text-gray-500">นักเรียน</div>
+            <div className="text-xs text-muted-foreground">นักเรียน</div>
           </div>
         </div>
       </div>

@@ -17,8 +17,8 @@ export default function AgentsPage() {
         <Link href="/agents/debate">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-purple-50">
-                <MessageSquare className="h-5 w-5 text-purple-600" />
+              <div className="rounded-lg p-2.5 bg-purple-50 dark:bg-purple-950/60">
+                <MessageSquare className="h-5 w-5 text-purple-600 dark:text-purple-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Debate Viewer</p>
@@ -31,8 +31,8 @@ export default function AgentsPage() {
         <Link href="/agents/analytics">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-blue-50">
-                <BarChart3 className="h-5 w-5 text-blue-600" />
+              <div className="rounded-lg p-2.5 bg-blue-50 dark:bg-blue-950/60">
+                <BarChart3 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Agent Analytics</p>
@@ -45,8 +45,8 @@ export default function AgentsPage() {
         <Link href="/agents/management">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-green-50">
-                <Settings className="h-5 w-5 text-green-600" />
+              <div className="rounded-lg p-2.5 bg-green-50 dark:bg-green-950/60">
+                <Settings className="h-5 w-5 text-green-600 dark:text-green-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Agent Management</p>

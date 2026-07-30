@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { postgresApi } from "@/lib/api";
-import { keyStorage } from "@/lib/keyStorage";
+import { keyring } from "@/lib/keyring";
 
 interface TeacherKeyError {
   message?: string;
@@ -30,8 +30,12 @@ export function TeacherKeyGenerator() {
       setKey(data.key);
       setKeyVersion(data.key_version);
 
-      // Save to localStorage
-      keyStorage.storeTeacherKey("current", data.key, data.key_version);
+      // Fetch teacher profile to get the real teacher ID
+      const profileResponse = await postgresApi.post("/kru/teacher-profile");
+      const teacherId = profileResponse.data.id;
+
+      // Save to versioned keyring
+      keyring.storeKey(teacherId, data.key_version, data.key);
     } catch (err: any) {
       console.error("Failed to generate key:", err);
       const data = err.response?.data;
@@ -61,13 +65,13 @@ export function TeacherKeyGenerator() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-muted-foreground">
         Key สำหรับเข้ารหัสข้อมูลนักเรียนแบบครูประจำชั้น (Teacher Mode)
         เฉพาะครูที่สร้าง key เท่านั้นที่จะ decrypt ข้อมูลได้
       </p>
 
       {error && (
-        <div className={`border rounded-lg p-3 text-sm ${errorData?.requires_profile === false ? "bg-blue-50 border-blue-200 text-blue-700" : "bg-red-50 border-red-200 text-red-700"}`}>
+        <div className={`border rounded-lg p-3 text-sm ${errorData?.requires_profile === false ? "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300" : "bg-destructive/10 border-destructive/30 text-destructive"}`}>
           <p className="mb-2">{error}</p>
           {errorData?.link && (
             <button
@@ -105,14 +109,14 @@ export function TeacherKeyGenerator() {
       </button>
 
       {key && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
-          <p className="text-sm text-amber-800 mb-2 font-medium">
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
+          <p className="text-sm text-amber-800 dark:text-amber-300 mb-2 font-medium">
             ⚠️ บันทึก key นี้อย่างปลอดภัย จะไม่สามารถแสดงได้อีกครั้ง
           </p>
-          <div className="bg-white p-3 rounded-lg border mb-3">
-            <code className="text-xs break-all font-mono text-gray-700">{key}</code>
+          <div className="bg-card p-3 rounded-lg border border-border mb-3">
+            <code className="text-xs break-all font-mono text-muted-foreground">{key}</code>
           </div>
-          <div className="text-xs text-amber-600 mb-3">
+          <div className="text-xs text-amber-600 dark:text-amber-400 mb-3">
             Key Version: {keyVersion} | บันทึกลง browser แล้ว (localStorage)
           </div>
           <button

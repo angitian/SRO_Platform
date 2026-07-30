@@ -73,8 +73,8 @@ export default function AnalysisPage() {
         <Link href="/analysis/sro">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-green-50">
-                <Network className="h-5 w-5 text-green-600" />
+              <div className="rounded-lg p-2.5 bg-green-50 dark:bg-green-950/60">
+                <Network className="h-5 w-5 text-green-600 dark:text-green-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">SRO Visualization</p>
@@ -87,8 +87,8 @@ export default function AnalysisPage() {
         <Link href="/analysis/knowledge-graph">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-blue-50">
-                <Network className="h-5 w-5 text-blue-600" />
+              <div className="rounded-lg p-2.5 bg-blue-50 dark:bg-blue-950/60">
+                <Network className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Knowledge Graph</p>
@@ -101,8 +101,8 @@ export default function AnalysisPage() {
         <Link href="/analysis/tools">
           <Card className="hover:shadow-md transition-shadow cursor-pointer group">
             <CardContent className="flex items-center gap-4 p-4">
-              <div className="rounded-lg p-2.5 bg-orange-50">
-                <Wrench className="h-5 w-5 text-orange-600" />
+              <div className="rounded-lg p-2.5 bg-orange-50 dark:bg-orange-950/60">
+                <Wrench className="h-5 w-5 text-orange-600 dark:text-orange-400" />
               </div>
               <div className="flex-1">
                 <p className="font-medium text-sm">Analysis Tools</p>
@@ -184,12 +184,12 @@ export default function AnalysisPage() {
             <div className="space-y-3">
               {filteredSROs.map((sro) => (
                 <div key={sro.id} className="flex items-center gap-3 p-4 border rounded-lg hover:bg-muted/50">
-                  <CheckCircle className="h-5 w-5 text-green-600 flex-shrink-0" />
+                  <CheckCircle className="h-5 w-5 text-green-600 dark:text-green-400 flex-shrink-0" />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-1">
-                      <span className="font-medium text-blue-600">{sro.subject}</span>
+                      <span className="font-medium text-blue-600 dark:text-blue-400">{sro.subject}</span>
                       <span className="text-muted-foreground">{sro.relationship_type}</span>
-                      <span className="font-medium text-purple-600">{sro.object}</span>
+                      <span className="font-medium text-purple-600 dark:text-purple-400">{sro.object}</span>
                     </div>
                     {sro.context && (
                       <p className="text-sm text-muted-foreground truncate">{sro.context}</p>

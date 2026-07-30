@@ -7,8 +7,8 @@ declare module "axios" {
   }
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const POSTGRES_API_BASE_URL = process.env.NEXT_PUBLIC_POSTGRES_API_URL || "http://localhost:8000/api/v1";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const POSTGRES_API_BASE_URL = process.env.NEXT_PUBLIC_POSTGRES_API_URL ?? "http://localhost:8000/api/v1";
 
 // Simple in-memory cache
 const cache = new Map<string, { data: unknown; timestamp: number }>();
@@ -80,6 +80,8 @@ const retryRequest = async <T>(fn: () => Promise<T>, retries = 3, delay = 1000):
   }
 };
 
+import { clearAuthData } from "./auth";
+
 // ── Token refresh state ──────────────────────────────────────────────────────
 let isRefreshing = false;
 let refreshQueue: Array<(token: string) => void> = [];
@@ -103,9 +105,7 @@ async function tryRefreshOrLogout(): Promise<string> {
     return newToken;
   } catch {
     refreshQueue.forEach((cb) => cb(""));
-    localStorage.removeItem("sro_access_token");
-    localStorage.removeItem("sro_refresh_token");
-    localStorage.removeItem("sro_user");
+    clearAuthData();
     window.location.href = "/login";
     throw new Error("session_expired");
   } finally {

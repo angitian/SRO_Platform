@@ -1,0 +1,740 @@
+# -*- coding: utf-8 -*-
+"""Scan and analysis endpoints for KRU extraction."""
+
+import logging
+import uuid
+import tempfile
+import os
+import asyncio
+import json
+import hashlib
+from pathlib import Path
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional, List
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, and_
+
+from app.api.deps import get_current_user, get_database_session
+from app.models.user import User
+from plugins.kru.models import (
+    AssessmentItem, ExamBatch, LLMUsageLog, TaxonomyCache,
+)
+from plugins.kru.lesson_plan_parser import MetadataExtractor
+from app.services.spatial_graph import (
+    process_pdf_to_payload, build_exam_structure_user_prompt, EXAM_STRUCTURE_SYSTEM_PROMPT,
+)
+from plugins.kru.document_processor import (
+    extract_text_from_path, KRUDocumentProcessor,
+)
+from plugins.kru.schemas import (
+    ScannedObjective,
+    ScannedAssessment,
+    ScanMetadataResponse,
+    AssessmentScanResponse,
+    AttachImageRequest,
+    AnalyzeTaxonomyRequest,
+    AnalyzeTaxonomyResponse,
+    TaxonomyResultItem,
+)
+
+from ._shared import (
+    _resolve_extraction_run_config,
+    _build_provider_config,
+    _enum_val,
+    validate_upload_file,
+)
+from ._helpers import _parse_llm_json, _sync_detect_sections
+from ._extraction_helpers import (
+    _count_exam_questions,
+    _extract_exam_title,
+    _detect_is_exam,
+    _build_curriculum_alignment,
+    _extract_duration_regex,
+    _build_exam_items,
+    _parse_indicator_ids,
+    _map_indicators_to_items,
+    _build_obec_coverage,
+)
+from ._extraction_pipeline import _save_wave2_exam_items
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+@router.post("/scan-metadata", response_model=ScanMetadataResponse)
+async def scan_metadata(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> ScanMetadataResponse:
+    """Full lesson plan analysis: metadata + curriculum_alignment + objectives + assessments."""
+    logger.info("KRU: scan_metadata called filename=%s", file.filename)
+    content = await validate_upload_file(file)
+
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        processor = KRUDocumentProcessor()
+        extractor = MetadataExtractor()
+
+        text, meta = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
+        if not text:
+            raise HTTPException(status_code=400, detail="Could not extract text from file")
+
+        result = extractor.extract(text)
+
+        full_text = text
+        layout_type = "SINGLE_LINE"
+        spatial_graph_prompt_ready = None
+
+        if suffix == ".pdf":
+            try:
+                from app.services.spatial_graph import process_pdf_to_payload
+                payload_to_llm, _ = await asyncio.to_thread(
+                    process_pdf_to_payload, tmp_path, mode="lesson_plan"
+                )
+                layout_type = payload_to_llm.get("layout_type", "SINGLE_LINE")
+                spatial_graph_prompt_ready = payload_to_llm.get("prompt_ready_text")
+                if spatial_graph_prompt_ready:
+                    full_text = spatial_graph_prompt_ready
+            except Exception as e:
+                logger.warning("Spatial Graph layout parsing failed, fallback to standard text: %s", e)
+
+        if not full_text:
+            if suffix in (".pdf", ".docx", ".doc"):
+                full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
+                if not full_text:
+                    full_text = text
+
+        subject_th = result.subject_area or "ภาษาต่างประเทศ"
+        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+        detected_sections = await asyncio.to_thread(_sync_detect_sections, full_text)
+        objectives_section = detected_sections.get("objectives_section") or full_text[:8000]
+        assessment_section = detected_sections.get("assessment_section") or full_text[:12000]
+
+
+        learning_objectives: List[ScannedObjective] = []
+        assessments: List[ScannedAssessment] = []
+        scan_teaching_methods: List[str] = []
+        scan_activities: List[str] = []
+        scan_resources: List[str] = []
+        scan_duration: Optional[int] = None
+        wave_used = 1
+        overall_confidence = result.overall_confidence
+        message = "สกัดข้อมูลด้วย Regex + OBEC DB (ต้นทุน 0)"
+
+        try:
+            from app.services.llm.factory import get_provider
+
+            provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                db, current_user.id
+            )
+            provider_name = _enum_val(provider)
+            provider_config = _build_provider_config(
+                provider_name, model, api_key_encrypted, base_url
+            )
+            provider = get_provider(provider_name, provider_config)
+
+            async def refine_metadata():
+                if result.all_critical_found:
+                    return None
+                llm_prompt = (
+                    "วิเคราะห์ข้อความแผนการสอนต่อไปนี้และส่งคืน STRICT JSON object เท่านั้น ไม่มีข้อความอื่น ไม่มี markdown code fence\n\n"
+                    "ฟิลด์ที่ต้องส่งคืน (ใส่ null ถ้าหาไม่พบ ไม่ต้องเดา):\n"
+                    "- subject_area (str|null): สาระวิชา ใช้ค่าเดียวกับ mathematics|science|language_arts|social_studies|physical_education|arts|music|technology|foreign_language\n"
+                    "- grade_label (str|null): ระดับชั้น เช่น ป.4, ม.1\n"
+                    "- grade_level (int|null): 1-12\n"
+                    "- academic_level (str|null): kindergarten|primary|lower_secondary|upper_secondary\n"
+                    "- academic_year (str|null): ปีการศึกษา พ.ศ. เช่น 2567\n"
+                    "- semester (str|null): 1 หรือ 2\n"
+                    "- unit_number (int|null): หน่วยที่\n"
+                    "- lesson_number (int|null): แผนที่/คาบที่\n"
+                    "- unit_title (str|null): ชื่อหน่วยการเรียนรู้ (ข้อความ ไม่ใช่ตัวเลข)\n"
+                    "- lesson_title (str|null): ชื่อแผนการสอน/ชื่อเรื่อง\n"
+                    "- confidence_score (float 0-1)\n\n"
+                    f"ข้อความ:\n{text[:3000]}\n\n"
+                    "ตอบเป็น JSON object เท่านั้น ไม่มีข้อความอื่น"
+                )
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational document analyzer. Respond only with valid JSON."},
+                    {"role": "user", "content": llm_prompt},
+                ])
+                return _parse_llm_json(llm_raw)
+
+            # Wave 1 (smart preview) only refines metadata; content extraction
+            # (objectives, assessments, methods, activities, resources) is left to
+            # the Wave 2 background extraction endpoint.
+            try:
+                llm_meta = await refine_metadata()
+            except Exception as _meta_err:
+                logger.warning("scan_metadata: metadata refinement failed: %s", _meta_err)
+                llm_meta = None
+
+            if isinstance(llm_meta, dict) and not isinstance(llm_meta, Exception):
+                def _pick(wave_val, wave_conf, llm_val):
+                    if wave_conf >= 0.75 and wave_val is not None:
+                        return wave_val
+                    return llm_val
+                result.subject_area = _pick(result.subject_area, result.confidence.subject_area, llm_meta.get("subject_area"))
+                result.grade_label = _pick(result.grade_label, result.confidence.grade_label, llm_meta.get("grade_label"))
+                result.grade_level = _pick(result.grade_level, result.confidence.grade_level, llm_meta.get("grade_level"))
+                result.academic_level = _pick(result.academic_level, result.confidence.academic_level, llm_meta.get("academic_level"))
+                result.academic_year = _pick(result.academic_year, result.confidence.academic_year, llm_meta.get("academic_year"))
+                result.semester = _pick(result.semester, result.confidence.semester, llm_meta.get("semester"))
+                result.unit_number = _pick(result.unit_number, result.confidence.unit_number, llm_meta.get("unit_number"))
+                result.lesson_number = _pick(result.lesson_number, result.confidence.lesson_number, llm_meta.get("lesson_number"))
+                result.unit_title = _pick(result.unit_title, result.confidence.unit_title, llm_meta.get("unit_title"))
+                result.lesson_title = _pick(result.lesson_title, result.confidence.lesson_title, llm_meta.get("lesson_title"))
+                wave_used = 2
+                llm_conf = float(llm_meta.get("confidence_score", 0.75))
+                overall_confidence = llm_conf
+                for field in ["subject_area", "grade_label", "grade_level", "academic_level",
+                              "academic_year", "semester", "unit_number", "lesson_number",
+                              "unit_title", "lesson_title"]:
+                    val = getattr(result, field)
+                    if val is not None:
+                        setattr(result.confidence, field, llm_conf)
+                message = "สกัด metadata ด้วย Regex + OBEC DB + LLM (Wave 1)"
+
+            regex_duration = _extract_duration_regex(full_text)
+            if regex_duration is not None:
+                scan_duration = regex_duration
+
+        except Exception as llm_err:
+            logger.warning("Wave-1 metadata refinement failed: %s", llm_err)
+            message = "สกัด metadata ด้วย Regex + OBEC DB เท่านั้น (LLM ล้มเหลว)"
+
+        return ScanMetadataResponse(
+            subject_area=result.subject_area,
+            grade_label=result.grade_label,
+            grade_level=result.grade_level,
+            academic_level=result.academic_level,
+            academic_year=result.academic_year,
+            semester=result.semester,
+            unit_number=result.unit_number,
+            lesson_number=result.lesson_number,
+            unit_title=result.unit_title,
+            lesson_title=result.lesson_title,
+            suggested_standard_codes=result.suggested_standard_codes,
+            suggested_indicator_numbers=result.suggested_indicator_numbers,
+            wave_used=wave_used,
+            confidence=result.confidence.__dict__,
+            overall_confidence=overall_confidence,
+            missing_fields=result.missing_fields,
+            message=message,
+            curriculum_alignment=curriculum_alignment,
+            learning_objectives=learning_objectives,
+            assessments=assessments,
+            teaching_methods=scan_teaching_methods,
+            activities=scan_activities,
+            resources_needed=scan_resources,
+            duration_minutes=scan_duration,
+        )
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+@router.post("/scan-assessment", response_model=AssessmentScanResponse)
+async def scan_assessment(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> AssessmentScanResponse:
+    """Smart Preview scan for exam/assessment files."""
+    logger.info("KRU: scan_assessment called filename=%s", file.filename)
+    content = await validate_upload_file(file)
+
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        processor = KRUDocumentProcessor()
+        extractor = MetadataExtractor()
+
+        text, meta = await processor.extract_pages(tmp_path, start_page=0, end_page=2)
+        if not text:
+            raise HTTPException(status_code=400, detail="Could not extract text from file")
+
+        result = extractor.extract(text)
+
+        full_text = text
+        if suffix in (".pdf", ".docx", ".doc"):
+            full_text = await asyncio.to_thread(extract_text_from_path, tmp_path)
+            if not full_text:
+                full_text = text
+
+        total_items = _count_exam_questions(full_text)
+        exam_title = _extract_exam_title(text)
+
+        subject_th = result.subject_area or "ภาษาต่างประเทศ"
+        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+        wave_used = 1
+        llm_metadata_refined = False
+        overall_confidence = result.overall_confidence
+        message = "สกัด metadata ด้วย Regex (ต้นทุน 0)"
+
+        critical_missing = [f for f in result.missing_fields if f in (
+            "subject_area", "grade_label", "academic_year", "semester", "unit_title"
+        )]
+        needs_llm = len(critical_missing) >= 1 or overall_confidence < 0.5
+
+        if needs_llm:
+            try:
+                from app.services.llm.factory import get_provider
+
+                provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                    db, current_user.id
+                )
+                provider_name = _enum_val(provider)
+                provider_config = _build_provider_config(
+                    provider_name, model, api_key_encrypted, base_url
+                )
+                provider = get_provider(provider_name, provider_config)
+
+                llm_prompt = (
+                    "Analyze the following exam document text and return a STRICT JSON object only. "
+                    "No extra text, no markdown fences.\n\n"
+                    "Fields:\n"
+                    "- subject_area (str|null): mathematics|science|language_arts|social_studies|physical_education|arts|music|technology|foreign_language\n"
+                    "- grade_label (str|null): e.g. ป.4, ม.1\n"
+                    "- grade_level (int|null): 1-12\n"
+                    "- academic_level (str|null): kindergarten|primary|lower_secondary|upper_secondary\n"
+                    "- academic_year (str|null): e.g. 2567\n"
+                    "- semester (str|null): 1 or 2\n"
+                    "- unit_title (str|null)\n"
+                    "- exam_title (str|null)\n"
+                    "- total_items (int): MUST be a positive integer\n"
+                    "- confidence_score (float 0-1)\n\n"
+                    f"Text:\n{text[:3000]}"
+                )
+
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational assessment document analyzer. Respond only with valid JSON."},
+                    {"role": "user", "content": llm_prompt},
+                ])
+                llm_data = json.loads(llm_raw) if isinstance(llm_raw, str) else llm_raw
+
+                def _pick(wave_val, wave_conf, llm_val):
+                    if wave_conf >= 0.5 and wave_val is not None:
+                        return wave_val
+                    return llm_val
+
+                result.subject_area = _pick(result.subject_area, result.confidence.subject_area, llm_data.get("subject_area"))
+                result.grade_label = _pick(result.grade_label, result.confidence.grade_label, llm_data.get("grade_label"))
+                result.grade_level = _pick(result.grade_level, result.confidence.grade_level, llm_data.get("grade_level"))
+                result.academic_level = _pick(result.academic_level, result.confidence.academic_level, llm_data.get("academic_level"))
+                result.academic_year = _pick(result.academic_year, result.confidence.academic_year, llm_data.get("academic_year"))
+                result.semester = _pick(result.semester, result.confidence.semester, llm_data.get("semester"))
+                result.unit_title = _pick(result.unit_title, result.confidence.unit_title, llm_data.get("unit_title"))
+
+                llm_exam_title = llm_data.get("exam_title")
+                if not exam_title and llm_exam_title:
+                    exam_title = str(llm_exam_title)[:300]
+
+                llm_total = llm_data.get("total_items")
+                if isinstance(llm_total, (int, float)) and int(llm_total) > total_items:
+                    total_items = int(llm_total)
+
+                llm_conf = float(llm_data.get("confidence_score", 0.75))
+                overall_confidence = max(overall_confidence, llm_conf)
+                wave_used = 2
+                llm_metadata_refined = True
+                message = "สกัด metadata ด้วย Regex + LLM fallback"
+
+                subject_th = result.subject_area or subject_th
+                curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+
+            except Exception as llm_err:
+                logger.warning("Wave-1 LLM metadata fallback failed: %s", llm_err)
+                message = "สกัด metadata ด้วย Regex เท่านั้น (LLM fallback ล้มเหลว)"
+
+        total_items = abs(int(total_items)) if total_items else 0
+        is_exam_file = _detect_is_exam(full_text, total_items)
+
+        return AssessmentScanResponse(
+            subject_area=result.subject_area,
+            grade_label=result.grade_label,
+            grade_level=result.grade_level,
+            academic_level=result.academic_level,
+            academic_year=result.academic_year,
+            semester=result.semester,
+            unit_title=result.unit_title,
+            exam_title=exam_title,
+            total_items=total_items,
+            exam_items=[],
+            wave_used=wave_used,
+            llm_metadata_refined=llm_metadata_refined,
+            confidence=result.confidence.__dict__,
+            overall_confidence=overall_confidence,
+            missing_fields=result.missing_fields,
+            message=message,
+            curriculum_alignment=curriculum_alignment,
+            is_exam_file=is_exam_file,
+        )
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+@router.post("/scan-assessment-wave2")
+async def scan_assessment_wave2(
+    file: UploadFile = File(...),
+    subject: str = Form(""),
+    grade: str = Form(""),
+    curriculum_year: int = Form(2560),
+    obec_indicator_ids: str = Form(""),
+    plan_subject: str = Form(""),
+    plan_grade: str = Form(""),
+    document_id: Optional[str] = Form(None),
+    lesson_plan_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Wave 2: Spatial Graph extraction pipeline (Schema v1.2)."""
+    logger.info("KRU: scan_assessment_wave2 called filename=%s", file.filename)
+    content = await validate_upload_file(file)
+
+    suffix = Path(file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        try:
+            payload_to_llm, filtered_telemetry = await asyncio.to_thread(
+                process_pdf_to_payload, tmp_path
+            )
+        except Exception as e:
+            logger.error("KRU: wave2 spatial graph extraction failed: %s", e)
+            raise HTTPException(status_code=500, detail=f"PDF parsing failed: {e}")
+
+        try:
+            from app.services.llm.factory import get_provider
+            provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                db, current_user.id
+            )
+            provider_name = _enum_val(provider)
+            provider_config = _build_provider_config(
+                provider_name, model, api_key_encrypted, base_url
+            )
+            llm = get_provider(provider_name, provider_config)
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
+
+        batch = ExamBatch(
+            source_filename=file.filename,
+            document_id=uuid.UUID(document_id) if document_id else None,
+            lesson_plan_id=uuid.UUID(lesson_plan_id) if lesson_plan_id else None,
+            teacher_id=current_user.id,
+            status="processing",
+            pipeline_version="spatial-graph-v1.0.0",
+            layout_type=payload_to_llm.get("layout_type", "MIXED"),
+            filtered_telemetry=filtered_telemetry,
+            started_at=datetime.now(timezone.utc),
+        )
+        db.add(batch)
+        await db.flush()
+        batch_id = str(batch.id)
+
+        user_prompt = build_exam_structure_user_prompt(payload_to_llm)
+        raw_response = await llm.chat(
+            messages=[
+                {"role": "system", "content": EXAM_STRUCTURE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            timeout=120.0,
+            max_output_tokens=8000,
+            temperature=0.2,
+        )
+
+        usage_meta = getattr(llm, 'last_usage_metadata', {})
+        prompt_tokens = usage_meta.get("promptTokenCount", 0)
+        output_tokens = usage_meta.get("candidatesTokenCount", 0)
+        total_tokens = usage_meta.get("totalTokenCount", 0)
+        total_cost_usd = prompt_tokens * (0.10 / 1_000_000) + output_tokens * (0.40 / 1_000_000)
+        total_cost_thb = total_cost_usd * 36.5
+
+        usage_log = LLMUsageLog(
+            user_id=current_user.id,
+            exam_batch_id=batch.id,
+            provider=provider_name,
+            model=model,
+            task_type="exam_structure_extraction",
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=round(total_cost_usd, 6),
+            estimated_cost_thb=round(total_cost_thb, 4),
+            success=True,
+        )
+        db.add(usage_log)
+
+        try:
+            llm_result = _parse_llm_json(raw_response)
+        except Exception as e:
+            logger.error("KRU: wave2 LLM JSON parse failed: %s", e)
+            batch.status = "failed"
+            batch.error_message = f"LLM JSON parse error: {e}"
+            batch.completed_at = datetime.now(timezone.utc)
+            await db.commit()
+            raise HTTPException(status_code=500, detail="LLM returned invalid JSON")
+
+        if "exam_name" not in llm_result:
+            llm_result["exam_name"] = file.filename
+        if "layout_type" not in llm_result:
+            llm_result["layout_type"] = payload_to_llm.get("layout_type", "MIXED")
+        if "common_choices" not in llm_result:
+            llm_result["common_choices"] = None
+
+        questions = llm_result.get("questions", [])
+        common_choices = llm_result.get("common_choices") or {}
+
+        exam_items = _build_exam_items(questions)
+
+        # Indicator mapping
+        plan_indicator_ids = _parse_indicator_ids(obec_indicator_ids)
+        obec_indicators: List[Dict] = []
+        if plan_indicator_ids:
+            try:
+                from plugins.kru.obec_db import get_indicator_by_group_ids
+                obec_indicators = get_indicator_by_group_ids(plan_indicator_ids)
+            except Exception:
+                pass
+
+        await _map_indicators_to_items(llm, exam_items, obec_indicators)
+
+        obec_coverage = _build_obec_coverage(obec_indicators, exam_items)
+
+        batch.status = "completed"
+        batch.total_items_extracted = len(exam_items)
+        batch.raw_llm_response = raw_response
+        batch.completed_at = datetime.now(timezone.utc)
+        await db.flush()
+
+        saved_to_db = 0
+        if document_id and lesson_plan_id and exam_items:
+            try:
+                saved_to_db = await _save_wave2_exam_items(
+                    db, exam_items, lesson_plan_id, document_id,
+                    batch_id=batch_id, common_choices=common_choices,
+                    obec_coverage=obec_coverage,
+                )
+            except Exception as e:
+                logger.warning("KRU: wave2 auto-save failed: %s", e)
+
+        await db.commit()
+
+        return {
+            "exam_items": exam_items,
+            "obec_coverage": obec_coverage,
+            "total_items_extracted": len(exam_items),
+            "saved_to_db": saved_to_db,
+            "batch_id": batch_id,
+            "llm_usage": {
+                "prompt_tokens": prompt_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "estimated_cost_usd": round(total_cost_usd, 6),
+                "estimated_cost_thb": round(total_cost_thb, 4),
+            },
+        }
+
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+@router.patch("/assessment-items/{item_id}/attach-image")
+async def attach_image_to_assessment_item(
+    item_id: str,
+    payload: AttachImageRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Manually attach an image to an assessment item."""
+    try:
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid item_id format")
+
+    res = await db.execute(select(AssessmentItem).where(AssessmentItem.id == item_uuid))
+    item = res.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Assessment item not found")
+
+    if payload.parent_image_b64:
+        item.parent_image_b64 = payload.parent_image_b64
+    if payload.parent_image_url:
+        item.parent_image_url = payload.parent_image_url
+    if payload.parent_context_type:
+        item.parent_context_type = payload.parent_context_type
+    item.has_parent_context = True
+
+    await db.commit()
+
+    return {
+        "id": str(item.id),
+        "has_parent_context": item.has_parent_context,
+        "parent_context_type": item.parent_context_type,
+        "parent_image_url": item.parent_image_url,
+        "message": "Image attached successfully",
+    }
+
+
+@router.post("/assessment-items/{batch_id}/analyze-taxonomy")
+async def analyze_taxonomy(
+    batch_id: str,
+    payload: AnalyzeTaxonomyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> AnalyzeTaxonomyResponse:
+    """Decoupled taxonomy analysis (Bloom + OBEC) for all assessment items in a batch."""
+    try:
+        batch_uuid = uuid.UUID(batch_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid batch_id format")
+
+    res = await db.execute(
+        select(AssessmentItem)
+        .where(and_(
+            AssessmentItem.extraction_batch_id == batch_uuid,
+            AssessmentItem.is_active == True,
+        ))
+        .order_by(AssessmentItem.question_no)
+    )
+    items = res.scalars().all()
+
+    if not items:
+        raise HTTPException(status_code=404, detail="No assessment items found for this batch")
+
+    try:
+        from app.services.llm.factory import get_provider
+        provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+            db, current_user.id
+        )
+        provider_name = _enum_val(provider)
+        provider_config = _build_provider_config(
+            provider_name, model, api_key_encrypted, base_url
+        )
+        llm = get_provider(provider_name, provider_config)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
+
+    cache_hits = 0
+    cache_misses = 0
+    total_cost_usd = 0.0
+    results: List[TaxonomyResultItem] = []
+
+    for item in items:
+        q_body = (item.question_body or "").strip()
+        if not q_body:
+            continue
+
+        q_hash = hashlib.sha256(q_body.encode("utf-8")).hexdigest()
+
+        cached = None
+        if not payload.force_refresh:
+            cache_res = await db.execute(
+                select(TaxonomyCache).where(TaxonomyCache.question_body_hash == q_hash)
+            )
+            cached = cache_res.scalar_one_or_none()
+
+        if cached:
+            cache_hits += 1
+            results.append(TaxonomyResultItem(
+                question_no=str(item.question_no) if item.question_no else None,
+                question_body_hash=q_hash,
+                bloom_level=cached.bloom_level or "understand",
+                obec_indicators=cached.obec_indicators or [],
+                source=cached.source,
+            ))
+            item.bloom_level = cached.bloom_level
+            item.obec_indicators = cached.obec_indicators
+        else:
+            cache_misses += 1
+            taxonomy_prompt = (
+                f"Question: {q_body}\n\n"
+                "Analyze this exam question and return JSON:\n"
+                '{"bloom_level": "remember|understand|apply|analyze|evaluate|create", "obec_indicators": ["indicator_code1", ...]}'
+            )
+            try:
+                raw_tax = await llm.chat(
+                    messages=[
+                        {"role": "system", "content": "You are an expert educational taxonomy analyst. Respond only with valid JSON."},
+                        {"role": "user", "content": taxonomy_prompt},
+                    ],
+                    timeout=30.0,
+                    max_output_tokens=200,
+                    temperature=0.1,
+                )
+                tax_data = _parse_llm_json(raw_tax)
+                bloom = tax_data.get("bloom_level", "understand")
+                obec_inds = tax_data.get("obec_indicators", [])
+                if not isinstance(obec_inds, list):
+                    obec_inds = []
+
+                tax_usage = getattr(llm, 'last_usage_metadata', {})
+                tax_prompt_tok = tax_usage.get("promptTokenCount", 0)
+                tax_output_tok = tax_usage.get("candidatesTokenCount", 0)
+                tax_cost = tax_prompt_tok * (0.10 / 1_000_000) + tax_output_tok * (0.40 / 1_000_000)
+                total_cost_usd += tax_cost
+
+                # Save Cache
+                tc = TaxonomyCache(
+                    question_body_hash=q_hash,
+                    bloom_level=bloom,
+                    obec_indicators=obec_inds,
+                    source="llm",
+                )
+                db.add(tc)
+
+                results.append(TaxonomyResultItem(
+                    question_no=str(item.question_no) if item.question_no else None,
+                    question_body_hash=q_hash,
+                    bloom_level=bloom,
+                    obec_indicators=obec_inds,
+                    source="llm",
+                ))
+
+                item.bloom_level = bloom
+                item.obec_indicators = obec_inds
+
+            except Exception as e:
+                logger.warning(f"Failed to analyze taxonomy for item {item.id}: {e}")
+                results.append(TaxonomyResultItem(
+                    question_no=str(item.question_no) if item.question_no else None,
+                    question_body_hash=q_hash,
+                    bloom_level="understand",
+                    obec_indicators=[],
+                    source="error",
+                ))
+
+    await db.commit()
+    total_cost_thb = total_cost_usd * 36.5
+
+    return AnalyzeTaxonomyResponse(
+        batch_id=batch_id,
+        total_questions=len(items),
+        cache_hits=cache_hits,
+        cache_misses=cache_misses,
+        results=results,
+        estimated_cost_usd=round(total_cost_usd, 6),
+        estimated_cost_thb=round(total_cost_thb, 4),
+    )

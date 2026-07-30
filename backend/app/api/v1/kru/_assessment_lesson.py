@@ -1,0 +1,583 @@
+# -*- coding: utf-8 -*-
+"""Lesson plan, learning objective, SRO, and exam analyzer endpoints."""
+
+import logging
+import uuid
+import json
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional, List
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
+from sqlalchemy import select, and_, func, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user, get_database_session
+from app.models.user import User
+from plugins.kru.models import (
+    LessonPlan, AssessmentItem, LearningObjective, KRUSRORelationship,
+    Student,
+)
+from plugins.kru.schemas import VerifyLessonPlanRequest, LessonPlanUpdateRequest
+from plugins.kru.obec_db import get_indicators as get_obec_indicators
+from plugins.kru.document_processor import extract_text_from_bytes
+
+from ._shared import _get_or_create_school_teacher, _enum_val
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+# ── Lesson Plan endpoints (V2.8) ──────────────────────────────────────────────
+
+@router.get("/lesson-plans")
+async def get_lesson_plans(
+    academic_context_id: Optional[str] = Query(None),
+    processing_status: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    q = select(LessonPlan).where(
+        and_(
+            LessonPlan.teacher_id == teacher.id,
+            LessonPlan.is_active == True
+        )
+    )
+
+    if academic_context_id:
+        try:
+            q = q.where(LessonPlan.academic_context_id == uuid.UUID(academic_context_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid academic_context_id")
+
+    if processing_status:
+        q = q.where(LessonPlan.processing_status == processing_status)
+
+    total_res = await db.execute(
+        select(func.count()).select_from(q.subquery())
+    )
+    total = total_res.scalar() or 0
+
+    q = q.order_by(LessonPlan.created_at.desc()).offset((page - 1) * size).limit(size)
+    res = await db.execute(q)
+    plans = res.scalars().all()
+
+    items = []
+    for p in plans:
+        items.append({
+            "id": str(p.id),
+            "title": p.title,
+            "description": p.description,
+            "subject_area": _enum_val(p.subject_area),
+            "academic_level": _enum_val(p.academic_level),
+            "grade_level": p.grade_level,
+            "duration_minutes": p.duration_minutes,
+            "processing_status": p.processing_status,
+            "extraction_confidence": p.extraction_confidence,
+            "sro_extracted_at": p.sro_extracted_at.isoformat() if p.sro_extracted_at else None,
+            "academic_context_id": str(p.academic_context_id),
+            "unit_number": p.unit_number,
+            "unit_title": p.unit_title,
+            "lesson_number": p.lesson_number,
+            "teaching_materials": p.teaching_materials,
+            "teaching_methods": p.teaching_methods,
+            "assessment_methods": p.assessment_methods,
+            "curriculum_standards": p.curriculum_standards,
+            "vocabulary_terms": p.vocabulary_terms,
+            "prerequisite_knowledge": p.prerequisite_knowledge,
+            "resources_needed": p.resources_needed,
+            "homework_assignment": p.homework_assignment,
+            "learning_objectives_text": p.learning_objectives_text,
+            "obec_strand_name": p.obec_strand_name,
+            "obec_standard_codes": p.obec_standard_codes,
+            "obec_indicator_ids": p.obec_indicator_ids,
+            "obec_curriculum_year": p.obec_curriculum_year,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
+        })
+
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+@router.put("/lesson-plans/{lesson_plan_id}/verify")
+async def verify_lesson_plan(
+    lesson_plan_id: str,
+    payload: VerifyLessonPlanRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Human-in-the-Loop: teacher reviews and patches extracted lesson plan data."""
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+        )
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    update_fields = payload.model_dump(exclude_none=True)
+    for field, value in update_fields.items():
+        if hasattr(lp, field):
+            setattr(lp, field, value)
+
+    lp.processing_status = "verified"
+    lp.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(lp)
+
+    return {
+        "id": str(lp.id),
+        "title": lp.title,
+        "processing_status": lp.processing_status,
+        "updated_at": lp.updated_at.isoformat() if lp.updated_at else None,
+        "message": "Lesson plan verified and saved",
+    }
+
+
+@router.put("/lesson-plans/{lesson_plan_id}")
+async def update_lesson_plan(
+    lesson_plan_id: str,
+    payload: LessonPlanUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Update lesson plan fields, objectives, and assessments (full-replacement for nested)."""
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+        )
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    # 1. Update scalar fields on LessonPlan
+    scalar_fields = payload.model_dump(
+        exclude_none=True,
+        exclude={"objectives", "assessments"},
+    )
+    for field, value in scalar_fields.items():
+        if hasattr(lp, field):
+            setattr(lp, field, value)
+
+    lp.updated_at = datetime.now(timezone.utc)
+
+    # 2. Full-replacement for objectives
+    if payload.objectives is not None:
+        await db.execute(
+            update(LearningObjective)
+            .where(
+                and_(
+                    LearningObjective.lesson_plan_id == lp_uuid,
+                    LearningObjective.is_active == True,
+                )
+            )
+            .values(is_active=False)
+        )
+        for idx, obj in enumerate(payload.objectives):
+            new_obj = LearningObjective(
+                lesson_plan_id=lp_uuid,
+                academic_context_id=lp.academic_context_id,
+                title=obj.title,
+                description=obj.description or obj.title,
+                bloom_taxonomy_level=obj.bloom_taxonomy_level,
+                difficulty_level=obj.difficulty_level,
+                position_in_lesson=idx + 1,
+                is_active=True,
+            )
+            db.add(new_obj)
+
+    # 3. Full-replacement for assessments (only lesson_plan source_type)
+    if payload.assessments is not None:
+        await db.execute(
+            update(AssessmentItem)
+            .where(
+                and_(
+                    AssessmentItem.lesson_plan_id == lp_uuid,
+                    AssessmentItem.source_type == "lesson_plan",
+                    AssessmentItem.is_active == True,
+                )
+            )
+            .values(is_active=False)
+        )
+        for idx, ass in enumerate(payload.assessments):
+            new_ass = AssessmentItem(
+                lesson_plan_id=lp_uuid,
+                teacher_id=lp.teacher_id,
+                title=ass.title,
+                assessment_type=ass.assessment_type,
+                question_type=ass.question_type,
+                max_points=ass.max_points,
+                source_type="lesson_plan",
+                position_in_lesson=idx + 1,
+                is_active=True,
+            )
+            db.add(new_ass)
+
+    await db.commit()
+    await db.refresh(lp)
+
+    return {
+        "id": str(lp.id),
+        "title": lp.title,
+        "processing_status": lp.processing_status,
+        "updated_at": lp.updated_at.isoformat() if lp.updated_at else None,
+        "message": "Lesson plan updated successfully",
+    }
+
+
+@router.delete("/lesson-plans/{lesson_plan_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_lesson_plan(
+    lesson_plan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> None:
+    """Soft-delete a lesson plan by setting is_active = False."""
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+        )
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    lp.is_active = False
+    lp.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+
+# ── Learning Objective endpoints ──────────────────────────────────────────────
+
+@router.get("/learning-objectives")
+async def get_learning_objectives(
+    lesson_plan_id: Optional[str] = Query(None),
+    bloom_level: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Return learning objectives with Bloom's level and cognitive domain."""
+    q = select(LearningObjective).where(LearningObjective.is_active == True)
+
+    if lesson_plan_id:
+        try:
+            q = q.where(LearningObjective.lesson_plan_id == uuid.UUID(lesson_plan_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    if bloom_level:
+        try:
+            q = q.where(LearningObjective.bloom_taxonomy_level == LearningOutcomeLevel(bloom_level))
+        except ValueError:
+            pass
+
+    total_res = await db.execute(select(func.count()).select_from(q.subquery()))
+    total = total_res.scalar() or 0
+
+    q = q.order_by(LearningObjective.position_in_lesson).offset((page - 1) * size).limit(size)
+    res = await db.execute(q)
+    objectives = res.scalars().all()
+
+    items = [
+        {
+            "id": str(o.id),
+            "lesson_plan_id": str(o.lesson_plan_id),
+            "title": o.title,
+            "description": o.description,
+            "bloom_taxonomy_level": _enum_val(o.bloom_taxonomy_level),
+            "bloom_level": _enum_val(o.bloom_taxonomy_level),
+            "objective_type": o.objective_type,
+            "cognitive_domain": o.cognitive_domain,
+            "psychomotor_domain": o.psychomotor_domain,
+            "affective_domain": o.affective_domain,
+            "is_measurable": o.is_measurable,
+            "measurement_criteria": o.measurement_criteria,
+            "success_indicators": o.success_indicators,
+            "difficulty_level": o.difficulty_level,
+            "estimated_time_minutes": o.estimated_time_minutes,
+            "curriculum_standards": o.curriculum_standards,
+            "extraction_confidence": o.extraction_confidence,
+            "position_in_lesson": o.position_in_lesson,
+            "created_at": o.created_at.isoformat() if o.created_at else None,
+        }
+        for o in objectives
+    ]
+
+    return {"items": items, "total": total, "page": page, "size": size}
+
+
+# ── SRO Relationship endpoints ────────────────────────────────────────────────
+
+@router.get("/sro-relationships")
+async def get_sro_relationships(
+    academic_context_id: Optional[str] = Query(None),
+    relationship_type: Optional[str] = Query(None),
+    source_entity_type: Optional[str] = Query(None),
+    min_confidence: float = Query(0.0, ge=0.0, le=1.0),
+    page: int = Query(1, ge=1),
+    size: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Return KRU SRO relationships for knowledge-graph rendering."""
+    q = select(KRUSRORelationship)
+
+    if academic_context_id:
+        try:
+            q = q.where(KRUSRORelationship.academic_context_id == uuid.UUID(academic_context_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid academic_context_id")
+
+    if relationship_type:
+        q = q.where(KRUSRORelationship.relationship_type == relationship_type)
+
+    if source_entity_type:
+        q = q.where(KRUSRORelationship.source_entity_type == source_entity_type)
+
+    if min_confidence > 0:
+        q = q.where(KRUSRORelationship.confidence_score >= min_confidence)
+
+    total_res = await db.execute(select(func.count()).select_from(q.subquery()))
+    total = total_res.scalar() or 0
+
+    q = q.order_by(KRUSRORelationship.confidence_score.desc()).offset((page - 1) * size).limit(size)
+    res = await db.execute(q)
+    rels = res.scalars().all()
+
+    type_counts: Dict[str, int] = {}
+    type_confidence: Dict[str, list] = {}
+    for r in rels:
+        rtype = r.relationship_type
+        type_counts[rtype] = type_counts.get(rtype, 0) + 1
+        type_confidence.setdefault(rtype, []).append(r.confidence_score or r.relationship_strength or 0.0)
+
+    alignment_scores = {
+        rtype: round(sum(scores) / len(scores), 3)
+        for rtype, scores in type_confidence.items()
+        if scores
+    }
+
+    entity_names = {}
+    ids_by_type = {}
+    for r in rels:
+        if r.source_entity_type and r.source_entity_id:
+            ids_by_type.setdefault(r.source_entity_type, set()).add(r.source_entity_id)
+        if r.target_entity_type and r.target_entity_id:
+            ids_by_type.setdefault(r.target_entity_type, set()).add(r.target_entity_id)
+
+    for etype, eids in ids_by_type.items():
+        if not eids:
+            continue
+        list_ids = list(eids)
+        try:
+            if etype == "lesson_plan":
+                res_lp = await db.execute(select(LessonPlan.id, LessonPlan.title).where(LessonPlan.id.in_(list_ids)))
+                for lp_id, lp_title in res_lp.all():
+                    entity_names[(etype, lp_id)] = lp_title
+            elif etype in ("learning_objective", "objective"):
+                res_lo = await db.execute(select(LearningObjective.id, LearningObjective.title).where(LearningObjective.id.in_(list_ids)))
+                for lo_id, lo_title in res_lo.all():
+                    entity_names[(etype, lo_id)] = lo_title
+            elif etype in ("assessment_item", "assessment"):
+                res_ai = await db.execute(select(AssessmentItem.id, AssessmentItem.title).where(AssessmentItem.id.in_(list_ids)))
+                for ai_id, ai_title in res_ai.all():
+                    entity_names[(etype, ai_id)] = ai_title
+            elif etype == "student":
+                res_st = await db.execute(select(Student.id, Student.anonymized_id).where(Student.id.in_(list_ids)))
+                for st_id, anonymized_id in res_st.all():
+                    entity_names[(etype, st_id)] = anonymized_id or f"Student {str(st_id)[:8]}"
+        except Exception as e:
+            logger.warning("Error resolving entity names for type %s: %s", etype, str(e))
+
+    items = []
+    sros = []
+    for r in rels:
+        source_name = entity_names.get((r.source_entity_type, r.source_entity_id)) or f"{r.source_entity_type} ({str(r.source_entity_id)[:8]})"
+        target_name = entity_names.get((r.target_entity_type, r.target_entity_id)) or f"{r.target_entity_type} ({str(r.target_entity_id)[:8]})"
+        confidence_val = r.confidence_score if r.confidence_score is not None else (r.relationship_strength if r.relationship_strength is not None else 1.0)
+
+        items.append({
+            "id": str(r.id),
+            "source_entity_type": r.source_entity_type,
+            "source_entity_id": str(r.source_entity_id),
+            "target_entity_type": r.target_entity_type,
+            "target_entity_id": str(r.target_entity_id),
+            "relationship_type": r.relationship_type,
+            "relationship_strength": r.relationship_strength,
+            "confidence_score": r.confidence_score,
+            "source_evidence": r.source_evidence,
+            "academic_context_id": str(r.academic_context_id) if r.academic_context_id else None,
+            "subject_area": r.subject_area.value if r.subject_area and hasattr(r.subject_area, "value") else r.subject_area,
+            "extraction_method": r.extraction_method,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        })
+
+        sros.append({
+            "id": str(r.id),
+            "subject": source_name,
+            "relationship_type": r.relationship_type,
+            "object": target_name,
+            "confidence": confidence_val,
+            "subject_type": r.source_entity_type,
+            "object_type": r.target_entity_type,
+        })
+
+    return {
+        "items": items, "sros": sros, "total": total, "page": page, "size": size,
+        "alignment_scores": alignment_scores, "relationship_summary": type_counts,
+    }
+
+
+# ── Exam Analyzer Endpoint ───────────────────────────────────────────────────
+
+def _build_exam_analyze_prompt(exam_text: str, indicators: List[Dict]) -> str:
+    """Build the Gemini prompt for exam coverage analysis."""
+    ind_lines = []
+    for ind in indicators:
+        ind_lines.append(
+            f"- {ind['indicator_number']} ({ind['standard_code']}): {ind['indicator_description']}"
+        )
+
+    prompt = (
+        "คุณเป็นผู้เชี่ยวชาญด้านการวิเคราะห์ข้อสอบตามหลักสูตร OBEC\n"
+        "งานของคุณคือเปรียบเทียบข้อสอบกับตัวชี้วัด OBEC แต่ละรายการ\n"
+        "แล้วบอกว่าข้อสอบ 'ครอบคลุม' (covered), 'บางส่วน' (partial), หรือ 'ไม่พบ' (missing)\n\n"
+        "=== ข้อสอบ ===\n"
+        f"{exam_text[:5000]}\n\n"
+        "=== ตัวชี้วัด OBEC ===\n"
+        + "\n".join(ind_lines) + "\n\n"
+        "ตอบกลับเป็น JSON array เท่านั้น โดยแต่ละรายการประกอบด้วย:\n"
+        "  indicator_number (str)\n"
+        "  status (covered | partial | missing)\n"
+        "  confidence (0.0-1.0)\n"
+        "  matched_question (str|null) — ระบุเลขข้อที่วัดได้ ถ้าไม่พบให้เป็น null\n\n"
+        "หลัง JSON array ให้เพิ่มฟิลด์ ai_suggestion (str) ที่เป็นข้อเสนอแนะสั้นๆ\n"
+        "ในรูปแบบ: { \"indicators\": [...], \"ai_suggestion\": \"...\" }"
+    )
+    return prompt
+
+
+@router.post("/exam-analyze")
+async def analyze_exam(
+    file: UploadFile = File(...),
+    subject: str = Form(...),
+    grade: str = Form(...),
+    curriculum_year: int = Form(2560),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload an exam file; AI analyzes coverage against OBEC indicators."""
+    from app.services.llm.factory import get_provider
+    from app.config.settings import settings
+    from app.api.v1.kru._shared import validate_upload_file
+
+    file_bytes = await validate_upload_file(file)
+
+    try:
+        exam_text = extract_text_from_bytes(file_bytes, file.filename or "")
+    except Exception as e:
+        logger.error("Failed to extract exam text: %s", e)
+        raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")
+
+    if not exam_text.strip():
+        raise HTTPException(status_code=400, detail="No readable text found in uploaded file")
+
+    try:
+        indicators = get_obec_indicators(
+            subject_area=subject,
+            grade_level=grade,
+            curriculum_year=curriculum_year,
+        )
+    except Exception as e:
+        logger.error("OBEC query failed: %s", e)
+        raise HTTPException(status_code=503, detail="OBEC curriculum data unavailable")
+
+    if not indicators:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No OBEC indicators found for {subject} {grade} year {curriculum_year}"
+        )
+
+    prompt = _build_exam_analyze_prompt(exam_text, indicators)
+
+    api_key = settings.gemini_api_key
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Gemini API key not configured")
+
+    try:
+        provider = get_provider("gemini", {
+            "model": "gemini-2.0-flash-latest",
+            "api_key": api_key,
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        })
+        ai_raw = await provider.chat([
+            {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+            {"role": "user", "content": prompt},
+        ])
+    except Exception as e:
+        logger.error("Gemini call failed: %s", e)
+        raise HTTPException(status_code=502, detail=f"AI analysis failed: {e}")
+
+    try:
+        data = json.loads(ai_raw)
+        if not isinstance(data, dict):
+            data = json.loads(ai_raw[ai_raw.find("{"):ai_raw.rfind("}")+1])
+    except Exception as e:
+        logger.warning("Failed to parse Gemini JSON: %s", e)
+        raise HTTPException(status_code=502, detail="AI response format error")
+
+    ai_indicators = data.get("indicators", [])
+    ai_suggestion = data.get("ai_suggestion", "")
+
+    result_indicators = []
+    for ind in indicators:
+        ai_match = next(
+            (a for a in ai_indicators if a.get("indicator_number") == ind["indicator_number"]),
+            None
+        )
+        status = ai_match.get("status", "missing") if ai_match else "missing"
+        confidence = ai_match.get("confidence", 0.0) if ai_match else 0.0
+        matched = ai_match.get("matched_question") if ai_match else None
+
+        result_indicators.append({
+            "indicator_number": ind["indicator_number"],
+            "indicator_description": ind["indicator_description"],
+            "standard_code": ind["standard_code"],
+            "status": status,
+            "confidence": float(confidence),
+            "matched_question": matched,
+        })
+
+    total = len(result_indicators)
+    covered = sum(1 for r in result_indicators if r["status"] == "covered")
+    partial = sum(1 for r in result_indicators if r["status"] == "partial")
+    missing = total - covered - partial
+
+    return {
+        "subject": subject,
+        "grade": grade,
+        "curriculum_year": curriculum_year,
+        "total_indicators": total,
+        "covered": covered,
+        "partial": partial,
+        "missing": missing,
+        "indicators": result_indicators,
+        "ai_suggestion": ai_suggestion,
+    }

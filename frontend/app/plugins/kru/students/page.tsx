@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   Users,
@@ -20,7 +20,8 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { kruApi } from "@/lib/kru-api";
-import { hasTeacherEncryptionKey, keyStorage } from "@/lib/keyStorage";
+import { keyring } from "@/lib/keyring";
+import { postgresApi } from "@/lib/api";
 import { importAesKey, aesGcmEncrypt } from "@/lib/aes-gcm";
 import { generateMasterToken, generateCompositeToken } from "@/lib/token-generator";
 import { saveMappings, StudentMapping } from "@/lib/lookup-matrix";
@@ -118,7 +119,26 @@ export default function StudentClassroomPickerPage() {
   const [bulkProgress, setBulkProgress] = useState<string | null>(null);
 
   // Encryption key state
-  const [hasKey, setHasKey] = useState(false);
+  const [teacherId, setTeacherId] = useState<string | null>(null);
+  const hasKey = useMemo(() => {
+    if (!teacherId) return false;
+    return keyring.hasKeys(teacherId);
+  }, [teacherId]);
+
+  // Load teacher profile to get real teacher ID
+  useEffect(() => {
+    async function fetchProfile() {
+      try {
+        const res = await postgresApi.post("/kru/teacher-profile");
+        if (res.data?.id) {
+          setTeacherId(res.data.id);
+        }
+      } catch (err) {
+        console.error("Failed to load teacher profile:", err);
+      }
+    }
+    fetchProfile();
+  }, []);
 
   // Post-create nudge banner
   const [postCreateBanner, setPostCreateBanner] = useState<{
@@ -172,7 +192,7 @@ export default function StudentClassroomPickerPage() {
           year: item.academic_year || THIS_YEAR_BE,
           semester: item.semester || "1",
           studentCount: item.class_size || 0,
-          color: colors[idx % colors.length],
+          color: colors[idx % colors.length] || "#3b82f6",
         }));
         setClassrooms(mapped);
       } catch (err: any) {
@@ -184,11 +204,7 @@ export default function StudentClassroomPickerPage() {
     load();
   }, []);
 
-  useEffect(() => {
-    if (showNewClassroomModal) {
-      setHasKey(hasTeacherEncryptionKey());
-    }
-  }, [showNewClassroomModal]);
+  // hasKey is dynamically updated via useMemo when teacherId loads
 
   const handleSelectCourse = (course: Course) => {
     router.push(`/plugins/kru/workspace/${course.id}/${course.year}/students`);
@@ -301,7 +317,8 @@ export default function StudentClassroomPickerPage() {
     classroomName: string,
     academicYear: string
   ) {
-    const stored = keyStorage.getTeacherKey("current");
+    if (!teacherId) throw new Error("Teacher profile not found");
+    const stored = keyring.getLatestKey(teacherId);
     if (!stored) throw new Error("Teacher key not found");
     const cryptoKey = await importAesKey(stored.key);
 
@@ -326,7 +343,7 @@ export default function StudentClassroomPickerPage() {
         encrypted_name: encName,
         encrypted_student_id: encId,
         classroom_id: classroomId,
-        encryption_key_version: stored.keyVersion,
+        encryption_key_version: stored.version,
       });
     }
 
@@ -372,7 +389,7 @@ export default function StudentClassroomPickerPage() {
           });
           const classroomId = (created as any)?.data?.id;
 
-          if (classroomId && hasTeacherEncryptionKey()) {
+          if (classroomId && hasKey) {
             try {
               await encryptAndSaveStudents(
                 classroomId,
@@ -390,7 +407,7 @@ export default function StudentClassroomPickerPage() {
         setBulkProgress(null);
         setPostCreateBanner({
           name: `${bulkRooms.length} ห้องเรียน`,
-          needsKey: !hasTeacherEncryptionKey(),
+          needsKey: !hasKey,
         });
       } else {
         // ── Single mode ──
@@ -404,7 +421,7 @@ export default function StudentClassroomPickerPage() {
         });
         const classroomId = (created as any)?.data?.id;
 
-        if (csvFile && classroomId && hasTeacherEncryptionKey()) {
+        if (csvFile && classroomId && hasKey) {
           const content = await csvFile.text();
           const lines = content.split("\n").filter((l) => l.trim() !== "");
           const startIdx =
@@ -430,7 +447,7 @@ export default function StudentClassroomPickerPage() {
 
         setPostCreateBanner({
           name: newClassroom.name || "ห้องเรียนใหม่",
-          needsKey: !hasTeacherEncryptionKey(),
+          needsKey: !hasKey,
         });
       }
 
@@ -516,7 +533,7 @@ export default function StudentClassroomPickerPage() {
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
-        color: colors[idx % colors.length],
+        color: colors[idx % colors.length] || "#3b82f6",
       }));
       setClassrooms(mapped);
       setShowEditModal(false);
@@ -548,24 +565,24 @@ export default function StudentClassroomPickerPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-background text-foreground transition-colors duration-200">
       <div className="max-w-7xl mx-auto px-5 py-6">
         {/* Title Row */}
         <div className="flex items-center justify-between mb-6">
           <div>
             <div className="flex items-center gap-2 mb-1">
-              <Users className="w-6 h-6 text-indigo-600" />
-              <h1 className="text-2xl font-bold text-gray-900">
+              <Users className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
+              <h1 className="text-2xl font-bold text-foreground">
                 จัดการรายชื่อนักเรียน
               </h1>
             </div>
-            <p className="text-sm text-gray-500">
+            <p className="text-sm text-muted-foreground">
               เลือกห้องเรียนเพื่อจัดการรายชื่อนักเรียน อัปโหลด CSV และสร้างรหัสอนิรนาม
             </p>
           </div>
           <button
             onClick={() => router.push("/plugins/kru")}
-            className="flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 px-4 py-2 rounded-xl transition-all"
+            className="flex items-center gap-1.5 text-sm font-medium text-foreground bg-card border border-border hover:bg-accent px-4 py-2 rounded-xl transition-all shadow-sm"
           >
             <ArrowLeft className="w-4 h-4" />
             กลับสู่หน้าจัดการวิชา
@@ -574,25 +591,25 @@ export default function StudentClassroomPickerPage() {
 
         {/* Post-create nudge banner */}
         {postCreateBanner && (
-          <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+          <div className="mb-5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3">
             <div className="flex items-center gap-2 mb-1">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <p className="text-sm font-medium text-emerald-800">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300">
                 สร้างห้องเรียน "{postCreateBanner.name}" สำเร็จ!
               </p>
             </div>
             {postCreateBanner.needsKey && (
-              <div className="mt-2 flex items-center justify-between gap-3 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              <div className="mt-2 flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <p className="text-sm text-amber-800">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <p className="text-sm text-amber-800 dark:text-amber-300">
                     ยังไม่มี Teacher Key — อัปโหลดรายชื่อนักเรียนยังไม่ได้
                   </p>
                 </div>
                 <a
                   href="/admin/key-management"
                   onClick={() => setPostCreateBanner(null)}
-                  className="shrink-0 text-xs font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 whitespace-nowrap"
+                  className="shrink-0 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline underline-offset-2 whitespace-nowrap"
                 >
                   ไปสร้าง Key →
                 </a>
@@ -606,32 +623,32 @@ export default function StudentClassroomPickerPage() {
           {/* Add New Classroom Card */}
           <Card
             onClick={() => setShowNewClassroomModal(true)}
-            className="cursor-pointer border-2 border-dashed border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/20 transition-all group"
+            className="cursor-pointer border-2 border-dashed border-indigo-200 dark:border-indigo-800 hover:border-indigo-400 dark:hover:border-indigo-600 hover:bg-indigo-50/20 dark:hover:bg-indigo-950/20 transition-all group"
           >
             <CardContent className="flex flex-col items-center justify-center py-12">
-              <div className="w-14 h-14 bg-indigo-50 group-hover:bg-indigo-100 rounded-2xl flex items-center justify-center mb-3 transition-colors">
-                <Plus className="w-7 h-7 text-indigo-500" />
+              <div className="w-14 h-14 bg-indigo-50 dark:bg-indigo-950/40 group-hover:bg-indigo-100 dark:group-hover:bg-indigo-900/50 rounded-2xl flex items-center justify-center mb-3 transition-colors">
+                <Plus className="w-7 h-7 text-indigo-500 dark:text-indigo-400" />
               </div>
-              <p className="font-semibold text-gray-700">เพิ่มรายชื่อนักเรียน</p>
-              <p className="text-xs text-gray-400 mt-1">สร้างห้องเรียนใหม่ / อัปโหลด CSV</p>
+              <p className="font-semibold text-foreground">เพิ่มรายชื่อนักเรียน</p>
+              <p className="text-xs text-muted-foreground mt-1">สร้างห้องเรียนใหม่ / อัปโหลด CSV</p>
             </CardContent>
           </Card>
 
           {classroomsLoading && (
-            <div className="col-span-full flex items-center justify-center py-12 text-gray-400">
+            <div className="col-span-full flex items-center justify-center py-12 text-muted-foreground">
               <Loader2 className="w-5 h-5 animate-spin mr-2" /> กำลังโหลด...
             </div>
           )}
 
           {classroomsError && (
-            <div className="col-span-full flex items-center gap-2 py-8 px-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm">
+            <div className="col-span-full flex items-center gap-2 py-8 px-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-300 text-sm">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               {classroomsError}
             </div>
           )}
 
           {!classroomsLoading && classrooms.length === 0 && !classroomsError && (
-            <div className="col-span-full text-center py-12 text-gray-400 text-sm">
+            <div className="col-span-full text-center py-12 text-muted-foreground text-sm">
               ยังไม่มีห้องเรียนในระบบ กรุณาสร้างห้องเรียนใหม่
             </div>
           )}
@@ -640,7 +657,7 @@ export default function StudentClassroomPickerPage() {
             <Card
               key={course.id}
               onClick={() => handleSelectCourse(course)}
-              className="cursor-pointer hover:shadow-lg transition-all group overflow-hidden"
+              className="cursor-pointer hover:shadow-lg transition-all group overflow-hidden border border-border"
             >
               <div className="p-5">
                 <div className="flex items-start justify-between mb-4">
@@ -652,23 +669,23 @@ export default function StudentClassroomPickerPage() {
                       📚
                     </div>
                     <div>
-                      <h3 className="font-bold text-gray-900 group-hover:text-indigo-600 transition-colors">
+                      <h3 className="font-bold text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                         {course.name}
                       </h3>
-                      <p className="text-xs text-gray-500">{course.grade}</p>
+                      <p className="text-xs text-muted-foreground">{course.grade}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={(e) => { e.stopPropagation(); handleOpenEdit(course); }}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-gray-100 hover:bg-indigo-100 text-gray-500 hover:text-indigo-600"
+                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-muted hover:bg-indigo-100 dark:hover:bg-indigo-950 text-muted-foreground hover:text-indigo-600"
                       title="แก้ไข"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); handleOpenDelete(course); }}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-gray-100 hover:bg-red-100 text-gray-500 hover:text-red-600"
+                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-muted hover:bg-red-100 dark:hover:bg-red-950 text-muted-foreground hover:text-red-600"
                       title="ลบ"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -676,17 +693,17 @@ export default function StudentClassroomPickerPage() {
                   </div>
                 </div>
 
-                <div className="text-xs text-gray-500 mb-4">
+                <div className="text-xs text-muted-foreground mb-4">
                   <p>ปีการศึกษา {course.year} เทอม {course.semester}</p>
                   <p className="mt-0.5">นักเรียน {course.studentCount} คน</p>
                 </div>
 
-                <div className="flex items-center justify-between mt-4 pt-3 border-t">
-                  <span className="text-xs text-gray-400 flex items-center gap-1">
+                <div className="flex items-center justify-between mt-4 pt-3 border-t border-border">
+                  <span className="text-xs text-muted-foreground flex items-center gap-1">
                     <GraduationCap className="w-3.5 h-3.5" />
                     จัดการรายชื่อ
                   </span>
-                  <ChevronRight className="w-4 h-4 text-gray-400 group-hover:text-indigo-600 transition-colors" />
+                  <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors" />
                 </div>
               </div>
             </Card>
@@ -701,10 +718,10 @@ export default function StudentClassroomPickerPage() {
             <div className="p-6">
               {/* Header */}
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-lg font-bold text-gray-900">สร้างห้องเรียนใหม่</h2>
+                <h2 className="text-lg font-bold text-foreground">สร้างห้องเรียนใหม่</h2>
                 <button
                   onClick={() => setShowNewClassroomModal(false)}
-                  className="text-gray-400 hover:text-gray-600"
+                  className="text-muted-foreground hover:text-foreground"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -712,10 +729,10 @@ export default function StudentClassroomPickerPage() {
 
               {/* Key Banner */}
               {!hasKey && (
-                <div className="mb-5 flex items-center justify-between gap-3 bg-amber-50 border border-amber-300 rounded-xl px-4 py-3">
+                <div className="mb-5 flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl px-4 py-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <p className="text-sm text-amber-800">
+                    <p className="text-sm text-amber-800 dark:text-amber-300">
                       ยังไม่มีคีย์เข้ารหัส — สร้างห้องเรียนเปล่าได้ แต่ยังนำเข้า CSV ไม่ได้
                     </p>
                   </div>
@@ -723,7 +740,7 @@ export default function StudentClassroomPickerPage() {
                     href="/admin/key-management"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="shrink-0 text-xs font-semibold text-amber-700 hover:text-amber-900 underline underline-offset-2 whitespace-nowrap"
+                    className="shrink-0 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-200 underline underline-offset-2 whitespace-nowrap"
                   >
                     ไปสร้างคีย์ →
                   </a>
@@ -734,8 +751,8 @@ export default function StudentClassroomPickerPage() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-0">
 
                 {/* ── Left Column: Smart Import ── */}
-                <div className="md:border-r md:border-gray-100 md:pr-6 space-y-4">
-                  <p className="text-sm font-semibold text-gray-700 flex items-center gap-1.5">
+                <div className="md:border-r md:border-border md:pr-6 space-y-4">
+                  <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
                     <FileSpreadsheet className="w-4 h-4 text-indigo-500" />
                     นำเข้ารายชื่อจาก CSV
                   </p>
@@ -747,10 +764,10 @@ export default function StudentClassroomPickerPage() {
                     onDrop={handleCSVDrop}
                     className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors cursor-pointer min-h-[140px] flex items-center justify-center ${
                       csvDragging
-                        ? "border-indigo-400 bg-indigo-50"
+                        ? "border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40"
                         : csvFile
-                        ? "border-emerald-300 bg-emerald-50"
-                        : "border-gray-300 hover:border-indigo-300 hover:bg-gray-50"
+                        ? "border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40"
+                        : "border-border hover:border-indigo-300 dark:hover:border-indigo-700 hover:bg-muted/50"
                     }`}
                     onClick={() => document.getElementById("csv-upload")?.click()}
                   >
@@ -766,7 +783,7 @@ export default function StudentClassroomPickerPage() {
                         <FileSpreadsheet className="w-8 h-8 text-emerald-500" />
                         <p className="text-sm font-medium text-emerald-700">{csvFile.name}</p>
                         <button
-                          className="text-xs text-gray-400 hover:text-red-500 mt-1"
+                          className="text-xs text-muted-foreground hover:text-red-500 mt-1"
                           onClick={(e) => {
                             e.stopPropagation();
                             setCsvFile(null);
@@ -778,9 +795,9 @@ export default function StudentClassroomPickerPage() {
                       </div>
                     ) : (
                       <div className="flex flex-col items-center gap-1">
-                        <Upload className="w-8 h-8 text-gray-400" />
-                        <p className="text-sm font-medium text-gray-600">ลากวางหรือคลิกอัปโหลดไฟล์ CSV</p>
-                        <p className="text-xs text-gray-400">รองรับไฟล์ .csv (รหัส, ชื่อ, นามสกุล)</p>
+                        <Upload className="w-8 h-8 text-muted-foreground" />
+                        <p className="text-sm font-medium text-foreground">ลากวางหรือคลิกอัปโหลดไฟล์ CSV</p>
+                        <p className="text-xs text-muted-foreground">รองรับไฟล์ .csv (รหัส, ชื่อ, นามสกุล)</p>
                       </div>
                     )}
                   </div>
@@ -789,7 +806,7 @@ export default function StudentClassroomPickerPage() {
                   <button
                     type="button"
                     onClick={() => downloadTemplate("multi")}
-                    className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-600 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg px-3 py-2 transition-colors"
+                    className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2 transition-colors"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" />
                     ดาวน์โหลด Template CSV (รองรับหลายห้อง)
@@ -798,13 +815,13 @@ export default function StudentClassroomPickerPage() {
                   {/* Preview: single or bulk */}
                   {csvFile && (
                     isBulkMode ? (
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
-                        <p className="text-xs font-semibold text-emerald-700 mb-2">
+                      <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3">
+                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 mb-2">
                           📊 พบ {bulkRooms.length} ห้องเรียน รวม {csvParsedCount} นักเรียน
                         </p>
-                        <div className="bg-white rounded-lg overflow-hidden">
+                        <div className="bg-background rounded-lg overflow-hidden">
                           <table className="w-full text-xs">
-                            <thead className="bg-emerald-100 text-emerald-800">
+                            <thead className="bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
                               <tr>
                                 <th className="px-2 py-1.5 text-left">ชื่อห้อง</th>
                                 <th className="px-2 py-1.5 text-center">ชั้น</th>
@@ -814,9 +831,9 @@ export default function StudentClassroomPickerPage() {
                             <tbody>
                               {bulkRooms.map((room, idx) => (
                                 <tr key={idx} className="border-b last:border-b-0">
-                                  <td className="px-2 py-1.5 text-gray-700">{room.name}</td>
-                                  <td className="px-2 py-1.5 text-center text-gray-500">{room.grade}</td>
-                                  <td className="px-2 py-1.5 text-right text-gray-500">{room.studentCount} คน</td>
+                                  <td className="px-2 py-1.5 text-foreground">{room.name}</td>
+                                  <td className="px-2 py-1.5 text-center text-muted-foreground">{room.grade}</td>
+                                  <td className="px-2 py-1.5 text-right text-muted-foreground">{room.studentCount} คน</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -824,20 +841,20 @@ export default function StudentClassroomPickerPage() {
                         </div>
                       </div>
                     ) : (
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
-                        <p className="text-xs font-semibold text-emerald-700 mb-2">📊 ข้อมูลจากไฟล์</p>
+                      <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3">
+                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 mb-2">📊 ข้อมูลจากไฟล์</p>
                         <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="bg-white rounded-lg p-2">
-                            <p className="text-lg font-bold text-emerald-700">{csvParsedCount}</p>
-                            <p className="text-xs text-gray-500">นักเรียน</p>
+                          <div className="bg-background rounded-lg p-2">
+                            <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{csvParsedCount}</p>
+                            <p className="text-xs text-muted-foreground">นักเรียน</p>
                           </div>
-                          <div className="bg-white rounded-lg p-2">
-                            <p className="text-sm font-bold text-emerald-700">{newClassroom.grade}</p>
-                            <p className="text-xs text-gray-500">ชั้นเรียน</p>
+                          <div className="bg-background rounded-lg p-2">
+                            <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">{newClassroom.grade}</p>
+                            <p className="text-xs text-muted-foreground">ชั้นเรียน</p>
                           </div>
-                          <div className="bg-white rounded-lg p-2">
-                            <p className="text-sm font-bold text-emerald-700">{newClassroom.year}</p>
-                            <p className="text-xs text-gray-500">ปีการศึกษา</p>
+                          <div className="bg-background rounded-lg p-2">
+                            <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300">{newClassroom.year}</p>
+                            <p className="text-xs text-muted-foreground">ปีการศึกษา</p>
                           </div>
                         </div>
                       </div>
@@ -847,13 +864,13 @@ export default function StudentClassroomPickerPage() {
                   {/* Classroom Name — hide in bulk mode */}
                   {!isBulkMode && (
                     <div>
-                      <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน (แก้ไขได้)</label>
+                      <label className="text-xs font-medium text-muted-foreground mb-1 block">ชื่อห้องเรียน (แก้ไขได้)</label>
                       <input
                         type="text"
                         value={newClassroom.name}
                         onChange={(e) => setNewClassroom({ ...newClassroom, name: e.target.value })}
                         placeholder="เช่น ป.4/1, ม.1/3"
-                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                        className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                       />
                     </div>
                   )}
@@ -880,39 +897,39 @@ export default function StudentClassroomPickerPage() {
                         <><CheckCircle2 className="w-4 h-4 mr-2" /> ยืนยันสร้างห้องพร้อมรายชื่อ</>
                       )}
                     </Button>
-                    <p className="text-xs text-gray-400 text-center mt-1.5">
+                    <p className="text-xs text-muted-foreground text-center mt-1.5">
                       {hasKey ? "จะนำเข้า CSV หลังสร้างห้องเรียน" : "ไม่มีคีย์ — CSV จะถูกข้ามไป"}
                     </p>
                   </div>
                 </div>
 
                 {/* Mobile divider */}
-                <div className="border-t border-gray-100 my-5 md:hidden" />
+                <div className="border-t border-border my-5 md:hidden" />
 
                 {/* ── Right Column: Manual Setup ── */}
                 <div className="md:pl-6 space-y-4">
-                  <p className="text-sm font-semibold text-gray-700 flex items-center gap-1.5">
+                  <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
                     <Pencil className="w-4 h-4 text-slate-500" />
                     กรอกข้อมูลด้วยตนเอง
                   </p>
 
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">ชื่อห้องเรียน</label>
                     <input
                       type="text"
                       value={newClassroom.name}
                       onChange={(e) => setNewClassroom({ ...newClassroom, name: e.target.value })}
                       placeholder="เช่น ป.4/1, ม.1/3"
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ชั้น</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">ชั้น</label>
                     <select
                       value={newClassroom.grade}
                       onChange={(e) => setNewClassroom({ ...newClassroom, grade: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     >
                       <optgroup label="อนุบาล">
                         <option value="อ.1">อนุบาล 1</option>
@@ -942,11 +959,11 @@ export default function StudentClassroomPickerPage() {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
+                      <label className="text-xs font-medium text-muted-foreground mb-1 block">ปีการศึกษา</label>
                       <select
                         value={newClassroom.year}
                         onChange={(e) => setNewClassroom({ ...newClassroom, year: e.target.value })}
-                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                        className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                       >
                         {YEAR_OPTIONS.map((y) => (
                           <option key={y} value={y}>{y}</option>
@@ -954,11 +971,11 @@ export default function StudentClassroomPickerPage() {
                       </select>
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
+                      <label className="text-xs font-medium text-muted-foreground mb-1 block">ภาคเรียน</label>
                       <select
                         value={newClassroom.semester}
                         onChange={(e) => setNewClassroom({ ...newClassroom, semester: e.target.value })}
-                        className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                        className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                       >
                         <option value="1">ภาคเรียนที่ 1</option>
                         <option value="2">ภาคเรียนที่ 2</option>
@@ -968,12 +985,12 @@ export default function StudentClassroomPickerPage() {
                   </div>
 
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน (ประมาณ)</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">จำนวนนักเรียน (ประมาณ)</label>
                     <input
                       type="number"
                       value={newClassroom.studentCount}
                       onChange={(e) => setNewClassroom({ ...newClassroom, studentCount: parseInt(e.target.value) || 0 })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     />
                   </div>
 
@@ -990,16 +1007,16 @@ export default function StudentClassroomPickerPage() {
                         <><CheckCircle2 className="w-4 h-4 mr-2" /> สร้างห้องเรียนเปล่า</>
                       )}
                     </Button>
-                    <p className="text-xs text-gray-400 text-center mt-1.5">เพิ่มรายชื่อนักเรียนได้ภายหลัง</p>
+                    <p className="text-xs text-muted-foreground text-center mt-1.5">เพิ่มรายชื่อนักเรียนได้ภายหลัง</p>
                   </div>
                 </div>
               </div>
 
               {/* Error */}
               {createError && (
-                <div className="mt-4 bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
+                <div className="mt-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg p-3 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <p className="text-xs text-red-700">{createError}</p>
+                  <p className="text-xs text-red-700 dark:text-red-300">{createError}</p>
                 </div>
               )}
 
@@ -1024,10 +1041,10 @@ export default function StudentClassroomPickerPage() {
           <Card className="w-full max-w-lg">
             <div className="p-6">
               <div className="flex items-center justify-between mb-6">
-                <h2 className="text-lg font-bold text-gray-900">แก้ไขห้องเรียน</h2>
+                <h2 className="text-lg font-bold text-foreground">แก้ไขห้องเรียน</h2>
                 <button
                   onClick={() => setShowEditModal(false)}
-                  className="text-gray-400 hover:text-gray-600"
+                  className="text-muted-foreground hover:text-foreground"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -1035,23 +1052,23 @@ export default function StudentClassroomPickerPage() {
 
               <div className="space-y-4">
                 <div>
-                  <label className="text-xs font-medium text-gray-600 mb-1 block">ชื่อห้องเรียน</label>
+                  <label className="text-xs font-medium text-muted-foreground mb-1 block">ชื่อห้องเรียน</label>
                   <input
                     type="text"
                     value={editForm.name}
                     onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
                     placeholder="เช่น ป.4/1, ม.1/3"
-                    className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                    className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ชั้น</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">ชั้น</label>
                     <select
                       value={editForm.grade}
                       onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     >
                       <optgroup label="อนุบาล">
                         <option value="อ.1">อนุบาล 1</option>
@@ -1079,11 +1096,11 @@ export default function StudentClassroomPickerPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ปีการศึกษา</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">ปีการศึกษา</label>
                     <select
                       value={editForm.year}
                       onChange={(e) => setEditForm({ ...editForm, year: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     >
                       {YEAR_OPTIONS.map((y) => (
                         <option key={y} value={y}>{y}</option>
@@ -1094,11 +1111,11 @@ export default function StudentClassroomPickerPage() {
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">ภาคเรียน</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">ภาคเรียน</label>
                     <select
                       value={editForm.semester}
                       onChange={(e) => setEditForm({ ...editForm, semester: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     >
                       <option value="1">ภาคเรียนที่ 1</option>
                       <option value="2">ภาคเรียนที่ 2</option>
@@ -1106,20 +1123,20 @@ export default function StudentClassroomPickerPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-gray-600 mb-1 block">จำนวนนักเรียน</label>
+                    <label className="text-xs font-medium text-muted-foreground mb-1 block">จำนวนนักเรียน</label>
                     <input
                       type="number"
                       value={editForm.studentCount}
                       onChange={(e) => setEditForm({ ...editForm, studentCount: parseInt(e.target.value) })}
-                      className="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400"
                     />
                   </div>
                 </div>
 
                 {editError && (
-                  <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
+                  <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg p-3 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                    <p className="text-xs text-red-700">{editError}</p>
+                    <p className="text-xs text-red-700 dark:text-red-300">{editError}</p>
                   </div>
                 )}
               </div>
@@ -1155,11 +1172,11 @@ export default function StudentClassroomPickerPage() {
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <Card className="w-full max-w-sm">
             <div className="p-6 text-center">
-              <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+              <div className="w-12 h-12 bg-red-100 dark:bg-red-950/40 rounded-full flex items-center justify-center mx-auto mb-4">
                 <Trash2 className="w-6 h-6 text-red-600" />
               </div>
-              <h2 className="text-lg font-bold text-gray-900 mb-2">ยืนยันการลบ</h2>
-              <p className="text-sm text-gray-500 mb-6">
+              <h2 className="text-lg font-bold text-foreground mb-2">ยืนยันการลบ</h2>
+              <p className="text-sm text-muted-foreground mb-6">
                 ต้องการลบ <strong>{deleteTarget.name}</strong> ใช่หรือไม่?<br />
                 การกระทำนี้ไม่สามารถย้อนกลับได้
               </p>

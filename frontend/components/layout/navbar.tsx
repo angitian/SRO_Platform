@@ -15,7 +15,7 @@ export function Navbar() {
     <nav className="border-b bg-background px-4 py-3">
       <div className="flex items-center gap-6">
         <Link href="/" className="font-bold text-lg">
-          SRO App
+          SRO Platform
         </Link>
         <div className="flex gap-4 text-sm">
           {navItems.map((item) => (

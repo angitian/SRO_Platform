@@ -19,6 +19,7 @@ import {
   ParsedScoreRow,
 } from "@/lib/excel-parser";
 import { findMappingByName } from "@/lib/lookup-matrix";
+import { InDevelopmentBanner } from "@/components/kru/in-development-banner";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -301,15 +302,15 @@ export default function GradebookPage() {
             <p className="text-sm text-gray-500 mt-1">
               คณิตศาสตร์ · ป.4 · ปีการศึกษา 2567 · ภาค 1
               {uploadedStudents && (
-                <span className="ml-2 inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
+                <span className="ml-2 inline-flex items-center gap-1 text-xxs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
                   ข้อมูลจาก Excel
                 </span>
               )}
               {!uploadedStudents && apiItems && (
-                <span className="ml-2 inline-flex items-center gap-1 text-[10px] bg-teal-100 text-teal-700 px-1.5 py-0.5 rounded">ข้อมูลจริง</span>
+                <span className="ml-2 inline-flex items-center gap-1 text-xxs bg-teal-100 text-teal-700 px-1.5 py-0.5 rounded">ข้อมูลจริง</span>
               )}
               {!uploadedStudents && !apiItems && !loading && (
-                <span className="ml-2 inline-flex items-center gap-1 text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">ยังไม่มีข้อมูล</span>
+                <span className="ml-2 inline-flex items-center gap-1 text-xxs bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">ยังไม่มีข้อมูล</span>
               )}
             </p>
           </div>
@@ -319,6 +320,12 @@ export default function GradebookPage() {
             <PerformanceBadge score={classOverallAvg} />
           </div>
         </div>
+
+        {/* Top Notice Box: In Development Banner */}
+        <InDevelopmentBanner
+          title="ประกาศแจ้งสถานะระบบ (Development Preview)"
+          message="หน้านี้อยู่ในช่วงระหว่างการเชื่อมโยงระบบประมวลผล (Development Preview) ท่านสามารถเข้าชมตารางคะแนนและโครงสร้างข้อมูลได้ แต่ฟังก์ชันการบันทึกและประมวลผลสรุปคะแนนจริงจะเปิดใช้งานเต็มรูปแบบในเวอร์ชันถัดไป"
+        />
 
         {/* Upload zone */}
         <Card className="border shadow-sm mb-5">
@@ -503,8 +510,8 @@ export default function GradebookPage() {
                       const info = STANDARDS.flatMap(s => s.indicators).find(i => i.number === ind);
                       return (
                         <th key={ind} className="px-2 py-2 text-center font-medium min-w-[80px]">
-                          <div className="font-mono text-[10px] text-teal-600">{ind}</div>
-                          <div className="text-[9px] text-gray-500 font-normal truncate max-w-[72px]">{info?.short_desc}</div>
+                          <div className="font-mono text-xxs text-teal-600">{ind}</div>
+                          <div className="text-3xs text-gray-500 font-normal truncate max-w-[72px]">{info?.short_desc}</div>
                         </th>
                       );
                     })}
@@ -518,7 +525,7 @@ export default function GradebookPage() {
                       <tr key={student.student_id} className="hover:bg-teal-50/30 transition-colors">
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-2">
-                            <div className="w-6 h-6 rounded-full bg-teal-100 flex items-center justify-center text-[10px] font-bold text-teal-700 shrink-0">
+                            <div className="w-6 h-6 rounded-full bg-teal-100 flex items-center justify-center text-xxs font-bold text-teal-700 shrink-0">
                               {student.student_id.startsWith("STD-") ? "●" : student.name[2]}
                             </div>
                             <span className="text-xs text-gray-800 font-medium truncate max-w-[120px]">
@@ -610,7 +617,7 @@ export default function GradebookPage() {
                         const score = student.scores[ind];
                         return (
                           <div key={ind} className={`rounded-lg p-2 text-center ${scoreColor(score)}`}>
-                            <p className="text-[10px] font-mono mb-0.5 opacity-70">{ind}</p>
+                            <p className="text-xxs font-mono mb-0.5 opacity-70">{ind}</p>
                             <p className="text-sm font-bold">{score ?? "—"}</p>
                           </div>
                         );
@@ -649,7 +656,7 @@ export default function GradebookPage() {
                             <span className={`text-sm font-bold ${indAvg >= 80 ? "text-emerald-600" : indAvg >= 60 ? "text-amber-600" : "text-red-500"}`}>
                               {indAvg}
                             </span>
-                            <p className="text-[10px] text-gray-400">เฉลี่ย</p>
+                            <p className="text-xxs text-gray-400">เฉลี่ย</p>
                           </div>
                           <div className="w-24">
                             <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden">
@@ -658,7 +665,7 @@ export default function GradebookPage() {
                                 style={{ width: `${indAvg}%` }}
                               />
                             </div>
-                            <p className="text-[10px] text-gray-400 mt-0.5 text-right">ผ่าน {passCount}/{scores.length}</p>
+                            <p className="text-xxs text-gray-400 mt-0.5 text-right">ผ่าน {passCount}/{scores.length}</p>
                           </div>
                         </div>
                       </div>
