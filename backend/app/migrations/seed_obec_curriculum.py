@@ -26,7 +26,7 @@ from plugins.kru.models import CurriculumStandard
 
 
 def map_grade_to_int(grade_str: str) -> int:
-    """Maps Thai grade level string like ป.1, ม.3 to integer 1-12."""
+    """Maps Thai grade level string like ป.1, ม.3, ม.4-6 to integer 1-12."""
     if not grade_str:
         return 0
     s = grade_str.strip()
@@ -37,6 +37,10 @@ def map_grade_to_int(grade_str: str) -> int:
             pass
     elif s.startswith("ม."):
         try:
+            # Handle "ม.4-6" format by extracting first number
+            if "-" in s:
+                first_grade = s.replace("ม.", "").split("-")[0]
+                return int(first_grade) + 6
             return int(s.replace("ม.", "")) + 6
         except ValueError:
             pass
@@ -48,8 +52,10 @@ def map_subject_area(subject: str) -> str:
     mapping = {
         "คณิตศาสตร์": "mathematics",
         "วิทยาศาสตร์": "science",
+        "วิทยาศาสตร์เพิ่มเติม": "science",
         "ภาษาไทย": "language_arts",
         "สังคมศึกษา": "social_studies",
+        "สังคมศึกษา ศาสนา และวัฒนธรรม": "social_studies",
         "สุขศึกษาและพลศึกษา": "physical_education",
         "พลศึกษา": "physical_education",
         "ศิลปะ": "arts",

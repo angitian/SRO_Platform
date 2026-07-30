@@ -26,11 +26,22 @@ logger = logging.getLogger(__name__)
 
 
 class PluginService:
-    """Service for managing plugins in the database"""
-    
+    """Service for managing plugins in the database.
+
+    Session ownership: The AsyncSession passed to __init__ is borrowed from
+    the caller (typically FastAPI DI). Callers are responsible for closing it
+    via the dependency lifecycle. Use ``close()`` only when PluginService
+    creates its own session internally.
+    """
+
     def __init__(self, db: AsyncSession):
         self.db = db
         self.plugin_manager: Optional[PluginManager] = None
+
+    async def close(self) -> None:
+        """Close the database session if it is still active."""
+        if self.db.is_active:
+            await self.db.close()
     
     async def initialize_plugin_manager(self) -> bool:
         """Initialize plugin manager with registry and loader"""

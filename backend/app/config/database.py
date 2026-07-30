@@ -66,7 +66,7 @@ async def check_database_health() -> dict:
     try:
         async with engine.begin() as conn:
             result = await conn.execute(text("SELECT 1"))
-            await result.fetchone()
+            result.fetchone()
         
         return {
             "status": "healthy",
@@ -82,6 +82,30 @@ async def check_database_health() -> dict:
         }
 
 
+async def _ensure_column(conn, table_name: str, column_name: str, column_def: str):
+    """Idempotently add a column to a table if it doesn't exist (SQLite/PostgreSQL)."""
+    try:
+        if "sqlite" in settings.database_url.lower():
+            result = await conn.execute(text(f"PRAGMA table_info({table_name})"))
+            rows = result.fetchall()
+            if not rows:
+                return  # table doesn't exist yet
+            existing_cols = {row[1] for row in rows}
+            if column_name not in existing_cols:
+                await conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}"))
+                logger.info("Added column %s.%s", table_name, column_name)
+        else:
+            result = await conn.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name=:tbl AND column_name=:col"
+            ), {"tbl": table_name, "col": column_name})
+            if not result.fetchone():
+                await conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}"))
+                logger.info("Added column %s.%s", table_name, column_name)
+    except Exception as exc:
+        logger.warning("ensure_column(%s.%s) skipped: %s", table_name, column_name, exc)
+
+
 async def create_tables():
     """Create all database tables (skip existing ones)"""
     try:
@@ -92,6 +116,14 @@ async def create_tables():
                 await conn.execute(text("PRAGMA busy_timeout=3000"))
                 logger.info("SQLite WAL mode enabled")
             await conn.run_sync(Base.metadata.create_all, checkfirst=True)
+
+            # Idempotent column additions (no Alembic needed for dev DB)
+            await _ensure_column(conn, "documents", "extracted_text", "TEXT")
+            await _ensure_column(conn, "documents", "token_in", "BIGINT")
+            await _ensure_column(conn, "documents", "token_out", "BIGINT")
+            await _ensure_column(conn, "documents", "cost_thb", "FLOAT")
+            await _ensure_column(conn, "teachers", "teacher_code", "VARCHAR(50)")
+            await _ensure_column(conn, "teachers", "academic_rank", "VARCHAR(100)")
         logger.info("Database tables created/verified successfully")
     except Exception as e:
         logger.error(f"Failed to create database tables: {e}")

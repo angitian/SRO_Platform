@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 import asyncio
 
+from fastapi.concurrency import run_in_threadpool
 from .base import PluginMetadata, PluginStatus, PluginType, PluginResult
 
 logger = logging.getLogger(__name__)
@@ -37,8 +38,10 @@ class PluginRegistry:
                 registry_path = Path(self.registry_file)
                 
                 if registry_path.exists():
-                    with open(registry_path, 'r', encoding='utf-8') as f:
-                        self.registry_data = json.load(f)
+                    def _load():
+                        with open(registry_path, 'r', encoding='utf-8') as f:
+                            return json.load(f)
+                    self.registry_data = await run_in_threadpool(_load)
                     
                     logger.info(f"Plugin registry loaded from {self.registry_file}")
                     return PluginResult(
@@ -74,9 +77,11 @@ class PluginRegistry:
             # Update timestamp
             self.registry_data["last_updated"] = datetime.now().isoformat()
             
-            # Save to file
-            with open(registry_path, 'w', encoding='utf-8') as f:
-                json.dump(self.registry_data, f, indent=2, ensure_ascii=False)
+            # Save to file (offload sync I/O to thread pool)
+            def _save():
+                with open(registry_path, 'w', encoding='utf-8') as f:
+                    json.dump(self.registry_data, f, indent=2, ensure_ascii=False)
+            await run_in_threadpool(_save)
             
             logger.debug(f"Plugin registry saved to {self.registry_file}")
             return PluginResult(success=True)
@@ -411,8 +416,10 @@ class PluginRegistry:
             export_file = Path(export_path)
             export_file.parent.mkdir(parents=True, exist_ok=True)
             
-            with open(export_file, 'w', encoding='utf-8') as f:
-                json.dump(export_data, f, indent=2, ensure_ascii=False)
+            def _export():
+                with open(export_file, 'w', encoding='utf-8') as f:
+                    json.dump(export_data, f, indent=2, ensure_ascii=False)
+            await run_in_threadpool(_export)
             
             logger.info(f"Registry exported to {export_path}")
             return PluginResult(
@@ -436,8 +443,10 @@ class PluginRegistry:
                         error=f"Import file {import_path} not found"
                     )
                 
-                with open(import_file, 'r', encoding='utf-8') as f:
-                    import_data = json.load(f)
+                def _import():
+                    with open(import_file, 'r', encoding='utf-8') as f:
+                        return json.load(f)
+                import_data = await run_in_threadpool(_import)
                 
                 if "registry" not in import_data:
                     return PluginResult(

@@ -2,12 +2,18 @@
 Script to drop and recreate KRU tables with String types instead of Enum
 Run this after updating the models to ensure tables match the new schema
 """
+import os
 import asyncio
 from sqlalchemy import text
 from app.config.database import AsyncSessionLocal, engine
 
 async def recreate_kru_tables():
-    """Drop and recreate KRU tables"""
+    """Drop and recreate KRU tables (DESTRUCTIVE RESET)"""
+    if os.getenv("ALLOW_DESTRUCTIVE_RESET") != "true":
+        raise RuntimeError(
+            "SAFETY GUARD TRIGGERED: Running recreate_kru_tables will WIPE ALL KRU DATA! "
+            "If you truly intend to wipe data, set environment variable ALLOW_DESTRUCTIVE_RESET=true"
+        )
     kru_tables = [
         'kru_metadata',
         'curriculum_standards',

@@ -2,7 +2,7 @@
 Document Model for SRO App V2
 """
 
-from sqlalchemy import Column, String, Text, ForeignKey, BigInteger, Enum, Index, CheckConstraint
+from sqlalchemy import Column, String, Text, ForeignKey, BigInteger, Enum, Index, CheckConstraint, Float
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy import JSON
@@ -92,7 +92,31 @@ class Document(BaseModel):
         nullable=True,
         comment="Preview of document content"
     )
-    
+
+    extracted_text = Column(
+        Text,
+        nullable=True,
+        comment="Full text extracted from all pages of the document"
+    )
+
+    token_in = Column(
+        BigInteger,
+        nullable=True,
+        comment="Total prompt tokens used across LLM calls for this document"
+    )
+
+    token_out = Column(
+        BigInteger,
+        nullable=True,
+        comment="Total completion tokens used across LLM calls for this document"
+    )
+
+    cost_thb = Column(
+        Float,
+        nullable=True,
+        comment="Estimated total cost in Thai Baht for LLM processing"
+    )
+
     total_pages = Column(
         BigInteger,
         nullable=True,

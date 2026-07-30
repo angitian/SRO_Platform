@@ -1,0 +1,167 @@
+# SRO Platform V2 Database Schema Blueprint
+**Single Source of Truth for Database Architecture**
+
+This document serves as the authoritative blueprint for the database schema, entity relationships, and core architectural constraints across the SRO Platform V2 codebase.
+
+---
+
+## 🏛️ Core Architectural Rules (กฎเหล็กทางสถาปัตยกรรม)
+
+### 1. Single Teacher Profile Rule (หลักการประวัติครูจุดเดียว)
+* **Principle:** All teacher profile information MUST reside exclusively in the `teachers` table (`backend/plugins/kru/models.py`). The legacy `teacher_profiles` table is DEPRECATED and merged.
+* **Primary Key & Identity:** `teachers.id` (UUID) is the unique primary key referenced by all plugin domain entities (`lesson_plans`, `classrooms`, `score_analysis_reports`, `assessment_items`, `students`, etc.).
+* **User Linkage:** `teachers.user_id` (UUID, UNIQUE, NOT NULL) links 1-to-1 with `users.id`.
+* **Required Attributes:** `teachers` must store both personal identification (`first_name`, `last_name`, `email`, `employee_id`/`teacher_code`, `academic_rank`) and school context (`school_id`, `department`, `subjects`, `academic_levels`).
+
+### 2. Zero-Knowledge Student Rule (หลักความปลอดภัยข้อมูลผู้เรียน Zero-Knowledge)
+* **Principle:** Plaintext Personally Identifiable Information (PII) of students (`first_name`, `last_name`, raw student ID) MUST NEVER be stored, logged, or required in database queries or API payloads.
+* **Encrypted Storage:** Student PII is encrypted on the client side (browser) using Web Crypto API (AES-256-GCM) and saved in `students.encrypted_name` and `students.encrypted_student_id`.
+* **Anonymized Identity:** Database searches and UI representations use `students.anonymized_id` (generated via HMAC-SHA256).
+* **Legacy Columns:** Plaintext columns (`first_name`, `last_name`) in `students` must not be enforced as NOT NULL or queried directly.
+
+### 3. Soft Delete & Scope Filtering Rule (หลักการกรองสิทธิ์และ Soft Delete)
+* **Principle:** Every database query involving exam questions, lesson plans, student scores, and classrooms MUST include:
+  1. Soft delete check: `is_active == True` (or `is_deleted == False`).
+  2. Scope isolation: `teacher_id == current_teacher.id` (or appropriate `school_id` / `classroom_id` scope derived from user context).
+
+---
+
+## 🗄️ Consolidated Table Schemas
+
+### 1. Core User & Teacher Entities
+
+#### `users` (Core Authentication)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique user identifier |
+| `email` | VARCHAR(255) | Unique, Index, NOT NULL | User login email |
+| `username` | VARCHAR(50) | Unique, Index, NOT NULL | User login name |
+| `password_hash` | VARCHAR(255) | NOT NULL | Bcrypt password hash |
+| `full_name` | VARCHAR(100) | NOT NULL | Display name |
+| `role` | VARCHAR(20) | Default='teacher' | `admin`, `school_admin`, `teacher`, `viewer` |
+| `is_active` | BOOLEAN | Default=True | Account active flag |
+| `is_superuser` | BOOLEAN | Default=False | Superuser privilege flag |
+| `created_at` | DATETIME | Default=now() | Creation timestamp |
+
+#### `teachers` (Consolidated Teacher Profile - Single Source of Truth)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique teacher identifier |
+| `user_id` | UUID | FK -> `users.id`, Unique, NOT NULL | 1-to-1 user linkage |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | Associated school ID |
+| `first_name` | VARCHAR(100) | NOT NULL | Teacher first name |
+| `last_name` | VARCHAR(100) | NOT NULL | Teacher last name |
+| `email` | VARCHAR(255) | Unique, NOT NULL | Contact email |
+| `employee_id` | VARCHAR(50) | Unique | Teacher / Civil servant code |
+| `teacher_code` | VARCHAR(50) | Index | Alias for civil servant code |
+| `department` | VARCHAR(100) | Nullable | Subject department |
+| `academic_rank` | VARCHAR(100) | Nullable | Academic rank (วิทยฐานะ) |
+| `subjects` | JSON | Nullable | Array of subjects taught |
+| `academic_levels` | JSON | Nullable | Array of academic levels taught |
+| `years_of_experience` | INTEGER | Nullable | Teaching experience in years |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+| `created_at` | DATETIME | Default=now() | Creation timestamp |
+
+#### `schools` (School Context & Compliance)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique school identifier |
+| `name` | VARCHAR(255) | NOT NULL | School name |
+| `code` | VARCHAR(50) | Unique, Index | 10-digit SMIS school ID |
+| `school_mode_enabled` | BOOLEAN | Default=False | RLS / School mode flag |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+---
+
+### 2. Student & Performance Entities (Zero-Knowledge Privacy)
+
+#### `students` (Student Records)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique record ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School reference |
+| `teacher_id` | UUID | FK -> `teachers.id`, Index | Primary teacher reference |
+| `anonymized_id` | VARCHAR(50) | Unique, Index, NOT NULL | HMAC-SHA256 anonymized ID |
+| `encrypted_name` | TEXT | Nullable | Client-side AES-256-GCM name |
+| `encrypted_student_id` | TEXT | Nullable | Client-side AES-256-GCM student ID |
+| `encryption_key_version` | INTEGER | Default=1 | Key version |
+| `grade_level` | INTEGER | NOT NULL | Grade level (1-12) |
+| `classroom` | VARCHAR(20) | NOT NULL | Classroom token (e.g. ป.4/1) |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+#### `student_performances` (Assessment Outcomes)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique score record ID |
+| `student_id` | UUID | FK -> `students.id`, NOT NULL | Student reference |
+| `lesson_plan_id` | UUID | FK -> `lesson_plans.id` | Associated lesson plan |
+| `assessment_item_id` | UUID | FK -> `assessment_items.id` | Associated exam question |
+| `score` | FLOAT | NOT NULL | Achieved score |
+| `max_score` | FLOAT | NOT NULL | Maximum score |
+| `percentage` | FLOAT | NOT NULL | Percentage score |
+| `performance_level` | VARCHAR(20) | NOT NULL | Needs Improvement / Fair / Good / Excellent |
+| `composite_token` | VARCHAR(50) | Index, NOT NULL | De-anonymized query token |
+| `grade_level` | INTEGER | Index | Plaintext grade level for analytics |
+| `classroom_token` | VARCHAR(20) | Index | Plaintext classroom for analytics |
+| `academic_year` | VARCHAR(10) | Index | Academic year |
+| `subject_code` | VARCHAR(20) | Index | Subject area code |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+---
+
+### 3. Kru Workspace & Content Entities
+
+#### `classrooms` (Classroom Definitions)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique classroom ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School reference |
+| `teacher_id` | UUID | FK -> `teachers.id`, NOT NULL | Assigned teacher |
+| `name` | VARCHAR(100) | NOT NULL | Room name (e.g., "ม.1/1") |
+| `grade_level` | INTEGER | NOT NULL | Grade level (1-12) |
+| `semester` | VARCHAR(20) | NOT NULL | Semester (e.g. "1") |
+| `academic_year` | VARCHAR(10) | NOT NULL | Academic year (e.g. "2567") |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+#### `lesson_plans` (Lesson Plans)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique plan ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School reference |
+| `teacher_id` | UUID | FK -> `teachers.id`, NOT NULL | Creator teacher |
+| `academic_context_id` | UUID | FK -> `academic_contexts.id` | Academic context |
+| `title` | VARCHAR(500) | NOT NULL | Plan title |
+| `subject_area` | VARCHAR(100) | NOT NULL | Subject area |
+| `grade_level` | INTEGER | NOT NULL | Grade level |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+#### `assessment_items` (Exam Questions)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Unique question ID |
+| `teacher_id` | UUID | FK -> `teachers.id`, Index | Creator teacher |
+| `question_body` | TEXT | NOT NULL | Question text |
+| `question_type_v2` | VARCHAR(30) | Default='multiple_choice' | Type |
+| `choices` | JSON | Nullable | Options JSON |
+| `correct_answer` | TEXT | Nullable | Correct answer key |
+| `bloom_level` | VARCHAR(30) | Index | Bloom's taxonomy level |
+| `obec_indicators` | JSON | Nullable | OBEC indicator codes |
+| `is_active` | BOOLEAN | Default=True | Status flag |
+
+---
+
+## 🔄 Foreign Key Matrix & Dependency Flow
+
+```mermaid
+erDiagram
+    users ||--o| teachers : "1-to-1 user_id"
+    schools ||--o{ teachers : "1-to-many school_id"
+    teachers ||--o{ classrooms : "manages"
+    teachers ||--o{ lesson_plans : "creates"
+    teachers ||--o{ assessment_items : "creates"
+    teachers ||--o{ students : "advises"
+    classrooms ||--o{ classroom_subjects : "contains"
+    students ||--o{ student_performances : "achieves"
+    lesson_plans ||--o{ assessment_items : "contains"
+    assessment_items ||--o{ student_performances : "evaluated_by"
+```

@@ -219,3 +219,7 @@ async def run_extraction(run_id: str, db: AsyncSession):
         logger.error(f"Extraction run {run_id} failed: {str(e)}", exc_info=True)
         run.mark_failed(str(e))
         await db.commit()
+    finally:
+        # Ensure session is closed to prevent connection leaks
+        if db.is_active:
+            await db.close()

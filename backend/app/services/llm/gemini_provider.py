@@ -114,7 +114,7 @@ class GeminiProvider(LLMProvider):
         self,
         url: str,
         request_body: Dict[str, Any],
-        timeout: float = 60.0,
+        timeout: float = 30.0,
     ) -> Dict[str, Any]:
         """
         POST to Gemini API with exponential backoff retry on transient errors
@@ -162,7 +162,7 @@ class GeminiProvider(LLMProvider):
     async def chat(
         self,
         messages: List[Dict[str, str]],
-        timeout: float = 60.0,
+        timeout: float = 30.0,
         max_output_tokens: int = 2000,
         temperature: float = 0.7,
     ) -> str:

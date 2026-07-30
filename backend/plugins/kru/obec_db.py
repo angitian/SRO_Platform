@@ -37,7 +37,7 @@ def _map_subject_area(value: Optional[str]) -> str:
         "geo": "สังคมศึกษา",
         "sport": "สุขศึกษาและพลศึกษา",
         "art": "ศิลปะ",
-        "legion": "สังคมศึกษา",
+        "legion": "สังคมศึกษา ศาสนา และวัฒนธรรม",
         "stem": "การงานอาชีพและเทคโนโลยี",
         # full English enum values
         "mathematics": "คณิตศาสตร์",
@@ -136,12 +136,16 @@ def get_indicators(
                    MIN(c.core_content) AS core_content_all,
                    MIN(c.technical_keywords) AS technical_keywords,
                    MIN(c.math_equations) AS math_equations,
+                   MIN(s.description) AS standard_description,
                    CASE WHEN MIN(c.core_content) IS NOT NULL AND MIN(c.core_content) != '' THEN 1 ELSE 0 END AS has_content
             FROM indicators i
             LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
                 AND i.subject_area = c.subject_area
                 AND i.grade_level = c.grade_level
                 AND i.curriculum_year = c.curriculum_year
+            LEFT JOIN standards s ON i.standard_code = s.standard_code
+                AND i.subject_area = s.subject_area
+                AND i.curriculum_year = s.curriculum_year
         """
         if where_clauses:
             sql += " WHERE " + " AND ".join(where_clauses)
@@ -227,12 +231,16 @@ def get_indicator_by_group_ids(
                MIN(c.main_topic) AS main_topics,
                MIN(c.core_content) AS core_content_all,
                MIN(c.technical_keywords) AS technical_keywords,
-               MIN(c.math_equations) AS math_equations
+               MIN(c.math_equations) AS math_equations,
+               MIN(s.description) AS standard_description
         FROM indicators i
         LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
             AND i.subject_area = c.subject_area
             AND i.grade_level = c.grade_level
             AND i.curriculum_year = c.curriculum_year
+        LEFT JOIN standards s ON i.standard_code = s.standard_code
+            AND i.subject_area = s.subject_area
+            AND i.curriculum_year = s.curriculum_year
         WHERE i.indicator_group_id IN ({placeholders})
         GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
                  i.standard_code, i.strand_name, i.indicator_number, i.indicator_description
@@ -261,12 +269,16 @@ def get_indicator_by_codes(
                MIN(c.main_topic) AS main_topics,
                MIN(c.core_content) AS core_content_all,
                MIN(c.technical_keywords) AS technical_keywords,
-               MIN(c.math_equations) AS math_equations
+               MIN(c.math_equations) AS math_equations,
+               MIN(s.description) AS standard_description
         FROM indicators i
         LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
             AND i.subject_area = c.subject_area
             AND i.grade_level = c.grade_level
             AND i.curriculum_year = c.curriculum_year
+        LEFT JOIN standards s ON i.standard_code = s.standard_code
+            AND i.subject_area = s.subject_area
+            AND i.curriculum_year = s.curriculum_year
         WHERE i.indicator_number IN ({placeholders})
         GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
                  i.standard_code, i.strand_name, i.indicator_number, i.indicator_description

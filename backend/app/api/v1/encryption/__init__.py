@@ -2,6 +2,7 @@
 Encryption API Router for Key Management
 """
 import base64
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -80,6 +81,53 @@ async def generate_teacher_key(
 
 class VerifyKeyRequest(BaseModel):
     key_b64: str
+    key_version: Optional[int] = None
+
+
+class RegisterKeyRequest(BaseModel):
+    key_b64: str
+    key_version: int
+
+
+@router.post("/teacher-key/register")
+async def register_teacher_key(
+    body: RegisterKeyRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Register or save an externally generated key with a specific version"""
+    result = await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
+    teacher = result.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(404, "Teacher profile not found")
+
+    key = base64.b64decode(body.key_b64)
+    key_hash = encryption_service.hash_key(key)
+
+    # Check if a key for this version already exists
+    ver_result = await db.execute(
+        select(TeacherEncryptionKey)
+        .where(
+            TeacherEncryptionKey.teacher_id == teacher.id,
+            TeacherEncryptionKey.key_version == body.key_version
+        )
+    )
+    existing_key = ver_result.scalar_one_or_none()
+    if existing_key:
+        existing_key.key_hash = key_hash
+        existing_key.is_active = True
+    else:
+        new_key = TeacherEncryptionKey(
+            teacher_id=teacher.id,
+            key_hash=key_hash,
+            key_version=body.key_version,
+            is_active=True,
+            created_by=current_user.id
+        )
+        db.add(new_key)
+    
+    await db.commit()
+    return {"success": True, "key_version": body.key_version}
 
 
 @router.post("/teacher-key/verify")
@@ -88,24 +136,29 @@ async def verify_teacher_key(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Verify if key is valid for current teacher"""
+    """Verify if key is valid for current teacher across active key versions"""
     result = await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
     teacher = result.scalar_one_or_none()
     if not teacher:
         raise HTTPException(404, "Teacher profile not found")
 
     key = base64.b64decode(body.key_b64)
-    result = await db.execute(
-        select(TeacherEncryptionKey).where(
-            TeacherEncryptionKey.teacher_id == teacher.id,
-            TeacherEncryptionKey.is_active == True
-        )
+    
+    # Query keys for this teacher
+    query = select(TeacherEncryptionKey).where(
+        TeacherEncryptionKey.teacher_id == teacher.id
     )
-    active_key = result.scalar_one_or_none()
-    if not active_key:
-        raise HTTPException(404, "No active key for this teacher")
-    return {"valid": encryption_service.verify_key(key, active_key.key_hash),
-            "key_version": active_key.key_version}
+    if body.key_version is not None:
+        query = query.where(TeacherEncryptionKey.key_version == body.key_version)
+
+    ver_result = await db.execute(query)
+    active_keys = ver_result.scalars().all()
+
+    for active_key in active_keys:
+        if encryption_service.verify_key(key, active_key.key_hash):
+            return {"valid": True, "key_version": active_key.key_version}
+
+    return {"valid": False, "key_version": None}
 
 
 # ========== SCHOOL KEY (School Mode) ==========

@@ -54,6 +54,13 @@ class AssessmentType(str, Enum):
     PERFORMANCE_TASK = "performance_task"
 
 
+class AssessmentSourceType(str, Enum):
+    """Assessment source type enumeration"""
+    LESSON_PLAN = "lesson_plan"
+    EXAM = "exam"
+    MANUAL = "manual"
+
+
 class LearningOutcomeLevel(str, Enum):
     """Learning outcome level based on Bloom's taxonomy"""
     REMEMBER = "remember"
@@ -114,7 +121,9 @@ class Teacher(Base):
     last_name = Column(String(100), nullable=False)
     email = Column(String(255), unique=True, nullable=False)
     employee_id = Column(String(50), unique=True)
+    teacher_code = Column(String(50), index=True, nullable=True)
     department = Column(String(100))
+    academic_rank = Column(String(100), nullable=True)
     subjects = Column(JSON)  # List of subjects taught
     academic_levels = Column(JSON)  # List of academic levels taught
     years_of_experience = Column(Integer)
@@ -126,11 +135,19 @@ class Teacher(Base):
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
     # Relationships
+    user = relationship("User", back_populates="teacher", uselist=False)
     school = relationship("School", back_populates="teachers")
     lesson_plans = relationship("LessonPlan", back_populates="teacher")
     assessment_items = relationship("AssessmentItem", back_populates="teacher")
     classroom_assignments = relationship("TeacherClassroomAssignment", back_populates="teacher", cascade="all, delete-orphan")
     encryption_keys = relationship("TeacherEncryptionKey", back_populates="teacher", cascade="all, delete-orphan")
+
+    @property
+    def full_name(self) -> str:
+        """Helper property to return full name"""
+        if self.first_name and self.last_name:
+            return f"{self.first_name} {self.last_name}".strip()
+        return self.first_name or self.last_name or ""
 
 
 class AcademicContext(Base):
@@ -349,6 +366,7 @@ class AssessmentItem(Base):
     # ── Pipeline Audit Fields ─────────────────────────────────────
     parser_pipeline_version = Column(String(30), default="atomic-v1.0.0", nullable=True)
     extraction_batch_id = Column(UUID(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), nullable=True)
+    source_type = Column(String(30), default="manual", nullable=False, index=True)  # lesson_plan, exam, manual
     ai_confidence_score = Column(Numeric(4, 3), nullable=True)
     raw_extracted_json = Column(JSON, nullable=True)  # JSONB in PostgreSQL via migration
     review_status = Column(String(20), default="pending_review", index=True, nullable=False)
@@ -371,16 +389,16 @@ class Student(Base):
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"))
-    student_id = Column(String(50), unique=True, nullable=False)
-    first_name = Column(String(100), nullable=False)
-    last_name = Column(String(100), nullable=False)
+    student_id = Column(String(50), unique=True, nullable=True)
+    first_name = Column(String(100), nullable=True)
+    last_name = Column(String(100), nullable=True)
     date_of_birth = Column(DateTime(timezone=True))
     gender = Column(String(10))
     grade_level = Column(Integer)
     classroom = Column(String(20))
 
     # Encryption / Anonymization fields
-    anonymized_id = Column(String(50), nullable=True, unique=True)
+    anonymized_id = Column(String(50), nullable=True, unique=True, index=True)
     encrypted_name = Column(Text, nullable=True)
     encrypted_student_id = Column(Text, nullable=True)
     encryption_key_version = Column(Integer, nullable=True, server_default='1')
@@ -468,6 +486,34 @@ class StudentPerformance(Base):
     learning_objective = relationship("LearningObjective", back_populates="student_performances")
 
 
+class ScoreAnalysisReport(Base):
+    """Persistent score analysis report card (history of score uploads + analytics)."""
+    __tablename__ = "score_analysis_reports"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=False, index=True)
+    exam_batch_id = Column(UUID(as_uuid=True), ForeignKey("exam_batches.id", ondelete="SET NULL"), nullable=True, index=True)
+    classroom_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    academic_context_id = Column(UUID(as_uuid=True), ForeignKey("academic_contexts.id", ondelete="SET NULL"), nullable=True, index=True)
+    classroom_name = Column(String(50), nullable=True)
+    academic_year = Column(String(10), nullable=True)
+
+    title = Column(String(300), nullable=False)
+    source_filename = Column(String(500), nullable=True)
+    saved_count = Column(Integer, default=0)
+
+    # Analytics snapshot stored as JSON
+    statistics_json = Column(JSON, nullable=True)
+    grouping_json = Column(JSON, nullable=True)
+    item_analysis_json = Column(JSON, nullable=True)
+    records_json = Column(JSON, nullable=True)
+    ai_diagnostic_json = Column(JSON, nullable=True)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 class KRUSRORelationship(Base):
     """KRU-specific SRO relationships"""
     __tablename__ = "kru_sro_relationships"
@@ -483,7 +529,7 @@ class KRUSRORelationship(Base):
     relationship_strength = Column(Float)  # 0.0-1.0 confidence
     
     # Educational context
-    academic_context_id = Column(UUID(as_uuid=True), ForeignKey("academic_contexts.id"))
+    academic_context_id = Column(UUID(as_uuid=True), ForeignKey("academic_contexts.id"), index=True)
     subject_area = Column(String(100))  # Changed from Enum to String to support custom values
     academic_level = Column(String(50))  # Changed from Enum to String to support custom values
     
@@ -713,7 +759,7 @@ class ExamBatch(Base):
     source_filename = Column(String(500), nullable=False)
     document_id = Column(UUID(as_uuid=True), nullable=True)
     lesson_plan_id = Column(UUID(as_uuid=True), nullable=True)
-    teacher_id = Column(UUID(as_uuid=True), nullable=True)
+    teacher_id = Column(UUID(as_uuid=True), nullable=True)  # Stores User.id, NOT Teacher.id
     status = Column(String(30), default="pending", nullable=False, index=True)
     pipeline_version = Column(String(30), default="spatial-graph-v1.0.0", nullable=True)
     layout_type = Column(String(30), nullable=True)

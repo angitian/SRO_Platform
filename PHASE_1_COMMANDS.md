@@ -83,7 +83,7 @@
 3. .env.example:
 - สร้าง template สำหรับ environment variables
 - รวมค่าที่จำเป็นทั้งหมด (API keys, PostgreSQL connection, etc.)
-- กำหนดค่า PostgreSQL: host=localhost, port=5432, user=postgres, password=pump1979
+- กำหนดค่า PostgreSQL: host=localhost, port=5432, user=postgres, password=YOUR_PASSWORD_HERE
 ```
 
 ### ✅ คำสั่งที่ 1.3: สร้าง Dependencies Files
@@ -244,7 +244,7 @@
 
 1. เริ่มต้น Alembic:
 - รัน alembic init alembic
-- ตั้งค่า alembic.ini สำหรับ PostgreSQL connection: postgresql://postgres:pump1979@localhost:5432/sro_app
+- ตั้งค่า alembic.ini สำหรับ PostgreSQL connection: postgresql://postgres:YOUR_PASSWORD_HERE@localhost:5432/sro_app
 - สร้าง alembic/env.py สำหรับ async PostgreSQL support (ตาม v.2 architecture)
 - สร้าง migration scripts สำหรับ PostgreSQL
 

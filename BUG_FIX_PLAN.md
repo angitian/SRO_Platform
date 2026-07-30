@@ -123,7 +123,7 @@ backend:
   ports:
     - "8000:8000"
   environment:
-    DATABASE_URL: postgresql://postgres:pump1979@postgresql:5432/sro_app
+    DATABASE_URL: postgresql://postgres:YOUR_PASSWORD_HERE@postgresql:5432/sro_app
   depends_on:
     postgresql:
       condition: service_healthy
@@ -306,7 +306,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 1. สร้าง `frontend/.env.production.example` (ไม่มี password)
 2. เพิ่ม `frontend/.env.production` ใน `.gitignore`
 3. `git rm --cached frontend/.env.production`
-4. **สำคัญ:** rotate password จริง (ไม่ใช่ pump1979 อีกต่อไป) เพราะ leak ใน git history แล้ว
+4. **สำคัญ:** rotate password จริง (ไม่ใช่ YOUR_PASSWORD_HERE อีกต่อไป) เพราะ leak ใน git history แล้ว
 5. ใช้ Docker secrets / env file แยกใน production
 
 ```gitignore

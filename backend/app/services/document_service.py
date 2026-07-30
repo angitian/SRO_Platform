@@ -11,6 +11,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from fastapi import HTTPException, status, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from ..models.document import Document, ProcessingStatus
 from ..models.project import Project
@@ -223,7 +224,7 @@ class DocumentService:
                     Document.project_id == project_uuid,
                     Document.file_hash == file_hash,
                     Document.is_deleted == False
-                )
+                ).limit(1)
             )
             existing = existing_doc.scalar_one_or_none()
             if existing:
@@ -244,9 +245,11 @@ class DocumentService:
         unique_filename = f"{uuid.uuid4()}{file_extension}"
         file_path = os.path.join(self.upload_dir, unique_filename)
         
-        # Save file
-        with open(file_path, "wb") as f:
-            f.write(file_content)
+        # Save file (offload sync I/O to thread pool to avoid blocking event loop)
+        def _write_file(path: str, content: bytes) -> None:
+            with open(path, "wb") as f:
+                f.write(content)
+        await run_in_threadpool(_write_file, file_path, file_content)
         
         # Create document record
         db_document = Document(

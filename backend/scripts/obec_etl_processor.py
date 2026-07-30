@@ -50,7 +50,7 @@ FILE_REGISTRY = {
     },
     "math 2560_cleaned.xlsx":    {"subject_area": "คณิตศาสตร์",      "curriculum_year": 2560},
     "science 2560_cleaned.xlsx": {"subject_area": "วิทยาศาสตร์",      "curriculum_year": 2560},
-    "geo 2560_cleaned.xlsx":     {"subject_area": "สังคมศึกษา",        "curriculum_year": 2560},
+    "geo 2560_cleaned.xlsx":     {"subject_area": "ภูมิศาสตร์",        "curriculum_year": 2560},
     "thai 2551_cleaned.xlsx":    {"subject_area": "ภาษาไทย",           "curriculum_year": 2551},
     "eng 2551_cleaned.xlsx":     {"subject_area": "ภาษาต่างประเทศ",    "curriculum_year": 2551},
     "art 2551_cleaned.xlsx":     {"subject_area": "ศิลปะ",             "curriculum_year": 2551},
@@ -159,11 +159,24 @@ def remap_indicators(records: List[Dict], gid_mapping: Dict[str, List[str]]) -> 
 def expand_and_remap_core_content(records: List[Dict], gid_mapping: Dict[str, List[str]]) -> List[Dict]:
     """
     Expand comma-separated indicator_group_ids and remap each old id to its unique new ids.
+    This ensures that core_content rows with comma-separated GIDs are properly expanded
+    so each indicator gets its core_content.
     """
     expanded: List[Dict] = []
+    expanded_count = 0
+    original_count = len(records)
+    
     for r in records:
-        raw_gids = str(r.get("indicator_group_id") or "").split(",")
+        raw_gid = r.get("indicator_group_id")
+        if not raw_gid:
+            # Keep row without GID as-is
+            expanded.append(r)
+            continue
+            
+        # Split comma-separated GIDs
+        raw_gids = str(raw_gid).split(",")
         new_gids: set = set()
+        
         for gid in raw_gids:
             gid = normalize_gid(gid)
             if not gid:
@@ -172,14 +185,21 @@ def expand_and_remap_core_content(records: List[Dict], gid_mapping: Dict[str, Li
                 new_gids.update(gid_mapping[gid])
             else:
                 new_gids.add(gid)
+        
         if not new_gids:
             # Keep original row if no valid GID found
             expanded.append(r)
             continue
+            
+        # Expand row for each new GID
         for new_gid in sorted(new_gids):
             new_row = dict(r)
             new_row["indicator_group_id"] = new_gid
             expanded.append(new_row)
+            expanded_count += 1
+    
+    log.info("    Core content expansion: %d → %d rows (expanded %d times)", 
+             original_count, len(expanded), expanded_count)
     return expanded
 
 
@@ -348,7 +368,14 @@ GROUP BY
 # ---------------------------------------------------------------------------
 
 def _safe_str(v: Any) -> Optional[str]:
-    return str(v).strip() if v is not None and str(v).strip() else None
+    """Convert value to string, handling 'nan', '-', and empty values as None."""
+    if v is None:
+        return None
+    s = str(v).strip()
+    # Handle 'nan', '-', and empty strings as None
+    if not s or s.lower() in ('nan', '-', 'none', 'null'):
+        return None
+    return s
 
 
 def insert_indicators(cur: sqlite3.Cursor, records: List[Dict], meta: Dict) -> int:
@@ -582,6 +609,72 @@ def process_subject_file(wb: Any, cur: sqlite3.Cursor, fname: str, meta: Dict) -
 
 
 # ---------------------------------------------------------------------------
+# Data Quality Check
+# ---------------------------------------------------------------------------
+
+def check_data_completeness(cur: sqlite3.Cursor) -> None:
+    """
+    Check data completeness: ensure indicators have core_content where expected.
+    Report percentage of indicators with core_content by subject and grade.
+    """
+    log.info("="*60)
+    log.info("DATA COMPLETENESS CHECK")
+    log.info("="*60)
+    
+    # Overall statistics
+    cur.execute("""
+        SELECT 
+            COUNT(DISTINCT i.id) as total_indicators,
+            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN i.id END) as with_content
+        FROM indicators i
+        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+    """)
+    total, with_content = cur.fetchone()
+    completeness = (with_content / total * 100) if total > 0 else 0
+    log.info("Overall: %d/%d indicators have core_content (%.1f%%)", 
+             with_content, total, completeness)
+    
+    # By subject
+    cur.execute("""
+        SELECT 
+            i.subject_area,
+            COUNT(DISTINCT i.id) as total_indicators,
+            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN i.id END) as with_content
+        FROM indicators i
+        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+        GROUP BY i.subject_area
+        ORDER BY i.subject_area
+    """)
+    
+    log.info("\nBy Subject:")
+    for subject, total, with_content in cur.fetchall():
+        completeness = (with_content / total * 100) if total > 0 else 0
+        status = "✅" if completeness >= 90 else "⚠️" if completeness >= 70 else "❌"
+        log.info("  %s %s: %d/%d (%.1f%%)", status, subject, with_content, total, completeness)
+    
+    # By grade for foreign language (the problematic subject)
+    cur.execute("""
+        SELECT 
+            i.grade_level,
+            COUNT(DISTINCT i.id) as total_indicators,
+            COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN i.id END) as with_content
+        FROM indicators i
+        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+        WHERE i.subject_area = 'ภาษาต่างประเทศ'
+        GROUP BY i.grade_level
+        ORDER BY i.grade_level
+    """)
+    
+    log.info("\nForeign Language by Grade:")
+    for grade, total, with_content in cur.fetchall():
+        completeness = (with_content / total * 100) if total > 0 else 0
+        status = "✅" if completeness >= 90 else "⚠️" if completeness >= 70 else "❌"
+        log.info("  %s %s: %d/%d (%.1f%%)", status, grade, with_content, total, completeness)
+    
+    log.info("="*60)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -620,6 +713,9 @@ def run(obec_dir: Path, db_path: Path) -> None:
     cur.executescript(DDL_VIEW)
     con.commit()
     log.info("View v_indicator_full created.")
+
+    # Check data completeness
+    check_data_completeness(cur)
 
     # Summary
     for tbl in ("indicators", "core_content", "standards",

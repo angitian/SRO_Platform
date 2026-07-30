@@ -65,15 +65,15 @@ class ExtractionRun(BaseModel):
     provider = Column(
         Enum(ProviderType),
         nullable=False,
-        default=ProviderType.OLLAMA,
+        default=ProviderType.GEMINI,
         index=True,
-        comment="LLM provider used (openai, ollama, custom)"
+        comment="LLM provider used (openai, ollama, custom, gemini)"
     )
     
     model = Column(
         String(100),
         nullable=False,
-        default="llama3.2:3b",
+        default="gemini-2.5-flash-lite",
         comment="Model name used for extraction"
     )
     

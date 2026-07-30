@@ -8,6 +8,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
 
 import io
+import re
 import logging
 from typing import Dict, List, Optional, Any, Tuple, Union
 from datetime import datetime, timezone
@@ -18,6 +19,34 @@ import mimetypes
 from .schemas import validate_lesson_plan_content
 
 logger = logging.getLogger(__name__)
+
+
+def format_extracted_document_text(raw_text: str) -> str:
+    """Clean and format raw extracted document text for storage.
+
+    Removes layout coordinate tags, question-area markers, image tags,
+    and collapses excessive blank lines while preserving original newline structure.
+    """
+    if not raw_text:
+        return ""
+
+    # Remove layout coordinate tags: [R1C1], [R2C1], [R3C2], ...
+    cleaned = re.sub(r'\[R\d+C\d+\]', '', raw_text)
+
+    # Remove question-area / header / footer markers
+    cleaned = re.sub(r'\[(QUESTION_AREA|HEADER|FOOTER)\]', '', cleaned)
+
+    # Remove image tags: [IMAGE] and [[IMAGE:img_...]]
+    cleaned = re.sub(r'\[IMAGE\]', '', cleaned)
+    cleaned = re.sub(r'\[\[IMAGE:[a-zA-Z0-9_]+\]\]', '', cleaned)
+
+    # Collapse 3+ consecutive newlines into 2
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+
+    # Strip trailing whitespace from each line
+    formatted_lines = [line.rstrip() for line in cleaned.split('\n')]
+
+    return '\n'.join(formatted_lines).strip()
 
 
 def extract_text_from_bytes(content: bytes, filename: str) -> str:

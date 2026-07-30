@@ -12,6 +12,7 @@ class ProviderType(str, enum.Enum):
     OPENAI = "openai"
     OLLAMA = "ollama"
     CUSTOM = "custom"
+    GEMINI = "gemini"
 
 
 class PluginType(str, enum.Enum):
@@ -27,8 +28,8 @@ class UserPluginSettingBase(BaseModel):
     plugin_type: PluginType = Field(..., description="Plugin type")
     is_enabled: bool = Field(default=True, description="Whether this plugin is enabled")
     is_default: bool = Field(default=False, description="Whether this is the default plugin")
-    provider: ProviderType = Field(default=ProviderType.OLLAMA, description="LLM provider")
-    model: str = Field(default="llama3.2:3b", description="Model name")
+    provider: ProviderType = Field(default=ProviderType.GEMINI, description="LLM provider")
+    model: str = Field(default="gemini-2.5-flash-lite", description="Model name")
     base_url: Optional[str] = Field(None, description="Base URL for the provider API")
     extra_config: Optional[Dict[str, Any]] = Field(default=None, description="Additional configuration")
 
@@ -72,4 +73,4 @@ class OnboardingSubmit(BaseModel):
     """Schema for onboarding submission"""
     persona: str = Field(..., description="User's persona (teacher, researcher, both)")
     enabled_plugins: list[PluginType] = Field(..., description="Plugins to enable")
-    default_provider: ProviderType = Field(default=ProviderType.OLLAMA, description="Default LLM provider")
+    default_provider: ProviderType = Field(default=ProviderType.GEMINI, description="Default LLM provider")

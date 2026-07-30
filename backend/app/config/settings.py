@@ -3,7 +3,8 @@ Application Settings Configuration using Pydantic Settings
 """
 
 from pydantic_settings import BaseSettings
-from typing import Optional
+from typing import Optional, List
+from pydantic import field_validator
 
 
 class Settings(BaseSettings):
@@ -19,7 +20,7 @@ class Settings(BaseSettings):
     database_host: str = "localhost"
     database_port: int = 5432
     database_user: str = "postgres"
-    database_password: str = "pump1979"
+    database_password: Optional[str] = None
     database_name: str = "sro_app"
     
     # Database Pool Settings
@@ -57,13 +58,27 @@ class Settings(BaseSettings):
     tpm_window_seconds: int = 60
     
     # Security Settings
-    secret_key: str = "your-secret-key-change-in-production"
-    platform_master_salt: str = "default-salt-change-in-production"
+    secret_key: Optional[str] = None
+    platform_master_salt: Optional[str] = None
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 480
     
     # CORS Settings
-    allowed_origins: list = ["http://localhost:3000"]
+    allowed_origins: List[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3005",
+        "http://127.0.0.1:3005",
+        "http://localhost:51097",
+        "http://127.0.0.1:51097",
+    ]
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def parse_allowed_origins(cls, v):
+        if isinstance(v, str):
+            return [origin.strip() for origin in v.split(",") if origin.strip()]
+        return v
     
     # Logging Settings
     log_level: str = "INFO"

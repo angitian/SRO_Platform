@@ -11,7 +11,20 @@ from fastapi import HTTPException, status
 from ..models.user import User
 from ..schemas.user import UserUpdate
 
-logger = logging.getLogger(__name__)
+from uuid import UUID
+
+
+def _to_uuid(val: Any) -> UUID:
+    """Safely convert string or UUID instance to UUID object."""
+    if isinstance(val, UUID):
+        return val
+    try:
+        return UUID(str(val))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID format"
+        )
 
 
 class UserService:
@@ -83,18 +96,9 @@ class UserService:
             }
         }
     
-    async def get_user_by_id(self, user_id: str) -> Dict[str, Any]:
+    async def get_user_by_id(self, user_id: Any) -> Dict[str, Any]:
         """Get user by ID"""
-        
-        from uuid import UUID
-        
-        try:
-            user_uuid = UUID(user_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID format"
-            )
+        user_uuid = _to_uuid(user_id)
         
         user = await self.db.execute(
             select(User).where(
@@ -129,16 +133,7 @@ class UserService:
         current_user_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Update user information"""
-        
-        from uuid import UUID
-        
-        try:
-            user_uuid = UUID(user_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID format"
-            )
+        user_uuid = _to_uuid(user_id)
         
         # Get user
         user = await self.db.execute(
@@ -215,16 +210,7 @@ class UserService:
     
     async def delete_user(self, user_id: str) -> Dict[str, Any]:
         """Soft delete user"""
-        
-        from uuid import UUID
-        
-        try:
-            user_uuid = UUID(user_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID format"
-            )
+        user_uuid = _to_uuid(user_id)
         
         user = await self.db.execute(
             select(User).where(
@@ -264,16 +250,7 @@ class UserService:
     
     async def get_user_statistics(self, user_id: str) -> Dict[str, Any]:
         """Get user statistics"""
-        
-        from uuid import UUID
-        
-        try:
-            user_uuid = UUID(user_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID format"
-            )
+        user_uuid = _to_uuid(user_id)
         
         # Get project count
         from ..models.project import Project

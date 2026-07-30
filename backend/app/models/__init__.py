@@ -12,7 +12,7 @@ from .entity import Entity
 from .knowledge_graph import KnowledgeGraph
 from .extraction_run import ExtractionRun
 from .user_plugin_setting import UserPluginSetting
-from .teacher_profile import TeacherProfile
+from plugins.kru.models import Teacher
 
 __all__ = [
     "Base",
@@ -25,5 +25,5 @@ __all__ = [
     "KnowledgeGraph",
     "ExtractionRun",
     "UserPluginSetting",
-    "TeacherProfile",
+    "Teacher",
 ]

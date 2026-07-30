@@ -28,7 +28,7 @@ async def check_curriculum_alignment(
 ) -> dict:
     """Check if lesson plan aligns with curriculum standards"""
     school_result = await db.execute(
-        select(School).where(School.id == school_id)
+        select(School).where((School.id == school_id) & (School.is_active == True))
     )
     school = school_result.scalar_one_or_none()
     preferred_bodies = school.default_standards if school else ["OBEC", "MOE"]
@@ -44,6 +44,7 @@ async def check_curriculum_alignment(
 
     std_result = await db.execute(
         select(CurriculumStandard).where(
+            CurriculumStandard.is_active == True,
             CurriculumStandard.standard_body.in_(preferred_bodies),
             CurriculumStandard.subject_area == subject_area if subject_area else True,
             CurriculumStandard.grade_level == grade_level if grade_level else True

@@ -102,8 +102,8 @@ class User(BaseModel):
         cascade="all, delete-orphan"
     )
 
-    teacher_profile = relationship(
-        "TeacherProfile",
+    teacher = relationship(
+        "Teacher",
         back_populates="user",
         uselist=False,
         cascade="all, delete-orphan"

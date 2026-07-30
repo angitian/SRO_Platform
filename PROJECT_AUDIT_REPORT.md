@@ -384,7 +384,7 @@ list: () => apiClient.get<Agent[]>("/api/v1/agents"),
 **ไฟล์:** `frontend/.env.production`
 
 ```
-POSTGRES_PASSWORD=pump1979
+POSTGRES_PASSWORD=YOUR_PASSWORD_HERE
 ```
 
 **ปัญหา:** Commit password จริงเข้า git = security risk
@@ -453,7 +453,7 @@ const gridStyle = {
 **ไฟล์:** `frontend/Dockerfile:22-25`
 
 ```dockerfile
-ENV NEXT_PUBLIC_POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-pump1979}
+ENV NEXT_PUBLIC_POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-YOUR_PASSWORD_HERE}
 ```
 
 **ปัญหา:**

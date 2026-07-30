@@ -22,6 +22,7 @@ class ProviderType(str, enum.Enum):
     OPENAI = "openai"
     OLLAMA = "ollama"
     CUSTOM = "custom"
+    GEMINI = "gemini"
 
 
 class PluginType(str, enum.Enum):
@@ -35,8 +36,8 @@ class PluginType(str, enum.Enum):
 class ExtractionRunBase(BaseModel):
     """Base extraction run schema"""
     plugin_type: PluginType = Field(..., description="Type of plugin used for extraction")
-    provider: ProviderType = Field(default=ProviderType.OLLAMA, description="LLM provider")
-    model: str = Field(default="llama3.2:3b", description="Model name used for extraction")
+    provider: ProviderType = Field(default=ProviderType.GEMINI, description="LLM provider")
+    model: str = Field(default="gemini-2.5-flash-lite", description="Model name used for extraction")
     settings: Optional[Dict[str, Any]] = Field(default=None, description="Extraction-specific settings")
 
 

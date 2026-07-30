@@ -684,7 +684,7 @@ frontend/components/layout/
 
 1. Production build พร้อม PostgreSQL:
 - สร้าง production optimization สำหรับ PostgreSQL connections
-- เพิ่อ environment variables สำหรับ PostgreSQL (host=localhost, port=5432, user=postgres, password=pump1979)
+- เพิ่อ environment variables สำหรับ PostgreSQL (host=localhost, port=5432, user=postgres, password=YOUR_PASSWORD_HERE)
 - สร้าง security headers สำหรับ PostgreSQL API
 - เพิ่อ SSL configuration สำหรับ PostgreSQL connections
 - สร้าง CDN setup พร้อม PostgreSQL caching
@@ -705,7 +705,7 @@ frontend/components/layout/
 
 4. PostgreSQL deployment setup:
 - สร้าง docker-compose.yml พร้อม PostgreSQL service
-- ตั้งค่า PostgreSQL environment variables (POSTGRES_DB=sro_app, POSTGRES_USER=postgres, POSTGRES_PASSWORD=pump1979)
+- ตั้งค่า PostgreSQL environment variables (POSTGRES_DB=sro_app, POSTGRES_USER=postgres, POSTGRES_PASSWORD=YOUR_PASSWORD_HERE)
 - สร้าง PostgreSQL volume mounts สำหรับ data persistence
 - เพิ่อ PostgreSQL network configuration
 - สร้าง PostgreSQL backup และ restore scripts

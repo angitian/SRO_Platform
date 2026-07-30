@@ -110,8 +110,17 @@ from plugins.kru.schemas import (
     ExamBatchResponse,
 )
 
+from ._shared import (
+    _get_or_create_school_teacher,
+    _get_or_create_teacher,
+    _resolve_extraction_run_config,
+    _build_provider_config,
+    _mark_extraction_failed,
+)
+
 router = APIRouter(prefix="/kru", tags=["kru"])
 logger = logging.getLogger(__name__)
+
 
 
 # ---------------------------------------------------------------------------
@@ -420,145 +429,12 @@ def _build_curriculum_alignment(result: "MetadataResult", subject_th: str) -> Op
         return None
 
 
-async def _get_or_create_school_teacher(
-    db: AsyncSession,
-    user: User,
-    school_id: Optional[str] = None,
-) -> tuple:
-    """Find or auto-create a School + Teacher record for the current user."""
-    user_id = user.id
-    user_email = str(user.email)
-    user_full_name = str(user.full_name or user.username or "ครู ผู้สอน")
-
-    # Try user_id lookup first (most reliable)
-    teacher = (
-        await db.execute(select(Teacher).where(Teacher.user_id == user_id))
-    ).scalar_one_or_none()
-
-    if not teacher:
-        # Fallback to email lookup (stale records from migration/seed)
-        teacher = (
-            await db.execute(select(Teacher).where(Teacher.email == user_email))
-        ).scalar_one_or_none()
-        if teacher:
-            teacher.user_id = user_id
-            await db.flush()
-
-    if teacher:
-        school = (
-            await db.execute(select(School).where(School.id == teacher.school_id))
-        ).scalar_one()
-        return school, teacher
-
-    # Create default school
-    if school_id:
-        school = (
-            await db.execute(
-                select(School).where(School.id == uuid.UUID(school_id))
-            )
-        ).scalar_one_or_none()
-        if not school:
-            raise HTTPException(status_code=404, detail="School not found")
-    else:
-        school = School(
-            name=f"{user_full_name}'s School",
-            code=f"SCH-{str(user_id)[:8].upper()}",
-        )
-        db.add(school)
-        await db.flush()
-
-    # Create default teacher from user profile
-    name_parts = user_full_name.split(" ", 1)
-    teacher = Teacher(
-        school_id=school.id,
-        user_id=user_id,
-        first_name=name_parts[0],
-        last_name=name_parts[1] if len(name_parts) > 1 else "ผู้สอน",
-        email=user_email,
-        employee_id=f"USR-{str(user_id)[:8].upper()}",
-    )
-    db.add(teacher)
-    await db.flush()
-
-    await db.commit()
-    return school, teacher
+# Teacher and school helpers imported from ._shared
 
 
-async def _get_or_create_teacher(db: AsyncSession, user: User) -> Teacher:
-    """Thin wrapper that returns only the Teacher record."""
-    _, teacher = await _get_or_create_school_teacher(db, user)
-    return teacher
 
+# Configuration helpers imported from ._shared
 
-async def _resolve_extraction_run_config(
-    db: AsyncSession,
-    user_id: str,
-) -> Tuple[ProviderType, str, Optional[str], Optional[str]]:
-    """
-    Resolve provider, model, encrypted API key, and base URL for a user.
-    Order of precedence: user plugin setting > Gemini env key > Ollama fallback.
-    """
-    setting_res = await db.execute(
-        select(UserPluginSetting).where(
-            and_(
-                UserPluginSetting.user_id == user_id,
-                UserPluginSetting.plugin_type == PluginType.KRU,
-            )
-        )
-    )
-    setting = setting_res.scalar_one_or_none()
-    if setting:
-        return setting.provider, setting.model, setting.api_key_encrypted, setting.base_url
-
-    if app_settings.gemini_api_key:
-        return (
-            ProviderType.GEMINI,
-            app_settings.gemini_model or "gemini-2.5-flash-lite",
-            None,
-            None,
-        )
-
-    return ProviderType.OLLAMA, "llama3.2:3b", None, None
-
-
-def _build_provider_config(
-    provider_name: str,
-    model: str,
-    api_key_encrypted: Optional[str] = None,
-    base_url: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Build the config dict passed to get_provider() from stored run settings."""
-    from app.config.settings import settings
-
-    api_key = None
-    if api_key_encrypted:
-        try:
-            api_key = decrypt_api_key(api_key_encrypted)
-        except Exception as e:
-            logger.warning("Failed to decrypt API key from settings: %s", e)
-
-    if not api_key and provider_name != "ollama":
-        if provider_name == "gemini":
-            api_key = settings.gemini_api_key
-        elif provider_name == "openai":
-            api_key = settings.openai_api_key
-        elif provider_name == "anthropic":
-            api_key = settings.anthropic_api_key
-
-    if not base_url:
-        if provider_name == "ollama":
-            base_url = "http://host.docker.internal:11434"
-        elif provider_name == "gemini":
-            base_url = "https://generativelanguage.googleapis.com/v1beta"
-        elif provider_name == "openai":
-            base_url = "https://api.openai.com/v1"
-
-    config: Dict[str, Any] = {"model": model, "base_url": base_url}
-    if api_key:
-        config["api_key"] = api_key
-    else:
-        logger.warning("KRU: No API key available for provider %s", provider_name)
-    return config
 
 
 async def _run_kru_background(
@@ -1703,7 +1579,7 @@ async def _save_wave2_exam_items(
             if not isinstance(associated_objs, list):
                 associated_objs = []
 
-            q_no = item.get("question_no")
+            q_no = item.get("question_no") or item.get("question_number")
             try:
                 q_no_int = int(q_no) if q_no is not None else (idx + 1)
             except (ValueError, TypeError):
@@ -1979,8 +1855,9 @@ async def scan_assessment_wave2(
                     choices_val = {choice_keys[i]: v for i, v in enumerate(choices_val) if i < len(choice_keys)} if choices_val else {}
                 if not isinstance(choices_val, dict):
                     choices_val = {}
+                q_no_value = q.get("question_no") or q.get("question_number")
                 exam_items.append({
-                    "question_number": int(q.get("question_no", 0)) if q.get("question_no") else 0,
+                    "question_number": int(q_no_value) if q_no_value else 0,
                     "question_text": q_body,
                     "question_body": q_body,
                     "question_body_hash": q_hash,

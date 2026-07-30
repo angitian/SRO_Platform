@@ -70,14 +70,14 @@ class UserPluginSetting(BaseModel):
     provider = Column(
         Enum(ProviderType),
         nullable=False,
-        default=ProviderType.OLLAMA,
-        comment="LLM provider (openai, ollama, custom)"
+        default=ProviderType.GEMINI,
+        comment="LLM provider (openai, ollama, custom, gemini)"
     )
     
     model = Column(
         String(100),
         nullable=False,
-        default="llama3.2:3b",
+        default="gemini-2.5-flash-lite",
         comment="Model name to use for extraction"
     )
     

@@ -14,6 +14,7 @@ import hashlib
 import json
 from datetime import datetime
 
+from fastapi.concurrency import run_in_threadpool
 from .base import (
     AbstractPlugin, PluginMetadata, PluginResult, PluginType,
     SROExtractorPlugin, DocumentProcessorPlugin, KRUPlugin, UtilityPlugin
@@ -284,8 +285,10 @@ class PluginLoader:
     async def _analyze_plugin_file(self, plugin_file: Path) -> Optional[Dict[str, Any]]:
         """Analyze plugin file to extract basic info"""
         try:
-            with open(plugin_file, 'r', encoding='utf-8') as f:
-                content = f.read()
+            def _read():
+                with open(plugin_file, 'r', encoding='utf-8') as f:
+                    return f.read()
+            content = await run_in_threadpool(_read)
             
             # Look for metadata patterns
             plugin_info = {

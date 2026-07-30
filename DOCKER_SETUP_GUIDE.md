@@ -134,11 +134,11 @@ nano .env  # หรือใช้ text editor อื่น
 
 ```env
 # Database Settings
-DATABASE_URL=postgresql+asyncpg://postgres:pump1979@postgresql:5432/sro_app
+DATABASE_URL=postgresql+asyncpg://postgres:YOUR_PASSWORD_HERE@postgresql:5432/sro_app
 DATABASE_HOST=postgresql
 DATABASE_PORT=5432
 DATABASE_USER=postgres
-DATABASE_PASSWORD=pump1979
+DATABASE_PASSWORD=YOUR_PASSWORD_HERE
 DATABASE_NAME=sro_app
 
 # Security Settings

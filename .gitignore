@@ -112,14 +112,14 @@ test-results/
 #*.md
 
 # Test/debug scripts
-backend/check_*.py
-backend/delete_*.py
-backend/fix_*.py
-backend/verify_*.py
-backend/*.txt
-check_*.py
-scripts/check_*.py
-test_*.py
+# backend/check_*.py
+# backend/delete_*.py
+# backend/fix_*.py
+# backend/verify_*.py
+# backend/*.txt
+# check_*.py
+# scripts/check_*.py
+# test_*.py
 
 # Migration runner scripts
 run_*.py

@@ -75,10 +75,10 @@ async def create_student(
         anonymized_id=student.anonymized_id,
         encryption_key_version=student.encryption_key_version,
         teacher_id=current_teacher.id,
-        # Non-sensitive display name (first_name/last_name can be set to anonymized_id for now)
-        first_name=student.anonymized_id,
-        last_name="",
-        student_id=student.anonymized_id,  # Use anonymized_id for student_id to avoid leaking real ID
+        # Zero-Knowledge: Plaintext first_name/last_name are not stored
+        first_name=None,
+        last_name=None,
+        student_id=student.anonymized_id,
     )
 
     db.add(db_student)

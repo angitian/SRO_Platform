@@ -36,11 +36,11 @@ docker ps
 สร้างไฟล์ `backend/.env` (ถ้ายังไม่มี):
 
 ```env
-DATABASE_URL=postgresql+asyncpg://postgres:pump1979@localhost:5432/sro_app
+DATABASE_URL=postgresql+asyncpg://postgres:YOUR_PASSWORD_HERE@localhost:5432/sro_app
 DATABASE_HOST=localhost
 DATABASE_PORT=5432
 DATABASE_USER=postgres
-DATABASE_PASSWORD=pump1979
+DATABASE_PASSWORD=YOUR_PASSWORD_HERE
 DATABASE_NAME=sro_app
 SECRET_KEY=sro-app-secret-key-change-in-production
 DEBUG=true

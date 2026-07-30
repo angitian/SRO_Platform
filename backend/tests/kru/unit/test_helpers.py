@@ -2,7 +2,8 @@
 
 import pytest
 
-from app.api.v1.kru.router import _parse_llm_json, _safe_enum, _sync_detect_sections
+from app.api.v1.kru._helpers import _parse_llm_json, _safe_enum, _sync_detect_sections
+
 from plugins.kru.models import LearningOutcomeLevel
 
 

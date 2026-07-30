@@ -861,6 +861,42 @@ class VerifyLessonPlanRequest(BaseModel):
     duration_minutes: Optional[int] = None
 
 
+class ObjectiveUpdate(BaseModel):
+    id: Optional[str] = None
+    title: str
+    description: str = ""
+    bloom_taxonomy_level: str
+    difficulty_level: Optional[int] = None
+
+
+class AssessmentUpdate(BaseModel):
+    id: Optional[str] = None
+    title: str
+    assessment_type: str
+    question_type: Optional[str] = None
+    max_points: float = 1.0
+
+
+class LessonPlanUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    unit_number: Optional[int] = None
+    unit_title: Optional[str] = None
+    lesson_number: Optional[int] = None
+    duration_minutes: Optional[int] = None
+    teaching_methods: Optional[List[str]] = None
+    teaching_materials: Optional[List[str]] = None
+    resources_needed: Optional[List[str]] = None
+    homework_assignment: Optional[str] = None
+    subject_area: Optional[str] = None
+    grade_level: Optional[int] = None
+    obec_strand_name: Optional[str] = None
+    obec_standard_codes: Optional[List[str]] = None
+    obec_indicator_ids: Optional[List[str]] = None
+    objectives: Optional[List[ObjectiveUpdate]] = None
+    assessments: Optional[List[AssessmentUpdate]] = None
+
+
 class StudentUpdate(BaseModel):
     encrypted_name: Optional[str] = None
     encrypted_student_id: Optional[str] = None

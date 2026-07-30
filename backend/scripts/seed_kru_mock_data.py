@@ -18,7 +18,7 @@ from typing import Optional
 # Add backend to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from app.config.database import Base
 from app.config.settings import settings
@@ -237,19 +237,46 @@ async def seed_database(db: AsyncSession, reset: bool = False):
     
     if reset:
         print("Clearing existing KRU data...")
-        await db.execute(select(StudentPerformance).where(StudentPerformance.id.isnot(None)))
-        await db.execute(select(Student).where(Student.id.isnot(None)))
-        await db.execute(select(KRUSRORelationship).where(KRUSRORelationship.id.isnot(None)))
-        await db.execute(select(AssessmentItem).where(AssessmentItem.id.isnot(None)))
-        await db.execute(select(LearningObjective).where(LearningObjective.id.isnot(None)))
-        await db.execute(select(LessonPlan).where(LessonPlan.id.isnot(None)))
-        await db.execute(select(AcademicContext).where(AcademicContext.id.isnot(None)))
-        await db.execute(select(Teacher).where(Teacher.id.isnot(None)))
-        await db.execute(select(School).where(School.id.isnot(None)))
+        await db.execute(delete(StudentPerformance))
+        await db.execute(delete(Student))
+        await db.execute(delete(KRUSRORelationship))
+        await db.execute(delete(AssessmentItem))
+        await db.execute(delete(LearningObjective))
+        await db.execute(delete(LessonPlan))
+        await db.execute(delete(AcademicContext))
+        await db.execute(delete(Teacher))
+        await db.execute(delete(School))
+        await db.execute(delete(Project).where(Project.name == "KRU Test Project"))
+        await db.execute(delete(User).where(User.username.in_(["kru_test_user", "admin"])))
         await db.commit()
         print("Cleared existing data.")
 
     print("Seeding KRU mock data...")
+
+    # 10. Create test user first so we can link it
+    print("Creating test user...")
+    user = User(
+        email="kru_test@example.com",
+        username="kru_test_user",
+        password_hash=hash_password("Test123!"),
+        full_name="KRU Test User",
+        is_active=True,
+        is_superuser=False
+    )
+    db.add(user)
+    
+    print("Creating admin user...")
+    admin_user = User(
+        email="admin@example.com",
+        username="admin",
+        password_hash=hash_password("admin"),
+        full_name="System Admin",
+        is_active=True,
+        is_superuser=True,
+        role="admin"
+    )
+    db.add(admin_user)
+    await db.flush()
 
     # 1. Create schools
     print("Creating schools...")
@@ -264,9 +291,10 @@ async def seed_database(db: AsyncSession, reset: bool = False):
     # 2. Create teachers
     print("Creating teachers...")
     teachers = []
-    for teacher_data in THAI_TEACHERS:
+    for i, teacher_data in enumerate(THAI_TEACHERS):
         teacher = Teacher(
             school_id=schools[0].id,
+            user_id=user.id if i == 0 else None,
             **teacher_data
         )
         db.add(teacher)
@@ -344,6 +372,7 @@ async def seed_database(db: AsyncSession, reset: bool = False):
     for i, name in enumerate(STUDENT_NAMES):
         student = Student(
             school_id=schools[0].id,
+            teacher_id=teachers[i % len(teachers)].id,
             first_name=name.split()[1] if len(name.split()) > 1 else name,
             last_name=name.split()[2] if len(name.split()) > 2 else "",
             student_id=f"STD{2024:04d}{i+1:03d}",
@@ -372,7 +401,12 @@ async def seed_database(db: AsyncSession, reset: bool = False):
                 assessment_date=datetime.now(timezone.utc),
                 strengths=["การมีส่วนร่วม", "ความขยัน"],
                 weaknesses=["ความละเอียด"] if i % 3 == 0 else None,
-                feedback="ดีมาก ควรพัฒนาต่อไป"
+                feedback="ดีมาก ควรพัฒนาต่อไป",
+                composite_token=f"STD-{student.student_id}-G{student.grade_level}-C1-Y2024-MATH",
+                grade_level=student.grade_level,
+                classroom_token="C1",
+                academic_year="2024",
+                subject_code="MATH"
             )
             db.add(perf)
             performances.append(perf)
@@ -404,19 +438,8 @@ async def seed_database(db: AsyncSession, reset: bool = False):
     await db.flush()
     print(f"Created {len(relationships)} SRO relationships")
 
-    # 10. Create test user and project
-    print("Creating test user and project...")
-    user = User(
-        email="kru_test@example.com",
-        username="kru_test_user",
-        password_hash=hash_password("Test123!"),
-        full_name="KRU Test User",
-        is_active=True,
-        is_superuser=False
-    )
-    db.add(user)
-    await db.flush()
-
+    # 10. Create project
+    print("Creating project...")
     project = Project(
         name="KRU Test Project",
         description="Test project for KRU plugin",
@@ -447,7 +470,7 @@ async def seed_database(db: AsyncSession, reset: bool = False):
         print("Warning: GEMINI_API_KEY not set, skipping user plugin setting")
 
     await db.commit()
-    print("\n✅ Seeding completed successfully!")
+    print("\n[SUCCESS] Seeding completed successfully!")
     print(f"Summary:")
     print(f"  - Schools: {len(schools)}")
     print(f"  - Teachers: {len(teachers)}")

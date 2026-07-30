@@ -57,27 +57,10 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Configure middleware and exception handlers FIRST (they become inner layers)
+# Configure middleware (CORS, rate limit, security headers, logging)
+# All middleware now uses class-based add_middleware for reliable stack ordering.
 configure_middleware(app)
 configure_exception_handlers(app)
-
-# CORS must be added LAST via add_middleware so it becomes the outermost layer.
-# Starlette reverses the middleware list when building the stack, so the LAST
-# add_middleware call = FIRST to process requests = OUTERMOST.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3005",
-        "http://127.0.0.1:3005",
-        "http://127.0.0.1:51097",
-        "http://localhost:51097"
-    ],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-    allow_headers=["*"],
-)
 
 # Include API router
 app.include_router(api_router)
@@ -93,13 +76,17 @@ async def root():
         "health": "/health"
     }
 
+from app.config.database import create_tables, check_database_health
+
 @app.get("/health")
 async def health_check():
-    """Health check endpoint"""
+    """Health check endpoint with real database health check"""
+    db_health = await check_database_health()
+    db_status = db_health.get("status", "unhealthy")
     return {
-        "status": "healthy",
+        "status": "healthy" if db_status == "healthy" else "degraded",
         "version": settings.app_version,
-        "database": "connected"  # TODO: Add actual database health check
+        "database": "connected" if db_status == "healthy" else f"unhealthy: {db_health.get('error', 'unknown')}"
     }
 
 @app.get("/api")

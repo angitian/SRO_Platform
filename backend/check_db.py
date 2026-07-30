@@ -1,6 +1,8 @@
+import os
 import psycopg2
 
-conn = psycopg2.connect(host='localhost', dbname='sro_app', user='postgres', password='pump1979')
+db_pass = os.getenv('DATABASE_PASSWORD', '')
+conn = psycopg2.connect(host='localhost', dbname='sro_app', user='postgres', password=db_pass)
 cur = conn.cursor()
 
 cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'")

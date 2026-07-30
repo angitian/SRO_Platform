@@ -18,6 +18,7 @@ class CustomProvider(LLMProvider):
         if not self.base_url:
             raise ValueError("Base URL is required for custom provider")
         self.api_key = config.get("api_key")
+        self.timeout = httpx.Timeout(config.get("timeout", 120.0))
     
     async def extract_sros(self, text: str, prompt: str) -> List[Dict[str, Any]]:
         """

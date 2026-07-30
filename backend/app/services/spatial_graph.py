@@ -402,6 +402,41 @@ def filter_payloads(graph: Dict[str, Any], source_file: str) -> Tuple[Dict[str, 
     return payload_to_llm, filtered_out_data
 
 
+def build_table_text(nodes: List[Dict[str, Any]]) -> str:
+    """
+    Groups nodes by R{row}C{col} and constructs a Markdown Table representation.
+    """
+    rows_map = {}
+    for n in nodes:
+        match = re.match(r'R(\d+)C(\d+)', n["grid_pos"])
+        if match:
+            r, c = int(match.group(1)), int(match.group(2))
+            rows_map.setdefault(r, {})[c] = n.get("text", "") or ""
+
+    if not rows_map:
+        return ""
+
+    sorted_row_indices = sorted(rows_map.keys())
+    markdown_lines = []
+    
+    # Estimate total columns
+    max_col = max(max(r_data.keys()) for r_data in rows_map.values())
+    
+    for r in sorted_row_indices:
+        row_data = rows_map[r]
+        row_cells = []
+        for c in range(1, max_col + 1):
+            row_cells.append(row_data.get(c, "").replace("\n", " ").strip())
+        markdown_lines.append("| " + " | ".join(row_cells) + " |")
+        
+        # Add markdown table divider after the header row (row 1)
+        if r == 1:
+            divider_cells = ["---"] * max_col
+            markdown_lines.append("| " + " | ".join(divider_cells) + " |")
+            
+    return "\n".join(markdown_lines)
+
+
 # ── LLM Prompt templates ──────────────────────────────────────────────
 
 LAYOUT_TASK_PROMPTS = {
@@ -461,7 +496,7 @@ Your Output Schema must be a valid JSON object matching this structure:
   } or null,
   "questions": [
     {
-      "question_no": string or null,
+      "question_number": string or number or null,
       "question_type": "MULTIPLE_CHOICE" | "MATCHING" | "FILL_BLANK" | "UNSCRAMBLE",
       "question_body": string,
       "choices": [] or null,
@@ -478,11 +513,12 @@ Your Output Schema must be a valid JSON object matching this structure:
 
 Strict Operational Rules:
 1. Act ONLY as a Structural Data Agent. You must not add commentary, translate, clean, correct grammar/spelling errors. Do not write introductory text or concluding summaries. Return ONLY a valid JSON object.
-2. Extract only clean question text into the `question_body` value. Do NOT include question number prefixes (e.g. '1.', '2.') inside `question_body`, as they are recorded in the `question_no` field.
+2. Extract only clean question text into the `question_body` value. Do NOT include question number prefixes (e.g. '1.', '2.') inside `question_body`, as they are recorded in the `question_number` field.
 3. Retain original language (Thai/English).
 4. For any inline tags like [[IMAGE:img_xxx]] or [[EQUATION:eq_xxx]] inside the question stream, parse them into the `associated_objects` array with schema: {"type": "image"|"equation", "id": "img_xxx"|"eq_xxx"}.
 5. For each question, classify the cognitive level using Bloom's Taxonomy. Use "remember" for recall/recognition questions, "understand" for explanation/comparison, "apply" for calculation/usage, "analyze" for breakdown/comparison, "evaluate" for judgment/critique, "create" for design/composition. If uncertain, use "understand".
 6. For each question, estimate difficulty as "easy", "medium", or "hard" based on complexity. If uncertain, use "medium".
+7. CRITICAL - Do NOT skip any questions. If you see question numbers 1 through N in the source, you MUST output exactly N questions. Verify the sequence of question numbers is complete before finalizing your response.
 
 Lean Output Rules:
 - หากพบข้อสอบประเภทจับคู่ (MATCHING) หรือข้อสอบที่ใช้ตัวเลือกชุดเดียวกันร่วมกันเป็นกลุ่ม (Grouped Choices) ให้ AI ดึงตัวเลือกเหล่านั้นออกมารวบรวมไว้ที่คีย์ส่วนกลาง `common_choices` ในรูปแบบ Key-Value Dictionary Object โดยใช้ชื่อพาร์ทเป็นคีย์ (เช่น 'part_2_matching') เพียงครั้งเดียว
@@ -492,6 +528,44 @@ Behavioral Constraints:
 - ให้ลบตัวอักษรเกริ่นนำ (Introductory Filler) และประโยคสรุปปิดท้าย (Concluding Remarks) ออกทั้งหมด ปฏิเสธการสนทนาโต้ตอบ ให้ส่งผลลัพธ์คืนกลับมาเป็นก้อนข้อมูลสะอาดที่ตรงตาม Schema v1.2 เท่านั้น
 - ห้ามคิดคำศัพท์ ห้ามแก้ไขไวยากรณ์ ให้ทำหน้าที่เป็นเพียงผู้จัดโครงสร้างข้อมูลดิบ (Data Structuring Agent) ตามหลักฐานพิกัดตรรกะสายตาที่ส่งมาให้อย่างเคร่งครัด
 - สำหรับ bloom_level และ difficulty_level ให้ประเมินจากเนื้อหาคำถามและตัวเลือกอย่างรวดเร็ว ไม่ต้องอธิบายเหตุผล
+"""
+
+LESSON_PLAN_STRUCTURE_SYSTEM_PROMPT = """
+You are an expert Thai lesson plan structure parser.
+Your job is to process the following text representation of a lesson plan and extract its curriculum alignment and structure.
+You must return a STRICT JSON object only. No intro, no markdown blocks.
+
+JSON Output Schema:
+{
+  "subject_area": string or null,
+  "grade_label": string or null,
+  "grade_level": number or null,
+  "academic_level": "kindergarten" | "primary" | "lower_secondary" | "upper_secondary" or null,
+  "academic_year": string or null,
+  "semester": string or null,
+  "unit_number": number or null,
+  "lesson_number": number or null,
+  "unit_title": string or null,
+  "lesson_title": string or null,
+  "duration_minutes": number or null,
+  "teaching_methods": [string],
+  "teaching_materials": [string],
+  "resources_needed": [string],
+  "learning_objectives": [
+    {
+      "objective_text": string,
+      "bloom_level": "remember" | "understand" | "apply" | "analyze" | "evaluate" | "create"
+    }
+  ],
+  "assessments": [
+    {
+      "assessment_name": string,
+      "assessment_type": "formative" | "summative" | "diagnostic",
+      "tool_type": "observation_rubric" | "assignment" | "observation" | "performance" | "multiple_choice" | "short_answer" | "essay" | "portfolio" | "project",
+      "max_score": number
+    }
+  ]
+}
 """
 
 
@@ -516,7 +590,102 @@ Stream contents:
 """
 
 
-def process_pdf_to_payload(pdf_path: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def build_lesson_plan_user_prompt(payload_to_llm: Dict[str, Any]) -> str:
+    """Build the user content prompt for the lesson plan structure parser."""
+    prompt_text = payload_to_llm.get("prompt_ready_text", "")
+    source_file = payload_to_llm.get("source_file", "unknown")
+    layout_type = payload_to_llm.get("layout_type", "MIXED")
+
+    return f"""
+Source file: {source_file}
+Layout type: {layout_type}
+
+Please parse the following layout stream and extract the lesson plan components:
+{prompt_text}
+"""
+
+
+def filter_payloads(graph: Dict[str, Any], source_file: str, mode: str = "exam") -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Payload Filtration: Split into LLM payload and filtered-out telemetry.
+    In "lesson_plan" mode, we preserve headers/parts since they are essential.
+    """
+    nodes = graph["nodes"]
+    embedded_objects = graph["embedded_objects"]
+
+    payload_to_llm_nodes = []
+    filtered_out_nodes = []
+    raw_telemetry = {}
+
+    for node in nodes:
+        is_noise = False
+        if node["type"] == "FOOTER":
+            is_noise = True
+            reason = "Excluded footer noise to prevent LLM context pollution."
+        elif mode == "exam" and node["type"] in ("HEADER", "PART"):
+            # Check if this HEADER/PART node actually contains question content
+            text = node["text"].strip()
+            # Preserve if it looks like a question number (e.g., "1.", "2.") or choice (e.g., "a.", "b.")
+            is_question_like = bool(re.match(r'^\d+\.', text)) or bool(re.match(r'^[a-d]\.', text))
+            if not is_question_like:
+                is_noise = True
+                reason = f"Excluded {node['type']} to clean up exam questions."
+
+        if is_noise:
+            filtered_out_nodes.append({
+                "id": node["id"],
+                "page": node["page"],
+                "type": node["type"],
+                "text": node["text"],
+                "reason": reason
+            })
+        else:
+            payload_to_llm_nodes.append({
+                "id": node["id"],
+                "grid_pos": node["grid_pos"],
+                "type": node["type"],
+                "text": node["text"],
+                "next_block_id": node.get("next_block_id")
+            })
+
+        raw_telemetry[node["id"]] = {
+            "bbox_px": node["bbox_px"],
+            "confidence": node["confidence"],
+            "page_dimensions": [node["page_width"], node["page_height"]],
+            "page": node["page"]
+        }
+
+    layout_type = detect_layout_type(nodes)
+    
+    if mode == "lesson_plan" and layout_type == "TABLE_GRID":
+        # Format table grid nodes directly into a Markdown table for better LLM comprehension
+        prompt_ready_text = build_table_text(nodes)
+    else:
+        prompt_ready_lines = []
+        for node in payload_to_llm_nodes:
+            prompt_ready_lines.append(f"[{node['grid_pos']}] [{node['type']}] {node['text']}")
+        prompt_ready_text = "\n".join(prompt_ready_lines)
+
+    payload_to_llm = {
+        "source_file": source_file,
+        "layout_type": layout_type,
+        "prompt_ready_text": prompt_ready_text,
+        "document_stream": payload_to_llm_nodes,
+        "description": f"Cleaned Spatial Ingestion stream payload for {mode} logical chunking by LLM.",
+        "metadata_schema_version": "1.2-core"
+    }
+
+    filtered_out_data = {
+        "filtered_elements": filtered_out_nodes,
+        "raw_telemetry": raw_telemetry,
+        "embedded_objects_metadata": embedded_objects,
+        "description": "Raw dimensions, floating coordinates, confidence values, and footer texts excluded."
+    }
+
+    return payload_to_llm, filtered_out_data
+
+
+def process_pdf_to_payload(pdf_path: str, mode: str = "exam") -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     Full pipeline: PDF → raw blocks → spatial graph → filtered payloads.
     Returns (payload_to_llm, filtered_out_data).
@@ -526,6 +695,7 @@ def process_pdf_to_payload(pdf_path: str) -> Tuple[Dict[str, Any], Dict[str, Any
     logger.info("Total layout blocks extracted: %d", len(raw_blocks))
 
     graph = build_document_graph(raw_blocks)
-    payload_to_llm, filtered_out_data = filter_payloads(graph, source_file)
+    payload_to_llm, filtered_out_data = filter_payloads(graph, source_file, mode=mode)
 
     return payload_to_llm, filtered_out_data
+

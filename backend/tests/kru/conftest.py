@@ -15,7 +15,8 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
-from app.api.v1.kru.router import router as kru_router
+from app.api.v1.kru import router as kru_router
+
 from app.main import app
 from app.models.user import User
 from app.models.project import Project, PluginType, ProjectStatus

@@ -26,16 +26,19 @@ async def test_school_for_encryption(db_session: AsyncSession):
 
 @pytest.fixture
 async def test_teacher_for_encryption(
-    db_session: AsyncSession, test_school_for_encryption, test_user: User
+    db_session: AsyncSession, test_school_for_encryption, test_user
 ):
     """Create a test teacher linked to user and school"""
+    import uuid
+    u_id = uuid.UUID(str(test_user["id"])) if isinstance(test_user, dict) else test_user.id
+    u_email = test_user["email"] if isinstance(test_user, dict) else test_user.email
     teacher = Teacher(
         school_id=test_school_for_encryption.id,
         first_name="Encrypt",
         last_name="Teacher",
-        email=test_user.email,
+        email=u_email,
         employee_id="ENC-001",
-        user_id=test_user.id,
+        user_id=u_id,
     )
     db_session.add(teacher)
     await db_session.flush()
@@ -44,16 +47,19 @@ async def test_teacher_for_encryption(
 
 @pytest.fixture
 async def test_admin_for_encryption(
-    db_session: AsyncSession, test_school_for_encryption, test_admin_user: User
+    db_session: AsyncSession, test_school_for_encryption, test_admin_user
 ):
     """Create a test admin teacher linked to user and school"""
+    import uuid
+    u_id = uuid.UUID(str(test_admin_user["id"])) if isinstance(test_admin_user, dict) else test_admin_user.id
+    u_email = test_admin_user["email"] if isinstance(test_admin_user, dict) else test_admin_user.email
     teacher = Teacher(
         school_id=test_school_for_encryption.id,
         first_name="Admin",
         last_name="Encrypt",
-        email=test_admin_user.email,
+        email=u_email,
         employee_id="ENC-ADM",
-        user_id=test_admin_user.id,
+        user_id=u_id,
     )
     db_session.add(teacher)
     await db_session.flush()
@@ -64,14 +70,11 @@ async def test_admin_for_encryption(
 async def test_generate_teacher_key(
     client: AsyncClient,
     auth_headers: dict,
-    test_user: User,
+    test_user,
     test_teacher_for_encryption,
     db_session: AsyncSession,
 ):
     """Test teacher key generation"""
-    test_user.role = "teacher"
-    await db_session.commit()
-
     response = await client.post(
         "/api/v1/encryption/teacher-key/generate",
         headers=auth_headers,
@@ -99,7 +102,7 @@ async def test_generate_teacher_key(
 async def test_verify_teacher_key(
     client: AsyncClient,
     auth_headers: dict,
-    test_user: User,
+    test_user,
     test_teacher_for_encryption,
     db_session: AsyncSession,
 ):
@@ -116,6 +119,7 @@ async def test_verify_teacher_key(
     response = await client.post(
         "/api/v1/encryption/teacher-key/verify",
         json={"teacher_id": str(test_teacher_for_encryption.id), "key_b64": key_b64},
+        headers=auth_headers,
     )
     assert response.status_code == 200
     data = response.json()
@@ -127,15 +131,12 @@ async def test_verify_teacher_key(
 async def test_generate_school_key(
     client: AsyncClient,
     admin_auth_headers: dict,
-    test_admin_user: User,
+    test_admin_user,
     test_admin_for_encryption,
     test_school_for_encryption,
     db_session: AsyncSession,
 ):
     """Test school key generation (admin/school_admin only)"""
-    test_admin_user.role = "school_admin"
-    await db_session.commit()
-
     response = await client.post(
         f"/api/v1/encryption/school-key/generate?school_id={test_school_for_encryption.id}",
         headers=admin_auth_headers,
@@ -161,7 +162,7 @@ async def test_generate_school_key(
 async def test_verify_school_key(
     client: AsyncClient,
     admin_auth_headers: dict,
-    test_admin_user: User,
+    test_admin_user,
     test_admin_for_encryption,
     test_school_for_encryption,
     db_session: AsyncSession,
@@ -193,15 +194,12 @@ async def test_verify_school_key(
 async def test_migrate_to_school_mode(
     client: AsyncClient,
     admin_auth_headers: dict,
-    test_admin_user: User,
+    test_admin_user,
     test_admin_for_encryption,
     test_school_for_encryption,
     db_session: AsyncSession,
 ):
     """Test migration to school mode"""
-    test_admin_user.role = "school_admin"
-    await db_session.commit()
-
     # First generate a school key (required for migration)
     await client.post(
         f"/api/v1/encryption/school-key/generate?school_id={test_school_for_encryption.id}",

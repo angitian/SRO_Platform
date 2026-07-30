@@ -38,8 +38,8 @@ pytest_plugins = ('pytest_asyncio',)
 # Import pytest_asyncio for fixture decorator
 import pytest_asyncio
 
-# Test database URL
-TEST_DATABASE_URL = "sqlite+aiosqlite:///./test.db"
+# Test database URL (uses a separate file to avoid dropping development test.db)
+TEST_DATABASE_URL = "sqlite+aiosqlite:///./test_temp.db"
 
 # Create test engine
 test_engine = create_async_engine(
@@ -76,53 +76,25 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 @pytest_asyncio.fixture(scope="function")
-async def client() -> Generator[AsyncClient, None, None]:
-    """Create a test client with in-memory database."""
-    
-    # Create a fresh file-based database for this test
-    
-    db_fd, db_path = tempfile.mkstemp(suffix='.db')
-    os.close(db_fd)
-    
-    # Create sync engine for table creation
-    test_engine_sync = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    
-    # Create all tables
-    BaseModel.metadata.create_all(test_engine_sync)
-    
-    # Create async engine for testing
-    test_engine_async = create_async_engine(f"sqlite+aiosqlite:///{db_path}", connect_args={"check_same_thread": False})
-    
-    AsyncSessionLocal = async_sessionmaker(
-        test_engine_async, 
-        class_=AsyncSession, 
-        expire_on_commit=False
-    )
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """Create a test client sharing db_session."""
     
     async def override_get_db():
-        async with AsyncSessionLocal() as db:
-            try:
-                yield db
-            finally:
-                pass
+        yield db_session
     
-    # Override the async get_db_session with sync version for testing
-    # We need to override all database dependencies
+    # Override all database session dependencies
     app.dependency_overrides[get_database_session] = override_get_db
+    app.dependency_overrides[get_db_session] = override_get_db
+    from app.config.database import get_db
+    app.dependency_overrides[get_db] = override_get_db
+    from app.utils.database import get_db_session as utils_get_db_session
+    app.dependency_overrides[utils_get_db_session] = override_get_db
     
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
     
     app.dependency_overrides.clear()
-    test_engine_sync.dispose()
-        
-    # Dispose async engine properly
-    await test_engine_async.dispose()
-    try:
-        os.unlink(db_path)
-    except (PermissionError, FileNotFoundError, OSError):
-        pass
 
 
 @pytest_asyncio.fixture
@@ -130,9 +102,14 @@ async def sync_client(db_session: AsyncSession) -> Generator[AsyncClient, None, 
     """Create a synchronous test client."""
     
     async def override_get_db():
-        return db_session
+        yield db_session
     
+    app.dependency_overrides[get_database_session] = override_get_db
     app.dependency_overrides[get_db_session] = override_get_db
+    from app.config.database import get_db
+    app.dependency_overrides[get_db] = override_get_db
+    from app.utils.database import get_db_session as utils_get_db_session
+    app.dependency_overrides[utils_get_db_session] = override_get_db
     
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -209,7 +186,8 @@ async def test_admin_user(db_session: AsyncSession) -> dict:
         password_hash=hash_password("Admin123!"),
         full_name="Admin User",
         is_active=True,
-        is_superuser=True
+        is_superuser=True,
+        role="admin"
     )
     
     db_session.add(admin_user_obj)
