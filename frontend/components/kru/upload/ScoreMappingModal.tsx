@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import {
   X,
   Loader2,
@@ -13,6 +13,9 @@ import {
   Search,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/lib/store/auth-store";
+import { resolveStudentName } from "@/lib/decryption-helper";
+import { formatStudentFallbackLabel } from "@/lib/token-utils";
 
 export interface PreviewMatch {
   row: number;
@@ -36,6 +39,8 @@ export interface DbStudent {
   id: string;
   anonymized_id: string;
   name: string;
+  teacher_id?: string;
+  encryption_key_version?: number;
 }
 
 export interface AssessmentItemInfo {
@@ -67,6 +72,44 @@ export interface ScoreMappingModalProps {
   uploading: boolean;
 }
 
+/**
+ * Strip Thai/English honorific titles and all whitespace from names
+ * (e.g. "ด.ช. กวินทร์ ใจดี" -> "กวินทร์ใจดี")
+ */
+function cleanThaiName(str: string): string {
+  if (!str) return "";
+  return str
+    .replace(/^(ด\.ช\.|ด\.ญ\.|นาย|นางสาว|นาง|เด็กชาย|เด็กหญิง|Mr\.|Mrs\.|Ms\.|Miss|Master)\s*/i, "")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+/**
+ * Normalize student numbers (e.g., "P2001" -> "2001", "P01" -> "1", "STD-01" -> "1")
+ */
+function normalizeStudentNumber(val: string): string {
+  if (!val) return "";
+  const digits = val.replace(/\D+/g, "");
+  if (!digits) return val.trim().toLowerCase();
+  const num = parseInt(digits, 10);
+  return isNaN(num) ? digits : String(num);
+}
+
+function resolveTeacherId(user: any): string {
+  let teacherId = user?.id || user?.teacher_id || "";
+  if (!teacherId && typeof window !== "undefined") {
+    try {
+      const rawUser = localStorage.getItem("sro_user") || localStorage.getItem("user") || localStorage.getItem("auth-storage");
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        const u = parsed.state?.user || parsed.user || parsed;
+        teacherId = u?.id || u?.teacher_id || "";
+      }
+    } catch (e) {}
+  }
+  return teacherId;
+}
+
 export function ScoreMappingModal({
   open,
   onClose,
@@ -76,8 +119,11 @@ export function ScoreMappingModal({
   uploading,
 }: ScoreMappingModalProps) {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const overridesRef = useRef(overrides);
+  overridesRef.current = overrides;
   const [itemMappings, setItemMappings] = useState<Record<string, string>>({});
   const [studentSearch, setStudentSearch] = useState<string>("");
+  const [decryptedDbStudents, setDecryptedDbStudents] = useState<DbStudent[]>([]);
 
   useEffect(() => {
     if (previewData?.suggested_mappings) {
@@ -94,6 +140,57 @@ export function ScoreMappingModal({
     }
   }, [open]);
 
+  // 1. Decrypt active system roster asynchronously passing teacher_id & key_version
+  useEffect(() => {
+    if (!open || !previewData?.db_students) return;
+    let cancelled = false;
+
+    async function decryptRoster() {
+      const user = useAuthStore.getState().user;
+      const defaultTeacherId = resolveTeacherId(user);
+      const list: DbStudent[] = [];
+
+      for (const s of previewData!.db_students) {
+        if (cancelled) break;
+        let displayName = s.name || "";
+        const studentTeacherId = s.teacher_id || (s as any).teacherId || defaultTeacherId;
+        const keyVersion = s.encryption_key_version || (s as any).key_version || 1;
+
+        if ((!displayName || displayName.startsWith("{") || displayName.startsWith("STD-")) && studentTeacherId) {
+          const resolved = await resolveStudentName(
+            {
+              id: s.id,
+              anonymized_id: s.anonymized_id,
+              encrypted_name: (s as any).encrypted_name || (displayName.startsWith("{") ? displayName : null),
+              encryption_key_version: keyVersion,
+            },
+            studentTeacherId
+          );
+          if (resolved.displayName) {
+            displayName = resolved.displayName;
+          }
+        }
+
+        list.push({
+          id: s.id,
+          anonymized_id: s.anonymized_id,
+          name: displayName || formatStudentFallbackLabel(s.anonymized_id),
+          teacher_id: studentTeacherId,
+          encryption_key_version: keyVersion,
+        });
+      }
+
+      if (!cancelled) {
+        setDecryptedDbStudents(list);
+      }
+    }
+
+    decryptRoster();
+    return () => { cancelled = true; };
+  }, [open, previewData]);
+
+  const activeDbStudents = decryptedDbStudents.length > 0 ? decryptedDbStudents : (previewData?.db_students || []);
+
   const allRows = useMemo(() => {
     if (!previewData) return [];
     const matched = previewData.matches.map((m) => ({
@@ -107,26 +204,73 @@ export function ScoreMappingModal({
     return [...matched, ...unmatched].sort((a, b) => a.row - b.row);
   }, [previewData]);
 
+  // 2. Pre-select Matched Items & Auto-Matcher String Normalization
+  useEffect(() => {
+    if (!open || !previewData || activeDbStudents.length === 0 || allRows.length === 0) return;
+    const newOverrides: Record<string, string> = {};
+
+    allRows.forEach((row) => {
+      // Check existing manual override or server match
+      let matchedStudentId = overridesRef.current[String(row.row)] || (row as any).matched_student_id || "";
+
+      if (!matchedStudentId) {
+        const excelNameClean = cleanThaiName(row.excel_name);
+        const excelNoNorm = normalizeStudentNumber(row.excel_no);
+
+        for (const s of activeDbStudents) {
+          const sNameClean = cleanThaiName(s.name);
+          const sAnonNorm = normalizeStudentNumber(s.anonymized_id);
+          const sIdNorm = normalizeStudentNumber(s.id);
+
+          // Rule 1: Normalized Student Number Match
+          if (excelNoNorm && (excelNoNorm === sAnonNorm || excelNoNorm === sIdNorm)) {
+            matchedStudentId = s.id;
+            break;
+          }
+
+          // Rule 2: Title-Stripped Clean Name Match (cleanExcelName === cleanSystemName)
+          if (excelNameClean && sNameClean && excelNameClean === sNameClean) {
+            matchedStudentId = s.id;
+            break;
+          }
+
+          // Rule 3: Substring Partial Match
+          if (
+            excelNameClean &&
+            sNameClean &&
+            excelNameClean.length >= 3 &&
+            (sNameClean.includes(excelNameClean) || excelNameClean.includes(sNameClean))
+          ) {
+            matchedStudentId = s.id;
+            break;
+          }
+        }
+      }
+
+      if (matchedStudentId) {
+        newOverrides[String(row.row)] = matchedStudentId;
+      }
+    });
+
+    if (Object.keys(newOverrides).length > 0) {
+      setOverrides((prev) => ({ ...newOverrides, ...prev }));
+    }
+  }, [open, previewData, activeDbStudents, allRows]);
+
   const filteredDbStudents = useMemo(() => {
-    if (!previewData) return [];
-    if (!studentSearch.trim()) return previewData.db_students;
+    if (!activeDbStudents) return [];
+    if (!studentSearch.trim()) return activeDbStudents;
     const q = studentSearch.toLowerCase().trim();
-    return previewData.db_students.filter(
+    const cleanQ = cleanThaiName(q);
+    return activeDbStudents.filter(
       (s) =>
         (s.name || "").toLowerCase().includes(q) ||
-        (s.anonymized_id || "").toLowerCase().includes(q)
+        (s.anonymized_id || "").toLowerCase().includes(q) ||
+        (cleanQ && cleanThaiName(s.name || "").toLowerCase().includes(cleanQ))
     );
-  }, [previewData, studentSearch]);
+  }, [activeDbStudents, studentSearch]);
 
   if (!open) return null;
-
-  const matchRate = previewData?.match_rate ?? 0;
-  const rateColor =
-    matchRate >= 80 ? "bg-emerald-500" : matchRate >= 60 ? "bg-amber-500" : "bg-red-500";
-  const rateTextColor =
-    matchRate >= 80 ? "text-emerald-600" : matchRate >= 60 ? "text-amber-600" : "text-red-600";
-  const rateBgColor =
-    matchRate >= 80 ? "bg-emerald-50 border-emerald-200" : matchRate >= 60 ? "bg-amber-50 border-amber-200" : "bg-red-50 border-red-200";
 
   const handleOverride = (row: number, studentId: string) => {
     setOverrides((prev) => ({ ...prev, [String(row)]: studentId }));
@@ -135,6 +279,17 @@ export function ScoreMappingModal({
   const getEffectiveStudentId = (row: { row: number; matched_student_id?: string }) => {
     return overrides[String(row.row)] || row.matched_student_id || "";
   };
+
+  // Compute effective match count
+  const effectiveMatchedCount = allRows.filter((r) => !!getEffectiveStudentId(r)).length;
+  const effectiveMatchRate = allRows.length > 0 ? Math.round((effectiveMatchedCount / allRows.length) * 100) : 0;
+
+  const rateColor =
+    effectiveMatchRate >= 80 ? "bg-emerald-500" : effectiveMatchRate >= 60 ? "bg-amber-500" : "bg-red-500";
+  const rateTextColor =
+    effectiveMatchRate >= 80 ? "text-emerald-600 font-bold" : effectiveMatchRate >= 60 ? "text-amber-600 font-bold" : "text-red-600 font-bold";
+  const rateBgColor =
+    effectiveMatchRate >= 80 ? "bg-emerald-50 border-emerald-200" : effectiveMatchRate >= 60 ? "bg-amber-50 border-amber-200" : "bg-red-50 border-red-200";
 
   const mappedItemCount = Object.values(itemMappings).filter((v) => v).length;
   const totalItems = previewData?.assessment_items?.length || 0;
@@ -149,134 +304,99 @@ export function ScoreMappingModal({
         {/* Header */}
         <div className="sticky top-0 bg-card border-b border-border px-6 py-4 flex items-center justify-between z-10">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-950/50 rounded-xl flex items-center justify-center">
-              <UserCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+            <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-950/60 rounded-xl flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+              <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-foreground">ตรวจสอบการจับคู่ข้อมูลก่อนนำเข้า</h2>
-              <p className="text-xs text-muted-foreground">เปรียบเทียบข้อมูลจากไฟล์กับระบบ และปรับเปลี่ยนได้ก่อนบันทึก</p>
+              <h3 className="text-base font-bold text-foreground">ตรวจสอบและจับคู่ข้อมูลคะแนนสอบ</h3>
+              <p className="text-xs text-muted-foreground">
+                ตรวจสอบการจับคู่ชื่อนักเรียนและคอลัมน์ข้อสอบก่อนบันทึกลงระบบ SRO
+              </p>
             </div>
           </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground p-1">
+          <button
+            onClick={onClose}
+            className="p-2 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/50 transition-colors"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-24">
-            <Loader2 className="w-10 h-10 text-indigo-500 animate-spin mb-4" />
-            <p className="text-sm font-medium text-muted-foreground">กำลังประมวลผลไฟล์และจับคู่ข้อมูล...</p>
-            <p className="text-xs text-muted-foreground mt-1">ระบบกำลังสกัดหัวตาราง ถอดรหัสชื่อนักเรียน และทำ Fuzzy Match</p>
+          <div className="p-12 flex flex-col items-center justify-center gap-3">
+            <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
+            <p className="text-sm font-medium text-muted-foreground">กำลังวิเคราะห์ไฟล์คะแนน...</p>
           </div>
         ) : !previewData ? (
-          <div className="py-20 text-center text-muted-foreground text-sm">ไม่มีข้อมูลตัวอย่าง</div>
+          <div className="p-8 text-center text-sm text-muted-foreground">ไม่มีข้อมูลพรีวิว</div>
         ) : (
-          <div className="px-6 py-4 space-y-5">
-            {/* ── Match Rate Indicator Bar ── */}
-            <div className={cn("flex items-center justify-between rounded-xl border px-4 py-3", rateBgColor)}>
-              <div className="flex items-center gap-3">
-                <div className="flex-1 w-56 h-3 bg-white/60 dark:bg-black/30 rounded-full overflow-hidden">
-                  <div
-                    className={cn("h-full rounded-full transition-all duration-700 ease-out", rateColor)}
-                    style={{ width: `${matchRate}%` }}
-                  />
+          <div className="p-6 space-y-6">
+            {/* Match Rate Overview Card */}
+            <div className={cn("p-4 rounded-2xl border flex items-center justify-between flex-wrap gap-4", rateBgColor)}>
+              <div className="flex items-center gap-4">
+                <div className="flex flex-col items-center justify-center">
+                  <span className={cn("text-2xl font-extrabold", rateTextColor)}>
+                    {effectiveMatchRate}%
+                  </span>
+                  <span className="text-xxs text-muted-foreground">อัตราการจับคู่</span>
                 </div>
-                <span className={cn("text-lg font-bold", rateTextColor)}>{matchRate}%</span>
+                <div className="h-8 w-px bg-border" />
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <span>จับคู่สำเร็จ {effectiveMatchedCount} / {previewData.total_rows} รายการ</span>
+                  </div>
+                  {effectiveMatchRate < 80 && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 inline" /> อัตราการจับคู่ต่ำ ({effectiveMatchRate}%) กรุณาตรวจสอบการจับคู่ในตาราง
+                    </p>
+                  )}
+                </div>
               </div>
-              <div className="text-right">
-                <p className="text-xs font-semibold text-foreground">
-                  {previewData.matches.length} จับคู่แล้ว · {previewData.unmatched.length} ยังไม่จับคู่
-                </p>
-                <p className="text-xxs text-muted-foreground">รวม {previewData.total_rows} แถวในไฟล์</p>
-              </div>
+
+              {totalItems > 0 && (
+                <div className="flex items-center gap-3 bg-card px-3.5 py-2 rounded-xl border border-border">
+                  <ListChecks className="w-4 h-4 text-indigo-500" />
+                  <div className="text-xs">
+                    <span className="font-bold text-foreground">แมปข้อสอบ: {mappedItemCount}/{totalItems} ข้อ</span>
+                    <span className="text-muted-foreground ml-1.5">({itemMappingRate}%)</span>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Warning */}
-            {previewData.warning && (
-              <div className="flex items-start gap-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3">
-                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{previewData.warning}</p>
-              </div>
-            )}
-
-            {/* Detected Columns Summary */}
-            <div className="bg-muted/50 border border-border rounded-xl p-3">
-              <div className="flex items-center gap-2 mb-2">
-                <FileSpreadsheet className="w-3.5 h-3.5 text-muted-foreground" />
-                <p className="text-xs font-semibold text-muted-foreground">คอลัมน์ที่ตรวจพบในไฟล์:</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <span className="text-xs bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 px-2.5 py-1 rounded-full font-medium">
-                  เลขที่: {previewData.columns_detected.student_no || "ไม่พบ"}
-                </span>
-                <span className="text-xs bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-1 rounded-full font-medium">
-                  ชื่อ: {previewData.columns_detected.student_name || "ไม่พบ"}
-                </span>
-                <span className="text-xs bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-full font-medium">
-                  คะแนน: {previewData.columns_detected.scores.length} คอลัมน์
-                </span>
-              </div>
-            </div>
-
-            {/* ════════════════ Zone 1: Assessment Item Mapping ════════════════ */}
+            {/* ════════════════ Zone 1: Assessment Item Mapping Panel ════════════════ */}
             {previewData.assessment_items && previewData.assessment_items.length > 0 && (
-              <div className="bg-gradient-to-br from-indigo-50/80 to-purple-50/40 dark:from-indigo-950/30 dark:to-purple-950/30 border border-indigo-200 dark:border-indigo-800 rounded-2xl p-4 space-y-3">
+              <div className="bg-gradient-to-br from-indigo-50/50 to-purple-50/30 dark:from-indigo-950/20 dark:to-purple-950/10 border border-indigo-100 dark:border-indigo-900/40 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <div className="w-7 h-7 bg-indigo-600 rounded-lg flex items-center justify-center">
                       <ListChecks className="w-4 h-4 text-white" />
                     </div>
                     <div>
-                      <p className="text-sm font-bold text-indigo-900 dark:text-indigo-300">🎯 จับคู่คอลัมน์คะแนนสอบรายข้อ (Item Mapping)</p>
-                      <p className="text-xxs text-indigo-500 dark:text-indigo-400">เลือกคอลัมน์คะแนนจากไฟล์ที่ตรงกับข้อสอบในระบบ</p>
+                      <p className="text-sm font-bold text-indigo-950 dark:text-indigo-200">โซนที่ 1: แมปรายข้อกับคอลัมน์คะแนนในไฟล์</p>
+                      <p className="text-xxs text-indigo-600/70 dark:text-indigo-400">ระบุว่าคอลัมน์ใดในไฟล์ Excel ตรงกับข้อสอบข้อใด</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400">{mappedItemCount}/{totalItems}</span>
-                    <div className="w-20 h-2 bg-indigo-100 dark:bg-indigo-950/60 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-indigo-500 rounded-full transition-all duration-500"
-                        style={{ width: `${itemMappingRate}%` }}
-                      />
-                    </div>
-                  </div>
+                  <span className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-100 dark:bg-indigo-900/60 px-2.5 py-1 rounded-full">
+                    คะแนน: {(previewData.all_score_columns || previewData.columns_detected.scores).length} คอลัมน์
+                  </span>
                 </div>
 
-                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto pr-1">
                   {previewData.assessment_items.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center gap-3 bg-card rounded-xl px-3 py-2.5 border border-indigo-100 dark:border-indigo-900/50 hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors"
+                      className="flex items-center justify-between p-2.5 bg-card rounded-xl border border-border text-xs gap-2"
                     >
-                      <div className="w-8 h-8 bg-indigo-100 dark:bg-indigo-950/60 rounded-lg flex items-center justify-center shrink-0">
-                        <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400">{item.question_no}</span>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-foreground truncate">
-                          {item.title || `ข้อที่ ${item.question_no}`}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-foreground truncate">
+                          ข้อ {item.question_no}: {item.title || `ข้อที่ ${item.question_no}`}
                         </p>
-                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          <span className="text-xxs bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-medium">
-                            {item.max_points} คะแนน
-                          </span>
+                        <div className="flex items-center gap-1.5 mt-0.5 text-xxs text-muted-foreground flex-wrap">
+                          <span className="bg-muted px-1.5 py-0.5 rounded font-mono">{item.max_points} คะแนน</span>
                           {item.bloom_level && (
-                            <span className="text-xxs bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 rounded font-medium">
-                              Bloom: {item.bloom_level}
-                            </span>
-                          )}
-                          {item.obec_indicators && item.obec_indicators.length > 0 && (
-                            item.obec_indicators.slice(0, 3).map((ind, i) => (
-                              <span
-                                key={i}
-                                className="text-xxs bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 px-1.5 py-0.5 rounded font-medium"
-                              >
-                                {ind}
-                              </span>
-                            ))
-                          )}
-                          {item.obec_indicators && item.obec_indicators.length > 3 && (
-                            <span className="text-xxs text-teal-600 dark:text-teal-400 font-medium">
-                              +{item.obec_indicators.length - 3}
+                            <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.5 rounded">
+                              {item.bloom_level}
                             </span>
                           )}
                         </div>
@@ -319,7 +439,7 @@ export function ScoreMappingModal({
                     <p className="text-xxs text-slate-500 dark:text-muted-foreground">เปรียบเทียบข้อมูลจากไฟล์กับระบบ SRO</p>
                   </div>
                 </div>
-                {previewData.db_students.length > 10 && (
+                {activeDbStudents.length > 10 && (
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
@@ -350,12 +470,14 @@ export function ScoreMappingModal({
                     {allRows.map((row) => {
                       const effectiveId = getEffectiveStudentId(row);
                       const isOverridden = !!overrides[String(row.row)];
+                      const isMatched = !!effectiveId;
+
                       return (
                         <tr
                           key={row.row}
                           className={cn(
                             "border-t border-border hover:bg-muted/30 transition-colors",
-                            row.status === "unmatched" && "bg-red-50/40 dark:bg-red-950/20"
+                            !isMatched && "bg-red-50/40 dark:bg-red-950/20"
                           )}
                         >
                           <td className="text-center px-2 py-2 text-xs text-muted-foreground">{row.row + 1}</td>
@@ -369,42 +491,31 @@ export function ScoreMappingModal({
                               value={effectiveId}
                               onChange={(e) => handleOverride(row.row, e.target.value)}
                               className={cn(
-                                "w-full border border-input rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-indigo-300 outline-none bg-transparent transition-all",
-                                isOverridden
-                                  ? "border-indigo-400 ring-1 ring-indigo-200 font-medium text-indigo-900 dark:text-indigo-300"
-                                  : row.status === "matched"
-                                  ? "border-border"
+                                "w-full border rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-emerald-300 outline-none bg-transparent transition-all",
+                                isMatched
+                                  ? "border-emerald-500 ring-1 ring-emerald-200 dark:ring-emerald-900 font-medium text-emerald-900 dark:text-emerald-300 bg-emerald-50/30 dark:bg-emerald-950/20"
                                   : "border-red-300 dark:border-red-800 bg-red-50/30 dark:bg-red-950/20"
                               )}
                             >
                               <option value="">— ไม่จับคู่ —</option>
                               {filteredDbStudents.map((s) => (
                                 <option key={s.id} value={s.id}>
-                                  {s.name || s.anonymized_id} ({s.anonymized_id})
+                                  {s.name} ({s.anonymized_id})
                                 </option>
                               ))}
                             </select>
                           </td>
                           <td className="text-center px-2 py-2">
-                            {row.status === "matched" ? (
-                              <span
-                                className={cn(
-                                  "text-xs font-bold px-2 py-0.5 rounded-full inline-block min-w-[42px]",
-                                  row.confidence >= 90
-                                    ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
-                                    : row.confidence >= 70
-                                    ? "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
-                                    : "bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300"
-                                )}
-                              >
-                                {row.confidence}%
+                            {isMatched ? (
+                              <span className="text-xs font-bold px-2 py-0.5 rounded-full inline-block min-w-[42px] bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                                {isOverridden ? "100%" : `${(row as any).confidence || 100}%`}
                               </span>
                             ) : (
                               <span className="text-xs text-red-400 dark:text-red-500 font-medium">—</span>
                             )}
                           </td>
                           <td className="text-center px-2 py-2">
-                            {effectiveId ? (
+                            {isMatched ? (
                               <CheckCircle className="w-4 h-4 text-emerald-500 mx-auto" />
                             ) : (
                               <AlertTriangle className="w-4 h-4 text-red-400 mx-auto" />

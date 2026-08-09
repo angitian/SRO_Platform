@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,9 +44,11 @@ const ACADEMIC_RANKS = [
 const STORAGE_KEY = "kru_teacher_profile";
 const POWER_BI_URL = "https://app.powerbi.com/view?r=eyJrIjoiNTU0MmJkZjYtOTM2My00YzM2LWI4MTYtYzU4ZGM3ZTk5ODI1IiwidCI6IjNlYWFjYjFmLTYzMTMtNDYxNC05NzYzLWI4NDNkODgwZDYwNiIsImMiOjEwfQ%3D%3D";
 
-// ── Main Page ──────────────────────────────────────────────────────────────
-export default function TeacherProfilePage() {
+function ProfilePageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const isRequiredParam = searchParams.get("required") === "true";
+
   const [profile, setProfile] = useState<TeacherProfile>({
     full_name: "",
     teacher_code: "",
@@ -58,6 +60,7 @@ export default function TeacherProfilePage() {
   const [errors, setErrors] = useState<Partial<Record<keyof TeacherProfile, string>>>({});
   const [saved, setSaved] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [isMandatory, setIsMandatory] = useState(false);
 
   // Load from backend database (fallback to localStorage) on mount
   useEffect(() => {
@@ -75,27 +78,25 @@ export default function TeacherProfilePage() {
           };
           setProfile(fetchedProfile);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(fetchedProfile));
+
+          if (!res.data.is_profile_completed || isRequiredParam) {
+            setIsMandatory(true);
+            setIsEditing(true);
+          }
           return;
         }
       } catch (err) {
-        console.error("Failed to fetch teacher profile from backend, checking localStorage:", err);
+        console.error("Failed to fetch teacher profile from backend:", err);
       }
 
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored);
-          setProfile(parsed);
-        } catch {
-          // ignore parse error
-        }
-      } else {
-        setIsEditing(true); // Auto-edit mode if no profile exists
+      if (isRequiredParam) {
+        setIsMandatory(true);
       }
+      setIsEditing(true); // Auto-edit mode if no profile exists
     };
 
     fetchProfile();
-  }, []);
+  }, [isRequiredParam]);
 
   const validate = (): boolean => {
     const newErrors: Partial<Record<keyof TeacherProfile, string>> = {};
@@ -139,6 +140,7 @@ export default function TeacherProfilePage() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
     setSaved(true);
     setIsEditing(false);
+    setIsMandatory(false);
 
     // Save/Update teacher profile in SRO DB
     try {
@@ -181,14 +183,31 @@ export default function TeacherProfilePage() {
               จัดเก็บข้อมูลสำหรับ Zero-Knowledge Identity Hashing
             </p>
           </div>
-          <button
-            onClick={() => router.push("/plugins/kru")}
-            className="flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 px-4 py-2 rounded-xl transition-all"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            กลับสู่หน้าหลัก
-          </button>
+          {!isMandatory && (
+            <button
+              onClick={() => router.push("/plugins/kru")}
+              className="flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:border-slate-300 px-4 py-2 rounded-xl transition-all"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              กลับสู่หน้าหลัก
+            </button>
+          )}
         </div>
+
+        {/* Mandatory Setup Alert Banner */}
+        {isMandatory && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 mb-6 flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <h4 className="text-sm font-bold text-amber-800">
+                ⚠️ กรุณากรอกข้อมูลประวัติส่วนตัวครูและรหัสสถานศึกษา 10 หลักให้ครบถ้วนก่อนเริ่มใช้งานระบบ
+              </h4>
+              <p className="text-xs text-amber-700 mt-1">
+                ข้อมูลรหัสสถานศึกษา 10 หลัก (SMIS) จำเป็นต่อการถอดรหัสและการใช้งานระบบ KRU Platform
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Helper Box — School ID Explanation */}
         <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6">
@@ -258,7 +277,7 @@ export default function TeacherProfilePage() {
                   type="text"
                   value={profile.teacher_code}
                   onChange={(e) => handleChange("teacher_code", e.target.value)}
-                  placeholder="เช่น 12345678"
+                  placeholder="เช่น T-12345 (ระบุหรือไม่ก็ได้)"
                 />
               ) : (
                 <p className="text-sm text-gray-900 py-2">{profile.teacher_code || "-"}</p>
@@ -277,7 +296,7 @@ export default function TeacherProfilePage() {
                     type="text"
                     value={profile.school_name}
                     onChange={(e) => handleChange("school_name", e.target.value)}
-                    placeholder="เช่น โรงเรียนสมบูรณ์วิทยาคม"
+                    placeholder="เช่น โรงเรียนบ้านหนองขอน"
                     className={errors.school_name ? "border-red-300 focus-visible:ring-red-200" : ""}
                   />
                   {errors.school_name && (
@@ -292,7 +311,7 @@ export default function TeacherProfilePage() {
               )}
             </div>
 
-            {/* School ID — 10 digits only */}
+            {/* School ID (10 digits) */}
             <div>
               <label className="flex items-center gap-1.5 text-sm font-medium text-gray-700 mb-1.5">
                 <Shield className="w-3.5 h-3.5 text-gray-400" />
@@ -302,49 +321,44 @@ export default function TeacherProfilePage() {
                 <>
                   <Input
                     type="text"
-                    inputMode="numeric"
                     value={profile.school_id}
                     onChange={(e) => handleSchoolIdChange(e.target.value)}
-                    placeholder="1234567890"
+                    placeholder="เช่น 1012345678 (ตัวเลข 10 หลัก)"
                     maxLength={10}
                     className={errors.school_id ? "border-red-300 focus-visible:ring-red-200" : ""}
                   />
-                  <div className="flex items-center justify-between mt-1">
-                    <span className="text-xxs text-gray-400">
-                      ความยาว: {profile.school_id.length}/10 หลัก
-                    </span>
-                    {errors.school_id && (
-                      <p className="text-xs text-red-500 flex items-center gap-1">
-                        <AlertCircle className="w-3 h-3" />
-                        {errors.school_id}
-                      </p>
-                    )}
-                  </div>
+                  {errors.school_id ? (
+                    <p className="text-xs text-red-500 mt-1 flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3" />
+                      {errors.school_id}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-gray-500 mt-1">
+                      กรอกตัวเลข 10 หลักเท่านั้น ({profile.school_id.length}/10)
+                    </p>
+                  )}
                 </>
               ) : (
-                <div className="flex items-center gap-2">
-                  <p className="text-sm text-gray-900 font-mono py-2">{profile.school_id || "-"}</p>
-                  {profile.school_id.length === 10 && (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                  )}
-                </div>
+                <p className="text-sm font-mono text-gray-900 py-2">{profile.school_id || "-"}</p>
               )}
             </div>
 
             {/* Department */}
             <div>
-              <label className="text-sm font-medium text-gray-700 mb-1.5 block">
+              <label className="flex items-center gap-1.5 text-sm font-medium text-gray-700 mb-1.5">
                 กลุ่มสาระการเรียนรู้
               </label>
               {isEditing ? (
                 <select
                   value={profile.department}
                   onChange={(e) => handleChange("department", e.target.value)}
-                  className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <option value="">-- เลือกกลุ่มสาระ --</option>
-                  {DEPARTMENTS.map((d) => (
-                    <option key={d} value={d}>{d}</option>
+                  <option value="">-- เลือกกลุ่มสาระการเรียนรู้ --</option>
+                  {DEPARTMENTS.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
                   ))}
                 </select>
               ) : (
@@ -354,18 +368,20 @@ export default function TeacherProfilePage() {
 
             {/* Academic Rank */}
             <div>
-              <label className="text-sm font-medium text-gray-700 mb-1.5 block">
+              <label className="flex items-center gap-1.5 text-sm font-medium text-gray-700 mb-1.5">
                 วิทยฐานะครู
               </label>
               {isEditing ? (
                 <select
                   value={profile.academic_rank}
                   onChange={(e) => handleChange("academic_rank", e.target.value)}
-                  className="w-full h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="w-full h-10 px-3 rounded-md border border-input bg-background text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <option value="">-- เลือกวิทยฐานะ --</option>
-                  {ACADEMIC_RANKS.map((r) => (
-                    <option key={r} value={r}>{r}</option>
+                  {ACADEMIC_RANKS.map((rank) => (
+                    <option key={rank} value={rank}>
+                      {rank}
+                    </option>
                   ))}
                 </select>
               ) : (
@@ -373,7 +389,6 @@ export default function TeacherProfilePage() {
               )}
             </div>
 
-            {/* Actions */}
             <div className="flex items-center gap-3 pt-2 border-t">
               {saved && (
                 <div className="flex items-center gap-1.5 text-sm text-emerald-600">
@@ -419,5 +434,13 @@ export default function TeacherProfilePage() {
         </Card>
       </div>
     </div>
+  );
+}
+
+export default function ProfilePage() {
+  return (
+    <Suspense>
+      <ProfilePageContent />
+    </Suspense>
   );
 }

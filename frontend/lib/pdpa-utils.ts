@@ -40,8 +40,11 @@ export function hasDecryptionKey(teacherId?: string | null): boolean {
 export function getDecryptionKeyEntry(
   teacherId: string
 ): { key: string; version: number } | null {
-  if (!teacherId || typeof window === "undefined") return null;
-  return keyring.getLatestKey(teacherId);
+  if (typeof window === "undefined") return null;
+  if (!teacherId) {
+    return keyring.getKeyWithFallback("", 1);
+  }
+  return keyring.getLatestKey(teacherId) || keyring.getKeyWithFallback("", 1);
 }
 
 /**
@@ -51,7 +54,7 @@ export function getKeyForVersion(
   teacherId: string,
   targetVersion: number
 ): { key: string; version: number } | null {
-  if (!teacherId || typeof window === "undefined") return null;
+  if (typeof window === "undefined") return null;
   return keyring.getKeyWithFallback(teacherId, targetVersion);
 }
 

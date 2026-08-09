@@ -11,6 +11,7 @@ export interface LpHitlPopupProps {
   lpPopupData: any;
   lpObjectives: any[];
   lpAssessments: any[];
+  lpIndicatorDetails?: any[];
   lpLoading: boolean;
   lpVerifying: boolean;
   lpReExtracting: boolean;
@@ -42,6 +43,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     lpPopupData,
     lpObjectives,
     lpAssessments,
+    lpIndicatorDetails,
     lpLoading,
     lpVerifying,
     lpReExtracting,
@@ -538,9 +540,19 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                       </div>
                     )}
                     {lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0 && (
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-start gap-2">
                         <span className="text-xs text-muted-foreground w-16 shrink-0">ตัวชี้วัด</span>
-                        <span className="text-sm text-foreground">{lpPopupData.obec_indicator_ids.length} ข้อ</span>
+                        <div className="flex-1 space-y-1">
+                          {lpIndicatorDetails && lpIndicatorDetails.length > 0 ? (
+                            lpIndicatorDetails.map((ind: any, i: number) => (
+                              <div key={ind.indicator_group_id || i} className="text-sm text-foreground">
+                                <span className="font-medium">{ind.indicator_number}:</span> {ind.indicator_description}
+                              </div>
+                            ))
+                          ) : (
+                            <span className="text-sm text-foreground">{lpPopupData.obec_indicator_ids.length} ข้อ</span>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -548,7 +560,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               )}
 
               {/* Learning Objectives */}
-              {lpObjectives.length > 0 && (
+              {lpObjectives.length > 0 ? (
                 <div className="mb-5">
                   <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้</h3>
                   <div className="space-y-2">
@@ -567,10 +579,25 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                     ))}
                   </div>
                 </div>
+              ) : (lpPopupData.learning_objectives_text || lpPopupData.description) ? (
+                <div className="mb-5">
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้ (สรุป)</h3>
+                  <div className="bg-muted/30 rounded-lg p-3 border border-border">
+                    <p className="text-sm text-foreground whitespace-pre-wrap">{lpPopupData.learning_objectives_text || lpPopupData.description}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Loading State Indicator */}
+              {lpLoading && (
+                <div className="mb-4 p-3 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-lg flex items-center gap-2 text-xs text-purple-700 dark:text-purple-300">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>กำลังโหลดวัตถุประสงค์การเรียนรู้และรายการประเมิน...</span>
+                </div>
               )}
 
               {/* Missing objectives placeholder */}
-              {lpObjectives.length === 0 &&
+              {!lpLoading && lpObjectives.length === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description &&
                 (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
                 <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300">
                   ⚠️ ไม่พบวัตถุประสงค์การเรียนรู้ — กด "สกัดข้อมูลใหม่" เพื่อสกัดข้อมูลชุดใหม่
@@ -663,69 +690,28 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 </div>
               )}
 
-              {lpObjectives.length === 0 && lpAssessments.length === 0 && (
-                <div className="space-y-4">
-                  {/* Plan metadata fallback */}
-                  {lpPopupData.learning_objectives_text && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">🎯 วัตถุประสงค์ (ข้อความดิบ)</h3>
-                      <p className="text-sm text-foreground whitespace-pre-wrap bg-muted/30 rounded-lg p-3 border border-border">{lpPopupData.learning_objectives_text}</p>
-                    </div>
-                  )}
-                  {lpPopupData.teaching_methods && lpPopupData.teaching_methods.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">📚 วิธีการสอน</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {lpPopupData.teaching_methods.map((m: string, i: number) => (
-                          <span key={i} className="px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded-full">{m}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {lpPopupData.assessment_methods && lpPopupData.assessment_methods.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">📝 วิธีการประเมิน</h3>
-                      <div className="flex flex-wrap gap-1.5">
-                        {lpPopupData.assessment_methods.map((m: string, i: number) => (
-                          <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {(lpPopupData.unit_number || lpPopupData.unit_title) && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">📖 ข้อมูลหน่วย</h3>
-                      <p className="text-sm text-foreground">
-                        {lpPopupData.unit_number ? `หน่วยที่ ${lpPopupData.unit_number}` : ""}
-                        {lpPopupData.unit_title ? ` — ${lpPopupData.unit_title}` : ""}
-                        {lpPopupData.lesson_number ? ` / แผนที่ ${lpPopupData.lesson_number}` : ""}
-                      </p>
-                    </div>
-                  )}
-                  {lpPopupData.duration_minutes && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">⏱️ เวลา</h3>
-                      <p className="text-sm text-foreground">{lpPopupData.duration_minutes} นาที</p>
-                    </div>
-                  )}
-                  {lpPopupData.obec_strand_name && (
-                    <div>
-                      <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">📌 หลักสูตร OBEC</h3>
-                      <p className="text-sm text-foreground">สาระ: {lpPopupData.obec_strand_name}</p>
-                      {lpPopupData.obec_standard_codes && lpPopupData.obec_standard_codes.length > 0 && (
-                        <p className="text-sm text-foreground">มาตรฐาน: {lpPopupData.obec_standard_codes.join(", ")}</p>
-                      )}
-                      {lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0 && (
-                        <p className="text-sm text-foreground">ตัวชี้วัด: {lpPopupData.obec_indicator_ids.length} ข้อ</p>
-                      )}
-                    </div>
-                  )}
-                  {!lpPopupData.learning_objectives_text && !lpPopupData.teaching_methods?.length && !lpPopupData.assessment_methods?.length && !lpPopupData.unit_number && !lpPopupData.unit_title && !lpPopupData.duration_minutes && !lpPopupData.obec_strand_name && (
-                    <div className="text-center py-8 text-muted-foreground text-sm bg-muted/30 rounded-lg border border-border">
-                      ⚠️ ไม่พบข้อมูลที่สกัดได้ (LLM ไม่ส่งคืน JSON ที่ถูกต้อง)<br/>
-                      <span className="text-xs text-muted-foreground/60 mt-1 block">ลองอัพโหลดไฟล์ใหม่หรือเปลี่ยน model LLM</span>
-                    </div>
-                  )}
+              {/* Assessment Methods (from lesson plan, not assessment items) */}
+              {lpPopupData.assessment_methods && lpPopupData.assessment_methods.length > 0 && (
+                <div className="mb-5">
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 วิธีการประเมิน</h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {lpPopupData.assessment_methods.map((m: string, i: number) => (
+                      <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* No data at all warning */}
+              {lpObjectives.length === 0 && lpAssessments.length === 0 &&
+                !lpPopupData.learning_objectives_text && !lpPopupData.teaching_methods?.length &&
+                !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length &&
+                !lpPopupData.assessment_methods?.length && !lpPopupData.unit_number &&
+                !lpPopupData.unit_title && !lpPopupData.duration_minutes && !lpPopupData.obec_strand_name &&
+                (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
+                <div className="text-center py-8 text-muted-foreground text-sm bg-muted/30 rounded-lg border border-border">
+                  ⚠️ ไม่พบข้อมูลที่สกัดได้ (LLM ไม่ส่งคืน JSON ที่ถูกต้อง)<br/>
+                  <span className="text-xs text-muted-foreground/60 mt-1 block">ลองอัพโหลดไฟล์ใหม่หรือเปลี่ยน model LLM</span>
                 </div>
               )}
             </>

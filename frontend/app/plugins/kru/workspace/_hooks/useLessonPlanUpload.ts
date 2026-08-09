@@ -141,6 +141,11 @@ export function useLessonPlanUpload(
         unit_title: previewFields?.unitTitle || scannedMeta?.unit_title || "",
         unit_number: previewFields?.unitNumber ? Number(previewFields.unitNumber) : (scannedMeta?.unit_number ?? undefined),
         lesson_number: previewFields?.lessonNumber ? Number(previewFields.lessonNumber) : (scannedMeta?.lesson_number ?? undefined),
+        pre_scanned_objectives: scannedMeta?.learning_objectives || undefined,
+        pre_scanned_assessments: scannedMeta?.assessments || undefined,
+        pre_scanned_teaching_methods: scannedMeta?.teaching_methods || undefined,
+        pre_scanned_activities: scannedMeta?.activities || undefined,
+        pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
         pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
       });
 

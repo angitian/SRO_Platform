@@ -7,8 +7,8 @@ declare module "axios" {
   }
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const POSTGRES_API_BASE_URL = process.env.NEXT_PUBLIC_POSTGRES_API_URL ?? "http://localhost:8000/api/v1";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
+const POSTGRES_API_BASE_URL = process.env.NEXT_PUBLIC_POSTGRES_API_URL || "/api/v1";
 
 // Simple in-memory cache
 const cache = new Map<string, { data: unknown; timestamp: number }>();
@@ -106,7 +106,9 @@ async function tryRefreshOrLogout(): Promise<string> {
   } catch {
     refreshQueue.forEach((cb) => cb(""));
     clearAuthData();
-    window.location.href = "/login";
+    if (typeof window !== "undefined") {
+      setTimeout(() => { window.location.href = "/login"; }, 0);
+    }
     throw new Error("session_expired");
   } finally {
     isRefreshing = false;

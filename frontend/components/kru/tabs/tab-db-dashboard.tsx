@@ -4,10 +4,9 @@ import { useState, useEffect, useMemo } from "react";
 import { postgresApi } from "@/lib/api";
 import { kruApi } from "@/lib/kru-api";
 import { FilterContext } from "../analytics-dashboard";
-import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmDecrypt } from "@/lib/aes-gcm";
-import { getMapping } from "@/lib/lookup-matrix";
 import { useAuthStore } from "@/lib/store/auth-store";
+import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { resolveStudentName } from "@/lib/decryption-helper";
 import { StatCards } from "./db-dashboard/stat-cards";
 import { BehavioralScatter } from "./db-dashboard/behavioral-scatter";
 import { StudentTable } from "./db-dashboard/student-table";
@@ -45,6 +44,7 @@ interface TabDbDashboardProps {
 
 export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
   const { user } = useAuthStore();
+  const teacherId = getEffectiveTeacherId(user);
 
   const [filterAttempts, setFilterAttempts] = useState<"all" | "1" | ">1">("all");
   const [viewMode, setViewMode] = useState<"grouped" | "raw">("grouped");
@@ -59,6 +59,14 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
   const [hasTriedPerfLoad, setHasTriedPerfLoad] = useState(false);
   const [perfRes, setPerfRes] = useState<any>(null);
   const [perfLoading, setPerfLoading] = useState(false);
+
+  // State Reset on courseId / filter change to prevent cross-contamination data leakage
+  useEffect(() => {
+    setStudentNameMap({});
+    setClassroomRoster([]);
+    setPerfRes(null);
+    setStats(null);
+  }, [courseId, filter]);
 
   useEffect(() => {
     if (!courseId) return;
@@ -119,7 +127,6 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
   useEffect(() => {
     let cancelled = false;
     async function resolveNames() {
-      const teacherId = user?.id || (user as any)?.teacher_id || "";
       const map: Record<string, string> = {};
       const rawItems = (perfRes as any)?.data?.items || [];
       const allEntities = [...classroomRoster, ...rawItems];
@@ -129,38 +136,19 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
         const rawId = item.raw_student_id || item.id;
         if (!studentId) continue;
 
-        try {
-          const mapping = await getMapping(studentId);
-          if (mapping?.realName) {
-            map[studentId] = mapping.realName;
-            if (rawId) map[rawId] = mapping.realName;
-            if (item.student_id) map[item.student_id] = mapping.realName;
-            continue;
-          }
-        } catch (e) { /* ignore */ }
-
-        if (item.encrypted_name && teacherId) {
-          try {
-            const keyData = keyring.getKeyWithFallback(teacherId, item.encryption_key_version || 1);
-            if (keyData?.key) {
-              const cryptoKey = await importAesKey(keyData.key);
-              const decryptedVal = await aesGcmDecrypt(item.encrypted_name, cryptoKey);
-              if (decryptedVal && decryptedVal.trim()) {
-                const cleanName = decryptedVal.trim();
-                map[studentId] = cleanName;
-                if (rawId) map[rawId] = cleanName;
-                if (item.student_id) map[item.student_id] = cleanName;
-                if (item.anonymized_id) map[item.anonymized_id] = cleanName;
-              }
-            }
-          } catch (e) { /* ignore */ }
+        const resolved = await resolveStudentName(item, teacherId);
+        if (resolved.isDecrypted && resolved.realName) {
+          map[studentId] = resolved.realName;
+          if (rawId) map[rawId] = resolved.realName;
+          if (item.student_id) map[item.student_id] = resolved.realName;
+          if (item.anonymized_id) map[item.anonymized_id] = resolved.realName;
         }
       }
       if (!cancelled) setStudentNameMap(map);
     }
     resolveNames();
     return () => { cancelled = true; };
-  }, [perfRes, classroomRoster, user]);
+  }, [perfRes, classroomRoster, teacherId]);
 
   const rawApiStudents = useMemo(() => {
     return ((perfRes as any)?.data?.items || []).map((p: any) => {

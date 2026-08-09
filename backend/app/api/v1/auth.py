@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Any
 
 from app.api.deps import get_database_session, get_current_user
-from app.schemas.user import UserCreate, UserLogin, RefreshToken
+from app.schemas.user import UserCreate, UserLogin, GoogleLoginRequest, RefreshToken
 from app.services.auth_service import AuthService
 from app.models.user import User
 
@@ -34,6 +34,17 @@ async def login(
     """Authenticate user and return tokens"""
     auth_service = AuthService(db)
     return await auth_service.authenticate_user(login_data)
+
+
+@router.post("/google")
+async def google_login(
+    data: GoogleLoginRequest,
+    db: AsyncSession = Depends(get_database_session)
+) -> Dict[str, Any]:
+    """Authenticate user using Google OAuth ID token"""
+    auth_service = AuthService(db)
+    return await auth_service.authenticate_google_user(data.credential)
+
 
 
 @router.post("/refresh")

@@ -46,6 +46,7 @@ async def _get_classroom_students(
             and_(
                 Student.classroom == cls.name,
                 Student.teacher_id == teacher.id,
+                Student.school_id == teacher.school_id,
                 Student.is_active == True,
             )
         ).order_by(Student.created_at.desc())
@@ -56,6 +57,7 @@ async def _get_classroom_students(
             "id": str(s.id),
             "anonymized_id": s.anonymized_id or "",
             "encrypted_name": s.encrypted_name or "",
+            "encryption_key_version": s.encryption_key_version or 1,
             "classroom": s.classroom or "",
             "grade_level": s.grade_level or 0,
         }
@@ -109,6 +111,7 @@ async def _get_exam_batch_items(
             "bloom_level": a.bloom_level,
             "obec_indicators": a.obec_indicators if a.obec_indicators else [],
             "lesson_plan_id": str(a.lesson_plan_id) if a.lesson_plan_id else None,
+            "learning_objective_id": str(a.learning_objective_id) if a.learning_objective_id else None,
         }
         for idx, a in enumerate(items)
     ]
@@ -174,8 +177,13 @@ async def _upsert_total_score(
     grade_level: int,
     academic_year: str,
     now: datetime,
+    lesson_plan_id: Optional[str] = None,
 ) -> int:
-    """Upsert total StudentPerformance record. Returns 1 if new record created, 0 if updated."""
+    """Upsert total StudentPerformance record. Returns 1 if new record created, 0 if updated.
+
+    Matches on student_id + classroom + academic_year + assessment_item_id IS NULL + assessment_date
+    so that Pre-test and Post-test uploads create separate records.
+    """
     existing_res = await db.execute(
         select(StudentPerformance).where(
             and_(
@@ -183,19 +191,23 @@ async def _upsert_total_score(
                 StudentPerformance.classroom_token == classroom_token,
                 StudentPerformance.academic_year == academic_year,
                 StudentPerformance.assessment_item_id.is_(None),
+                StudentPerformance.assessment_date == now,
                 StudentPerformance.is_active == True,
             )
         ).limit(1)
     )
     existing = existing_res.scalar_one_or_none()
 
+    lp_uuid = UUID(lesson_plan_id) if lesson_plan_id else None
+
     if existing:
         existing.score = r["total_score"]
         existing.max_score = r["max_score"]
         existing.percentage = round(pct, 1)
         existing.performance_level = perf_level
-        existing.assessment_date = now
         existing.composite_token = composite_token
+        if lp_uuid:
+            existing.lesson_plan_id = lp_uuid
         return 0
     else:
         perf = StudentPerformance(
@@ -211,6 +223,7 @@ async def _upsert_total_score(
             classroom_token=classroom_token,
             academic_year=academic_year,
             subject_code="",
+            lesson_plan_id=lp_uuid,
         )
         db.add(perf)
         return 1
@@ -225,6 +238,7 @@ async def _upsert_item_scores(
     grade_level: int,
     academic_year: str,
     now: datetime,
+    item_lo_map: Optional[Dict[str, Optional[str]]] = None,
 ) -> None:
     """Upsert per-item StudentPerformance records."""
     for isc in r.get("item_scores", []):
@@ -245,6 +259,12 @@ async def _upsert_item_scores(
             ai_uuid = UUID(str(ai_id))
         except (ValueError, TypeError):
             continue
+
+        lo_id_str = item_lo_map.get(str(ai_id)) if item_lo_map else None
+        try:
+            lo_uuid = UUID(lo_id_str) if lo_id_str else None
+        except (ValueError, TypeError):
+            lo_uuid = None
 
         existing_res = await db.execute(
             select(StudentPerformance).where(
@@ -267,11 +287,14 @@ async def _upsert_item_scores(
             existing.assessment_date = now
             if lp_uuid:
                 existing.lesson_plan_id = lp_uuid
+            if lo_uuid:
+                existing.learning_objective_id = lo_uuid
         else:
             item_perf = StudentPerformance(
                 student_id=UUID(r["student_id"]),
                 assessment_item_id=ai_uuid,
                 lesson_plan_id=lp_uuid,
+                learning_objective_id=lo_uuid,
                 score=item_score,
                 max_score=item_max,
                 percentage=round(item_pct, 1),

@@ -36,6 +36,7 @@ interface Course {
   semester: string;
   studentCount: number;
   color: string;
+  source: "classroom" | "academic_context";
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -169,6 +170,7 @@ export default function StudentClassroomPickerPage() {
       try {
         setClassroomsLoading(true);
         let items: any[] = [];
+        let itemSource: "classroom" | "academic_context" = "classroom";
         try {
           const res = await kruApi.getClassrooms();
           items = (res as any)?.data?.items || [];
@@ -180,6 +182,7 @@ export default function StudentClassroomPickerPage() {
         if (items.length === 0) {
           const acRes = await kruApi.getAcademicContexts();
           items = (acRes as any)?.data?.items || [];
+          itemSource = "academic_context";
         }
 
         const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
@@ -193,6 +196,7 @@ export default function StudentClassroomPickerPage() {
           semester: item.semester || "1",
           studentCount: item.class_size || 0,
           color: colors[idx % colors.length] || "#3b82f6",
+          source: itemSource,
         }));
         setClassrooms(mapped);
       } catch (err: any) {
@@ -463,6 +467,7 @@ export default function StudentClassroomPickerPage() {
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
         color: colors[idx % colors.length],
+        source: "classroom" as const,
       }));
       setClassrooms(mapped);
       setShowNewClassroomModal(false);
@@ -534,6 +539,7 @@ export default function StudentClassroomPickerPage() {
         semester: item.semester || "1",
         studentCount: item.class_size || 0,
         color: colors[idx % colors.length] || "#3b82f6",
+        source: "classroom" as const,
       }));
       setClassrooms(mapped);
       setShowEditModal(false);
@@ -553,7 +559,11 @@ export default function StudentClassroomPickerPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await kruApi.deleteClassroom(deleteTarget.id);
+      if (deleteTarget.source === "academic_context") {
+        await kruApi.deleteAcademicContext(deleteTarget.id);
+      } else {
+        await kruApi.deleteClassroom(deleteTarget.id);
+      }
       setClassrooms((prev) => prev.filter((c) => c.id !== deleteTarget.id));
       setShowDeleteConfirm(false);
       setDeleteTarget(null);

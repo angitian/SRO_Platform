@@ -344,9 +344,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   // ── Lesson Plan Detail Popup ──
   const [lpPopupId, setLpPopupId] = useState<string | null>(null);
+  const lpPopupIdRef = useRef<string | null>(null);
+  const lpPopupStatusRef = useRef<string | null>(null);
+  useEffect(() => { lpPopupIdRef.current = lpPopupId; }, [lpPopupId]);
   const [lpPopupData, setLpPopupData] = useState<any>(null);
   const [lpObjectives, setLpObjectives] = useState<any[]>([]);
   const [lpAssessments, setLpAssessments] = useState<any[]>([]);
+  const [lpIndicatorDetails, setLpIndicatorDetails] = useState<any[]>([]);
   const [lpLoading, setLpLoading] = useState(false);
   const [lpVerifying, setLpVerifying] = useState(false);
   const [lpReExtracting, setLpReExtracting] = useState(false);
@@ -364,6 +368,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpLoading(true);
     setLpObjectives([]);
     setLpAssessments([]);
+    setLpIndicatorDetails([]);
     setLpActiveTab("summary");
     setLpExtractedText(null);
     setLpExtractedFilename(null);
@@ -371,6 +376,26 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpTokenOut(null);
     setLpCostThb(null);
     lpExtractedTextFetchedRef.current = null;
+    lpPopupStatusRef.current = null;
+
+    // Immediately fallback to existing raw or simplified plan in state
+    const existingRaw = lessonPlansRaw.find((p: any) => p.id === planId);
+    if (existingRaw) {
+      setLpPopupData(existingRaw);
+    } else {
+      const existingSimple = lessonPlans.find((p: any) => p.id === planId);
+      if (existingSimple) {
+        setLpPopupData({
+          id: existingSimple.id,
+          title: existingSimple.title,
+          description: existingSimple.objectives,
+          processing_status: existingSimple.status,
+        });
+      } else {
+        setLpPopupData(null);
+      }
+    }
+
     try {
       const [planRes, objRes, assRes] = await Promise.all([
         kruApi.getLessonPlans(courseId || undefined),
@@ -378,11 +403,26 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         kruApi.getAssessmentItems(planId, undefined, undefined, "lesson_plan"),
       ]);
       const plans = (planRes as any)?.data?.items || [];
-      setLpPopupData(plans.find((p: any) => p.id === planId) || null);
+      const fetchedPlan = plans.find((p: any) => p.id === planId);
+      if (fetchedPlan) {
+        setLpPopupData(fetchedPlan);
+        lpPopupStatusRef.current = fetchedPlan.processing_status;
+
+        // Fetch OBEC indicator details if the plan has indicator IDs
+        const indicatorIds = fetchedPlan.obec_indicator_ids;
+        if (Array.isArray(indicatorIds) && indicatorIds.length > 0) {
+          try {
+            const indRes = await kruApi.getOBECIndicatorsByIds(indicatorIds);
+            setLpIndicatorDetails((indRes as any)?.data?.items || []);
+          } catch {
+            setLpIndicatorDetails([]);
+          }
+        }
+      }
       setLpObjectives((objRes as any)?.data?.items || []);
       setLpAssessments((assRes as any)?.data?.items || []);
-    } catch {
-      setLpPopupData(null);
+    } catch (err) {
+      console.error("Failed to fetch fresh lesson plan details:", err);
     } finally {
       setLpLoading(false);
     }
@@ -401,6 +441,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpTokenOut(null);
     setLpCostThb(null);
     lpExtractedTextFetchedRef.current = null;
+    lpPopupStatusRef.current = null;
   };
 
   const handleLpTabSwitch = async (tab: "summary" | "original") => {
@@ -455,6 +496,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       ));
       setLpObjectives([]);
       setLpAssessments([]);
+      lpPopupStatusRef.current = "pending";
       // Auto-refresh will pick up the new status via polling
     } catch {
       alert("ไม่สามารถสั่งสกัดข้อมูลใหม่ได้");
@@ -567,7 +609,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Helper: fetch real assessment item count for a document by document_id.
   const fetchActualItemCount = useCallback(async (doc: UploadedFile): Promise<number | null> => {
     try {
-      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined, "exam");
+      const res = await kruApi.getAssessmentItems(undefined, doc.id);
       return (res as any)?.data?.total ?? 0;
     } catch {
       return null;
@@ -651,6 +693,30 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         objectives: lp.description || "",
         status: (lp.processing_status as LessonPlan["status"]) || "pending",
       })));
+
+      // Auto-refresh objectives for currently open popup modal only when status changes
+      if (lpPopupIdRef.current) {
+        const activeId = lpPopupIdRef.current;
+        const matched = lpItems.find((lp: any) => lp.id === activeId);
+        if (matched) {
+          const prevStatus = lpPopupStatusRef.current;
+          const newStatus = matched.processing_status;
+          if (prevStatus !== newStatus) {
+            // Status changed — extraction finished or state transitioned → refresh popup
+            lpPopupStatusRef.current = newStatus;
+            setLpPopupData(matched);
+            try {
+              const [objRes, assRes] = await Promise.all([
+                kruApi.getLearningObjectives(activeId),
+                kruApi.getAssessmentItems(activeId, undefined, undefined, "lesson_plan"),
+              ]);
+              setLpObjectives((objRes as any)?.data?.items || []);
+              setLpAssessments((assRes as any)?.data?.items || []);
+            } catch {}
+          }
+          // Status unchanged — do NOT refresh to avoid wiping existing popup data
+        }
+      }
     } catch {
       // silent
     }
@@ -705,8 +771,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         }
         return doc;
       }));
-    } catch {
-      // silent
+    } catch (err: any) {
+      console.error("[KRU] refreshDocuments failed:", err);
+      if (err?.message === "session_expired") return;
     }
   }, [course.projectId, fetchActualItemCount]);
 
@@ -999,6 +1066,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         obec_standard_codes: obecSelection.standardCode ? [obecSelection.standardCode] : undefined,
         obec_indicator_ids: obecSelection.indicatorIds,
         obec_curriculum_year: obecSelection.curriculumYear,
+        pre_scanned_objectives: scannedMeta?.learning_objectives || undefined,
+        pre_scanned_assessments: scannedMeta?.assessments || undefined,
+        pre_scanned_teaching_methods: scannedMeta?.teaching_methods || undefined,
+        pre_scanned_activities: scannedMeta?.activities || undefined,
+        pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
         pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
         unit_title: scannedMeta?.unit_title || undefined,
         unit_number: scannedMeta?.unit_number || undefined,
@@ -1120,6 +1192,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setExamUploadError("กรุณาเลือกไฟล์ข้อสอบ");
       return;
     }
+    if (!linkedPlanId) {
+      setExamUploadError("⚠️ กรุณาเลือกแผนการสอนเป้าหมายก่อนทำการสกัดข้อสอบ");
+      setModalSelectedPlan(null);
+      setShowPlanSelectorModal(true);
+      return;
+    }
     setExamUploading(true);
     setExamUploadError(null);
     setExamUploadSuccess(null);
@@ -1157,6 +1235,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         });
       } catch (metaErr) {
         console.error("Failed to save document metadata:", metaErr);
+        setExamUploadError("⚠️ บันทึก metadata ไม่สำเร็จ — ข้อสอบอาจไม่แสดงในคลังข้อสอบ กรุณาลองอัปโหลดใหม่");
       }
 
       // Always persist to localStorage so examDocs filter recognizes this file as an exam
@@ -1164,30 +1243,28 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       localStorage.setItem(`examScan_${documentId}`, JSON.stringify(persistData));
       console.log("[ID-VALIDATION] localStorage saved key=", `examScan_${documentId}`);
 
-      // ── Trigger Wave 2 after upload if a lesson plan is linked ──
-      if (linkedPlanId) {
-        const planRaw = lessonPlansRaw.find((lp: any) => lp.id === linkedPlanId);
-        const indicatorIds: string[] = planRaw?.obec_indicator_ids || [];
-        // Run Wave 2 in background (non-blocking) using the original examFile
-        handleWave2Analysis(examFile, editedScanFields, planRaw, indicatorIds, documentId).then(() => {
-          // Persist Wave 2 result to localStorage after it completes
-          setWave2Result(prev => {
-            if (prev) {
-              const updatedPersist = { ...persistData, wave2Result: prev, exam_items: prev.exam_items };
-              localStorage.setItem(`examScan_${documentId}`, JSON.stringify(updatedPersist));
-            }
-            return prev;
-          });
-          // Refresh documents to reflect DB status and item count
-          refreshDocuments();
+      // ── Always trigger Wave 2 after upload (extraction works without lesson plan) ──
+      const planRaw = linkedPlanId ? lessonPlansRaw.find((lp: any) => lp.id === linkedPlanId) : undefined;
+      const indicatorIds: string[] = planRaw?.obec_indicator_ids || [];
+      // Run Wave 2 in background (non-blocking) using the original examFile
+      handleWave2Analysis(examFile, editedScanFields, planRaw, indicatorIds, documentId).then(() => {
+        // Persist Wave 2 result to localStorage after it completes
+        setWave2Result(prev => {
+          if (prev) {
+            const updatedPersist = { ...persistData, wave2Result: prev, exam_items: prev.exam_items || [] };
+            localStorage.setItem(`examScan_${documentId}`, JSON.stringify(updatedPersist));
+          }
+          return prev;
         });
-      }
+        // Refresh documents to reflect DB status and item count
+        refreshDocuments();
+      });
 
-      setExamUploadSuccess("✅ อัปโหลดข้อสอบสำเร็จ");
+      setExamUploadSuccess("✅ อัปโหลดข้อสอบสำเร็จ — กำลังสกัดข้อสอบ (Wave 2)...");
       setExamFile(null);
       setExamScanResult(null);
       setExamScanError(null);
-      setWave2Result(null);
+      // Note: Do NOT clear wave2Result here — Wave 2 runs async in background
       setEditedScanFields({});
       setFieldSources({});
       setExamName("");
@@ -1367,26 +1444,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   };
 
   // ── Filter documents by file type for each tab ──
-  // examDocs: PDFs/DOCXs that have exam metadata, are marked as exam in DB, are saved in local storage,
-  // OR have status completed/verified/extracted and do not look like a lesson plan (case-insensitive)
-  const examDocs = documents.filter(d => {
-    const statusLower = d.status?.toLowerCase() || "";
-    const hasExamMetadata = !!(d.examName || d.examType || d.linkedPlanId || d.metadata?.is_exam || d.doc_metadata?.is_exam);
-    const hasLocalScan = typeof window !== 'undefined' && !!localStorage.getItem(`examScan_${d.id}`);
-    const isOldExam = (statusLower === "completed" || statusLower === "verified" || statusLower === "extracted") && 
-                      !(d.filename.includes("แผนการสอน") || d.filename.toLowerCase().includes("plan"));
-    return /\.(pdf|docx)$/i.test(d.filename) && (hasExamMetadata || hasLocalScan || isOldExam);
-  });
+  // is_exam flag is set by backend during Wave 2 extraction (_save_wave2_exam_items)
+  // and during exam upload (handleExamUpload). Docs without this flag are NOT exams.
+  const examDocs = documents.filter(d => !!d.metadata?.is_exam);
   const scoreDocs = documents.filter(d => /\.(csv|xlsx)$/i.test(d.filename));
-  // lessonDocs: PDFs/DOCXs/TXTs that are NOT exam files
-  const lessonDocs = documents.filter(d => {
-    const statusLower = d.status?.toLowerCase() || "";
-    const hasExamMetadata = !!(d.examName || d.examType || d.linkedPlanId || d.metadata?.is_exam || d.doc_metadata?.is_exam);
-    const hasLocalScan = typeof window !== 'undefined' && !!localStorage.getItem(`examScan_${d.id}`);
-    const isOldExam = (statusLower === "completed" || statusLower === "verified" || statusLower === "extracted") && 
-                      !(d.filename.includes("แผนการสอน") || d.filename.toLowerCase().includes("plan"));
-    return /\.(pdf|docx|txt)$/i.test(d.filename) && !(hasExamMetadata || hasLocalScan || isOldExam);
-  });
+  const lessonDocs = documents.filter(d => /\.(pdf|docx|txt)$/i.test(d.filename) && !d.metadata?.is_exam);
 
   // ── Drag-and-drop handlers for exam dropzone ──
   const handleExamDragOver = (e: React.DragEvent) => {
@@ -1852,6 +1914,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           lpPopupData={lpPopupData}
           lpObjectives={lpObjectives}
           lpAssessments={lpAssessments}
+          lpIndicatorDetails={lpIndicatorDetails}
           lpLoading={lpLoading}
           lpVerifying={lpVerifying}
           lpReExtracting={lpReExtracting}

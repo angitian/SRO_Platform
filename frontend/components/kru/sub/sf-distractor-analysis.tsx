@@ -70,19 +70,11 @@ export function SfDistractorAnalysis({ courseId = "", filter }: SfDistractorAnal
       </div>
 
       {isMockData ? (
-        <div className="bg-muted/30 border border-dashed border-border rounded-2xl p-6 text-center space-y-2.5">
-          <p className="text-sm font-bold text-foreground">🎭 ยังไม่พบข้อมูลวิเคราะห์ตัวลวงข้อสอบ</p>
-          <p className="text-xs text-muted-foreground leading-relaxed max-w-md mx-auto">
-            กรุณาอัปโหลดสแกนคำตอบรายข้อเพื่อเปิดใช้งานการวิเคราะห์คุณภาพตัวเลือกและประสิทธิผลของตัวลวง (Distractor Analysis)
-          </p>
+        <div className="py-8 text-center text-muted-foreground text-sm">
+          ยังไม่มีข้อมูล
         </div>
       ) : (
         <>
-          {!hasResponses && (
-            <div className="bg-muted/30 border border-border rounded-xl p-3 text-xs text-muted-foreground mb-2">
-              🎭 <strong>แสดงรายการข้อสอบจากชุดที่สกัดแล้ว:</strong> ขณะนี้ยังไม่มีข้อมูลการเลือกช้อยส์ตอบรายข้อของนักเรียน (ระบบจึงยังไม่พบนับคะแนนเปอร์เซ็นต์ตัวลวง)
-            </div>
-          )}
           {loading && (
             <div className="py-10 flex flex-col items-center justify-center text-muted-foreground gap-2">
               <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />

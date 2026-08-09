@@ -69,6 +69,12 @@ class UserLogin(BaseModel):
     password: str = Field(..., description="Password")
 
 
+class GoogleLoginRequest(BaseModel):
+    """Schema for Google OAuth login request containing ID Token"""
+    credential: str = Field(..., description="Google OAuth 2.0 ID Token")
+
+
+
 class UserRead(BaseSchema):
     """Schema for reading user information"""
     

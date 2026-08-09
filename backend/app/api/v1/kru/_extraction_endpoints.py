@@ -27,6 +27,7 @@ from app.services.spatial_graph import (
 from plugins.kru.document_processor import (
     extract_text_from_path, KRUDocumentProcessor,
 )
+from plugins.kru.prompts import build_lesson_details_prompt
 from plugins.kru.schemas import (
     ScannedObjective,
     ScannedAssessment,
@@ -166,14 +167,72 @@ async def scan_metadata(
                 ])
                 return _parse_llm_json(llm_raw)
 
-            # Wave 1 (smart preview) only refines metadata; content extraction
-            # (objectives, assessments, methods, activities, resources) is left to
-            # the Wave 2 background extraction endpoint.
+            async def extract_objectives():
+                obj_prompt = (
+                    "วิเคราะห์แผนการสอนต่อไปนี้และส่งคืน JSON array ของวัตถุประสงค์\n"
+                    "แต่ละรายการประกอบด้วย: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n"
+                    "ตอบเป็น JSON array เท่านั้น ไม่ละเว้นรายการใด\n\n"
+                    f"เนื้อหา:\n{objectives_section[:8000]}\n\n"
+                )
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": obj_prompt},
+                ])
+                data = _parse_llm_json(llm_raw)
+                if isinstance(data, list):
+                    return data
+                if isinstance(data, dict):
+                    for k in ("objectives", "learning_objectives", "items", "data", "results"):
+                        if isinstance(data.get(k), list):
+                            return data[k]
+                return []
+
+            async def extract_lesson_details():
+                details_prompt = build_lesson_details_prompt(full_text[:15000])
+                llm_raw = await provider.chat([
+                    {"role": "system", "content": "You are an expert Thai educational lesson plan analyst. Respond only with valid JSON."},
+                    {"role": "user", "content": details_prompt},
+                ])
+                return _parse_llm_json(llm_raw)
+
+            # Wave 1 (smart preview) refines metadata, extracts objectives,
+            # and extracts lesson details (teaching methods, activities, resources)
+            # in parallel so they are visible immediately. Assessments are left
+            # to the Wave 2 background extraction endpoint.
             try:
-                llm_meta = await refine_metadata()
+                llm_meta, llm_objs, llm_details = await asyncio.gather(
+                    refine_metadata(),
+                    extract_objectives(),
+                    extract_lesson_details(),
+                    return_exceptions=True,
+                )
             except Exception as _meta_err:
-                logger.warning("scan_metadata: metadata refinement failed: %s", _meta_err)
+                logger.warning("scan_metadata: LLM calls failed: %s", _meta_err)
                 llm_meta = None
+                llm_objs = None
+                llm_details = None
+
+            if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception):
+                learning_objectives = [
+                    ScannedObjective(
+                        objective_text=obj.get("objective_text", ""),
+                        bloom_level=obj.get("bloom_level", "understand"),
+                        confidence_score=float(obj.get("confidence_score", 0.75)),
+                    )
+                    for obj in llm_objs
+                    if obj.get("objective_text")
+                ]
+            elif isinstance(llm_objs, Exception):
+                logger.warning("scan_metadata: extract_objectives failed: %s", llm_objs)
+
+            if isinstance(llm_details, dict) and not isinstance(llm_details, Exception):
+                scan_teaching_methods = llm_details.get("teaching_methods", []) or []
+                scan_activities = llm_details.get("teaching_materials", []) or []
+                scan_resources = llm_details.get("resources_needed", []) or []
+                if llm_details.get("duration_minutes"):
+                    scan_duration = int(llm_details.get("duration_minutes"))
+            elif isinstance(llm_details, Exception):
+                logger.warning("scan_metadata: extract_lesson_details failed: %s", llm_details)
 
             if isinstance(llm_meta, dict) and not isinstance(llm_meta, Exception):
                 def _pick(wave_val, wave_conf, llm_val):
@@ -423,6 +482,16 @@ async def scan_assessment_wave2(
             logger.error("KRU: wave2 spatial graph extraction failed: %s", e)
             raise HTTPException(status_code=500, detail=f"PDF parsing failed: {e}")
 
+        # Diagnostic: Log spatial graph extraction results
+        prompt_ready_text = payload_to_llm.get("prompt_ready_text", "")
+        logger.info(
+            "KRU: wave2 spatial graph: %d nodes, layout=%s, prompt_ready_text len=%d, preview=%s",
+            len(payload_to_llm.get("document_stream", [])),
+            payload_to_llm.get("layout_type", "MIXED"),
+            len(prompt_ready_text),
+            prompt_ready_text[:200] if prompt_ready_text else "(empty)"
+        )
+
         try:
             from app.services.llm.factory import get_provider
             provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
@@ -452,6 +521,13 @@ async def scan_assessment_wave2(
         batch_id = str(batch.id)
 
         user_prompt = build_exam_structure_user_prompt(payload_to_llm)
+
+        # Diagnostic: Log LLM request details
+        logger.info(
+            "KRU: wave2 LLM request - provider=%s, model=%s, system_prompt_len=%d, user_prompt_len=%d",
+            provider_name, model, len(EXAM_STRUCTURE_SYSTEM_PROMPT), len(user_prompt)
+        )
+
         raw_response = await llm.chat(
             messages=[
                 {"role": "system", "content": EXAM_STRUCTURE_SYSTEM_PROMPT},
@@ -460,6 +536,13 @@ async def scan_assessment_wave2(
             timeout=120.0,
             max_output_tokens=8000,
             temperature=0.2,
+        )
+
+        # Diagnostic: Log LLM response details
+        logger.info(
+            "KRU: wave2 LLM response - raw_len=%d, raw_preview=%s",
+            len(raw_response),
+            raw_response[:300] if raw_response else "(empty)"
         )
 
         usage_meta = getattr(llm, 'last_usage_metadata', {})
@@ -504,7 +587,21 @@ async def scan_assessment_wave2(
         questions = llm_result.get("questions", [])
         common_choices = llm_result.get("common_choices") or {}
 
+        # Diagnostic: Log parsed LLM result
+        logger.info(
+            "KRU: wave2 parsed LLM result - keys=%s, questions_count=%d, parsed_type=%s",
+            list(llm_result.keys()) if isinstance(llm_result, dict) else type(llm_result).__name__,
+            len(questions),
+            type(questions).__name__
+        )
+
         exam_items = _build_exam_items(questions)
+
+        # Diagnostic: Log exam_items build result
+        logger.info(
+            "KRU: wave2 _build_exam_items result - questions_in=%d, exam_items_out=%d",
+            len(questions), len(exam_items)
+        )
 
         # Indicator mapping
         plan_indicator_ids = _parse_indicator_ids(obec_indicator_ids)
@@ -536,6 +633,11 @@ async def scan_assessment_wave2(
                 )
             except Exception as e:
                 logger.warning("KRU: wave2 auto-save failed: %s", e)
+        elif exam_items and not lesson_plan_id:
+            logger.warning(
+                "KRU: wave2 skipping DB save — missing lesson_plan_id (document_id=%s, items=%d)",
+                document_id, len(exam_items)
+            )
 
         await db.commit()
 

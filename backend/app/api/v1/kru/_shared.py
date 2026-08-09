@@ -5,7 +5,7 @@ import logging
 import uuid
 from typing import Tuple, Dict, Any, Optional
 from fastapi import HTTPException
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, or_, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
@@ -32,6 +32,20 @@ async def validate_upload_file(file: Any, max_size: int = MAX_UPLOAD_SIZE_BYTES)
         )
     return content
 
+async def _get_or_create_unassigned_school(db: AsyncSession) -> School:
+    """Get or create shared UNASSIGNED school entity for initial teacher profiles."""
+    school = (
+        await db.execute(select(School).where(School.code == "UNASSIGNED"))
+    ).scalar_one_or_none()
+    if not school:
+        school = School(
+            name="ยังไม่ระบุโรงเรียน",
+            code="UNASSIGNED",
+        )
+        db.add(school)
+        await db.flush()
+    return school
+
 async def _get_or_create_school_teacher(
     db: AsyncSession,
     user: User,
@@ -40,7 +54,7 @@ async def _get_or_create_school_teacher(
     """Find or auto-create a School + Teacher record for the current user."""
     user_id = user.id
     user_email = str(user.email)
-    user_full_name = str(user.full_name or user.username or "ครู ผู้สอน")
+    user_full_name = str(user.full_name or user.username or "").strip() or "ครู ผู้สอน"
 
     # Try user_id lookup first (most reliable)
     logger.info("Looking up teacher by user_id=%s", user_id)
@@ -63,12 +77,16 @@ async def _get_or_create_school_teacher(
         logger.info("Teacher found id=%s, fetching school_id=%s", teacher.id, teacher.school_id)
         school = (
             await db.execute(select(School).where(School.id == teacher.school_id))
-        ).scalar_one()
+        ).scalar_one_or_none()
+        if not school:
+            school = await _get_or_create_unassigned_school(db)
+            teacher.school_id = school.id
+            await db.flush()
         logger.info("School resolved id=%s code=%s", school.id, school.code)
         return school, teacher
 
-    # Create default school
-    logger.info("No teacher found, creating school + teacher for user=%s", user_id)
+    # Create unassigned teacher profile from user identity
+    logger.info("No teacher found, creating teacher for user=%s", user_id)
     if school_id:
         school = (
             await db.execute(
@@ -78,32 +96,17 @@ async def _get_or_create_school_teacher(
         if not school:
             raise HTTPException(status_code=404, detail="School not found")
     else:
-        school_code = f"SCH-{str(user_id)[:8].upper()}"
-        # Check if a school with this code already exists (unique constraint)
-        existing_school = (
-            await db.execute(select(School).where(School.code == school_code))
-        ).scalar_one_or_none()
-        if existing_school:
-            logger.info("School with code=%s already exists, reusing id=%s", school_code, existing_school.id)
-            school = existing_school
-        else:
-            school = School(
-                name=f"{user_full_name}'s School",
-                code=school_code,
-            )
-            db.add(school)
-            await db.flush()
-            logger.info("Created new School id=%s code=%s", school.id, school.code)
+        school = await _get_or_create_unassigned_school(db)
 
-    # Create default teacher from user profile
     name_parts = user_full_name.split(" ", 1)
     teacher = Teacher(
         school_id=school.id,
         user_id=user_id,
         first_name=name_parts[0],
-        last_name=name_parts[1] if len(name_parts) > 1 else "ผู้สอน",
+        last_name=name_parts[1] if len(name_parts) > 1 else "",
         email=user_email,
-        employee_id=f"USR-{str(user_id)[:8].upper()}",
+        employee_id=None,
+        teacher_code=None,
     )
     db.add(teacher)
     await db.flush()
@@ -223,8 +226,14 @@ async def _mark_extraction_failed(
                 run.error_message = error_message
                 run.completed_at = datetime.now(timezone.utc)
 
+            lp_uuid = uuid.UUID(lesson_plan_id)
             lp_res = await db.execute(
-                select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
+                select(LessonPlan).where(
+                    or_(
+                        LessonPlan.id == lp_uuid,
+                        cast(LessonPlan.id, String).in_([str(lp_uuid), lp_uuid.hex]),
+                    )
+                )
             )
             lp = lp_res.scalar_one_or_none()
             if lp:

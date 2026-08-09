@@ -436,11 +436,16 @@ export function TabAssessment(props: TabAssessmentProps) {
           {/* Upload button */}
           <button
             onClick={handleExamUpload}
-            disabled={examUploading || !examFile}
+            disabled={examUploading || !examFile || !linkedPlanId}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
           >
             {examUploading ? "⏳ กำลังอัปโหลด..." : "📤 อัพโหลด"}
           </button>
+          {!linkedPlanId && (
+            <p className="text-xs text-amber-600 dark:text-amber-400 text-center">
+              ⚠️ กรุณาเลือกแผนการสอนก่อนอัปโหลดและสกัดข้อสอบ
+            </p>
+          )}
         </div>
       </div>
 
@@ -584,12 +589,18 @@ export function TabAssessment(props: TabAssessmentProps) {
                                     setWave2Result({ obec_coverage: dbObecCoverage || item.obec_coverage || null });
                                     return;
                                   }
-                              } catch (err) {
-                                console.warn("Failed to fetch assessment items from DB:", err);
+                              } catch (err: any) {
+                                if (err?.response?.status === 401) {
+                                  console.error("[KRU] Auth error (401) fetching assessment items — token may be expired");
+                                } else {
+                                  console.warn("[KRU] Failed to fetch assessment items from DB:", err);
+                                }
                               }
 
-                              // Fallback to localStorage draft when DB is empty
-                              if (draftData) {
+                              // Fallback to localStorage draft when DB is empty or API failed
+                              if (draftData?.exam_items?.length > 0 || draftData?.wave2Result?.exam_items?.length > 0) {
+                                console.log("[KRU] Falling back to localStorage draft, items_count:",
+                                  draftData?.exam_items?.length || draftData?.wave2Result?.exam_items?.length || 0);
                                 setExamDetailData(draftData);
                                 setWave2Result(draftData?.wave2Result || null);
                                 return;

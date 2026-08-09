@@ -34,6 +34,7 @@ async def get_llm_usage_summary(
     Admin endpoint: Get LLM usage telemetry summary for billing monitoring.
     Aggregates by task_type and provider, with recent request details.
     """
+    await _inject_user_context(db, current_user.id)
     cutoff = datetime.now(timezone.utc).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -133,10 +134,12 @@ async def create_academic_context(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Create a new academic context (class/course)."""
+    await _inject_user_context(db, current_user.id)
     school, _ = await _get_or_create_school_teacher(db, current_user)
 
     ctx = AcademicContext(
         school_id=school.id,
+        owner_id=current_user.id,
         name=payload.name,
         academic_level=payload.academic_level,
         subject_area=payload.subject_area,
@@ -196,6 +199,7 @@ async def get_academic_contexts(
     List academic contexts for cascading dropdowns.
     Returns distinct academic_years, semesters, grade_levels, subject_areas, contexts.
     """
+    await _inject_user_context(db, current_user.id)
     school, teacher = await _get_or_create_school_teacher(db, current_user)
 
     # Sanitize string query parameters
@@ -206,8 +210,14 @@ async def get_academic_contexts(
 
     q = select(AcademicContext).where(
         and_(
-            AcademicContext.school_id == school.id,
-            AcademicContext.is_active == True
+            AcademicContext.is_active == True,
+            or_(
+                AcademicContext.owner_id == current_user.id,
+                and_(
+                    AcademicContext.owner_id.is_(None),
+                    AcademicContext.school_id == school.id,
+                ),
+            ),
         )
     )
 
@@ -357,6 +367,7 @@ async def update_academic_context(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Update an existing academic context (class/course)."""
+    await _inject_user_context(db, current_user.id)
     try:
         ctx_uuid = uuid.UUID(context_id)
     except ValueError:
@@ -364,7 +375,14 @@ async def update_academic_context(
 
     res = await db.execute(
         select(AcademicContext).where(
-            and_(AcademicContext.id == ctx_uuid, AcademicContext.is_active == True)
+            and_(
+                AcademicContext.id == ctx_uuid,
+                AcademicContext.is_active == True,
+                or_(
+                    AcademicContext.owner_id == current_user.id,
+                    AcademicContext.owner_id.is_(None),
+                ),
+            )
         )
     )
     ctx = res.scalar_one_or_none()
@@ -400,6 +418,7 @@ async def delete_academic_context(
     db: AsyncSession = Depends(get_database_session),
 ) -> None:
     """Soft-delete an academic context (class/course) by setting is_active = False."""
+    await _inject_user_context(db, current_user.id)
     try:
         ctx_uuid = uuid.UUID(context_id)
     except ValueError:
@@ -407,7 +426,14 @@ async def delete_academic_context(
 
     res = await db.execute(
         select(AcademicContext).where(
-            and_(AcademicContext.id == ctx_uuid, AcademicContext.is_active == True)
+            and_(
+                AcademicContext.id == ctx_uuid,
+                AcademicContext.is_active == True,
+                or_(
+                    AcademicContext.owner_id == current_user.id,
+                    AcademicContext.owner_id.is_(None),
+                ),
+            )
         )
     )
     ctx = res.scalar_one_or_none()
@@ -427,6 +453,7 @@ async def create_kru_teacher_profile(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Create or get KRU teacher profile (Teacher model for KRU plugin)."""
+    await _inject_user_context(db, current_user.id)
     school, teacher = await _get_or_create_school_teacher(db, current_user)
     return {
         "id": str(teacher.id),

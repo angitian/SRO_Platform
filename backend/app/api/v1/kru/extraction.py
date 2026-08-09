@@ -216,10 +216,63 @@ async def extract_kru(
             unit_number=request.unit_number,
             lesson_number=request.lesson_number,
         )
+        # ── Store pre-scanned Wave 1 data on LessonPlan immediately ──
+        # This allows the HITAL popup to show objectives, teaching methods,
+        # activities, and resources right away without waiting for Wave 2.
+        pre_objs = request.pre_scanned_objectives or []
+        pre_methods = request.pre_scanned_teaching_methods or []
+        pre_activities = request.pre_scanned_activities or []
+        pre_resources = request.pre_scanned_resources_needed or []
+        pre_duration = request.pre_scanned_duration_minutes
+
+        if pre_objs:
+            lesson_plan.learning_objectives_text = "\n".join(
+                f"{i+1}. {o.get('objective_text', '')}" for i, o in enumerate(pre_objs) if o.get("objective_text")
+            )
+        if pre_methods:
+            lesson_plan.teaching_methods = pre_methods
+        if pre_activities:
+            lesson_plan.teaching_materials = pre_activities
+        if pre_resources:
+            lesson_plan.resources_needed = pre_resources
+        if pre_duration:
+            lesson_plan.duration_minutes = pre_duration
+
+        # Mark as "processing" so frontend knows data is being extracted
+        if pre_objs or pre_methods or pre_activities or pre_resources:
+            lesson_plan.processing_status = "processing"
+
         db.add(lesson_plan)
         await db.flush()
         await db.refresh(lesson_plan)
-        logger.info("Created LessonPlan id=%s", lesson_plan.id)
+        logger.info("Created LessonPlan id=%s (pre-scanned: objs=%d methods=%d activities=%d resources=%d)",
+                     lesson_plan.id, len(pre_objs), len(pre_methods), len(pre_activities), len(pre_resources))
+
+        # Create LearningObjective records immediately from pre-scanned data
+        # so the HITAL popup can display structured objectives right away.
+        # Wave 2 will delete and recreate them if it produces different data.
+        if pre_objs:
+            from plugins.kru.models import LearningOutcomeLevel
+            from ._helpers import _safe_enum
+            for idx, obj in enumerate(pre_objs):
+                try:
+                    obj_text = obj.get("objective_text", "")
+                    if not obj_text:
+                        continue
+                    lo = LearningObjective(
+                        lesson_plan_id=lesson_plan.id,
+                        title=obj_text[:500],
+                        description=obj_text,
+                        bloom_taxonomy_level=_safe_enum(LearningOutcomeLevel, obj.get("bloom_level"), "understand"),
+                        cognitive_domain="cognitive",
+                        extraction_confidence=float(obj.get("confidence_score", 0.8)),
+                        position_in_lesson=idx + 1,
+                    )
+                    db.add(lo)
+                except Exception as e:
+                    logger.warning("KRU: skipping pre-scanned objective %d: %s", idx, e)
+            await db.flush()
+            logger.info("Created %d LearningObjective records from pre-scanned data", len(pre_objs))
 
         provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
             db, current_user.id

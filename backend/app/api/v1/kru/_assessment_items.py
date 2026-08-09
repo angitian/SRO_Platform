@@ -6,7 +6,7 @@ import uuid
 import hashlib
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
@@ -34,6 +34,7 @@ async def bulk_create_assessment_items(
 ) -> Dict[str, Any]:
     """Bulk upsert assessment items for a lesson plan."""
     await _inject_user_context(db, current_user.id)
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
 
     lesson_plan_id = payload.get("lesson_plan_id")
     document_id = payload.get("document_id")
@@ -52,7 +53,14 @@ async def bulk_create_assessment_items(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
-    lp_res = await db.execute(select(LessonPlan).where(LessonPlan.id == lp_uuid))
+    lp_res = await db.execute(
+        select(LessonPlan).where(
+            and_(
+                LessonPlan.id == lp_uuid,
+                LessonPlan.teacher_id == teacher.id,
+            )
+        )
+    )
     lesson_plan = lp_res.scalar_one_or_none()
     if not lesson_plan:
         raise HTTPException(status_code=404, detail="Lesson plan not found")
@@ -220,6 +228,12 @@ async def get_assessment_items(
 ) -> Dict[str, Any]:
     school, teacher = await _get_or_create_school_teacher(db, current_user)
 
+    # Diagnostic: Log query parameters
+    logger.info(
+        "KRU: get_assessment_items called - lesson_plan_id=%s, document_id=%s, source_type=%s, teacher_id=%s",
+        lesson_plan_id, document_id, source_type, teacher.id
+    )
+
     # Sanitize string & integer query parameters
     lesson_plan_id = lesson_plan_id if isinstance(lesson_plan_id, str) else None
     document_id = document_id if isinstance(document_id, str) else None
@@ -229,6 +243,8 @@ async def get_assessment_items(
     page = page if isinstance(page, int) else 1
     size = size if isinstance(size, int) else 50
 
+    use_teacher_filter = True
+    # Base query: filter by is_active only when document_id is NOT provided
     q = select(AssessmentItem).where(
         and_(
             AssessmentItem.teacher_id == teacher.id,
@@ -248,28 +264,48 @@ async def get_assessment_items(
         except (ValueError, TypeError, AttributeError):
             raise HTTPException(status_code=400, detail="Invalid document_id")
 
+        # assessment_items may store document_id with hyphens (36 chars) or without (32 chars)
+        # depending on how the row was created. Try both formats.
+        doc_id_hyphenated = str(validated_doc_uuid)
+        doc_id_plain = validated_doc_uuid.hex
+
+        # When document_id is provided, rebuild query WITHOUT is_active filter
+        # so that soft-deleted items from previous batches are still returned
         if lesson_plan_id:
             try:
                 link_check = await db.execute(
                     select(func.count(AssessmentItem.id)).where(
-                        AssessmentItem.document_id == document_id,
+                        AssessmentItem.document_id.in_([doc_id_hyphenated, doc_id_plain]),
                         AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id),
-                        AssessmentItem.is_active == True,
                     )
                 )
                 linked_count = link_check.scalar() or 0
                 if linked_count == 0:
                     lesson_plan_id = None
-                    q = select(AssessmentItem).where(
-                        and_(
-                            AssessmentItem.teacher_id == teacher.id,
-                            AssessmentItem.is_active == True,
-                        )
-                    )
             except (ValueError, TypeError, AttributeError):
                 pass
 
-        q = q.where(AssessmentItem.document_id == document_id)
+        # Build query with document_id but WITHOUT is_active filter
+        q = select(AssessmentItem).where(
+            AssessmentItem.document_id.in_([doc_id_hyphenated, doc_id_plain])
+        )
+        if lesson_plan_id:
+            q = q.where(AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id))
+
+        # Check if teacher_id filter excludes all items — if so, skip it
+        count_with_teacher = await db.execute(
+            select(func.count()).select_from(
+                q.where(AssessmentItem.teacher_id == teacher.id).subquery()
+            )
+        )
+        if (count_with_teacher.scalar() or 0) == 0:
+            logger.info(
+                "KRU: get_assessment_items - no items with teacher_id filter, skipping it (document_id=%s)",
+                document_id
+            )
+            use_teacher_filter = False
+        else:
+            q = q.where(AssessmentItem.teacher_id == teacher.id)
 
     if academic_context_id:
         try:
@@ -291,9 +327,22 @@ async def get_assessment_items(
     total_res = await db.execute(select(func.count()).select_from(q.subquery()))
     total = total_res.scalar() or 0
 
+    # Diagnostic: Log query result count
+    logger.info(
+        "KRU: get_assessment_items query result - total=%d, document_id=%s, teacher_id=%s",
+        total, document_id, teacher.id
+    )
+
     q = q.order_by(AssessmentItem.position_in_lesson).offset((page - 1) * size).limit(size)
     res = await db.execute(q)
     items_db = res.scalars().all()
+
+    # Diagnostic: Log actual items returned
+    logger.info(
+        "KRU: get_assessment_items fetched %d items (page=%d, size=%d), sample=%s",
+        len(items_db), page, size,
+        {"id": str(items_db[0].id), "doc_id": items_db[0].document_id, "teacher_id": str(items_db[0].teacher_id)} if items_db else "(empty)"
+    )
 
     items = [
         {
@@ -337,8 +386,17 @@ async def get_assessment_items(
             doc = doc_res.scalar_one_or_none()
             if doc and doc.doc_metadata:
                 obec_coverage = doc.doc_metadata.get("obec_coverage")
+                logger.info("KRU: get_assessment_items - doc found=%s, doc_metadata_keys=%s", doc is not None, list(doc.doc_metadata.keys()) if doc.doc_metadata else None)
+            else:
+                logger.warning("KRU: get_assessment_items - doc not found or no metadata, doc=%s, has_metadata=%s", doc is not None, doc.doc_metadata is not None if doc else False)
         except Exception as e:
             logging.warning(f"Failed to load obec_coverage from document metadata: {e}")
+
+    logger.info(
+        "KRU: get_assessment_items - document_id=%s, items_count=%d, obec_coverage_present=%s, sample_item=%s",
+        document_id, len(items), bool(obec_coverage),
+        items[0] if items else "(empty)"
+    )
 
     return {"items": items, "total": total, "page": page, "size": size, "obec_coverage": obec_coverage}
 
@@ -409,8 +467,21 @@ async def get_student_performances(
 ) -> Dict[str, Any]:
     """Return student performance records with strengths/weaknesses analysis."""
     try:
-        await _inject_user_context(db, current_user.id)
-        q = select(StudentPerformance, Student).outerjoin(Student, StudentPerformance.student_id == Student.id).where(StudentPerformance.is_active == True)
+        school, teacher = await _get_or_create_school_teacher(db, current_user)
+        q = (
+            select(StudentPerformance, Student)
+            .outerjoin(Student, StudentPerformance.student_id == Student.id)
+            .join(LessonPlan, StudentPerformance.lesson_plan_id == LessonPlan.id, isouter=True)
+            .where(
+                and_(
+                    StudentPerformance.is_active == True,
+                    or_(
+                        LessonPlan.teacher_id == teacher.id,
+                        LessonPlan.id.is_(None),
+                    ),
+                )
+            )
+        )
 
         if lesson_plan_id:
             try:
@@ -421,7 +492,7 @@ async def get_student_performances(
         if academic_context_id:
             try:
                 ctx_uuid = uuid.UUID(academic_context_id)
-                q = q.join(LessonPlan, StudentPerformance.lesson_plan_id == LessonPlan.id).where(
+                q = q.where(
                     and_(LessonPlan.academic_context_id == ctx_uuid, LessonPlan.is_active == True)
                 )
             except ValueError:

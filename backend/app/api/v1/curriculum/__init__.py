@@ -132,20 +132,26 @@ async def list_obec_indicators(
     search: Optional[str] = Query(None, description="Keyword search"),
     standard_code: Optional[str] = Query(None, description="e.g. ค1.1"),
     strand: Optional[str] = Query(None, description="e.g. จำนวนและพีชคณิต"),
+    indicator_ids: Optional[str] = Query(None, description="Comma-separated indicator_group_id values"),
 ):
     """
     Read-only list of OBEC indicators from the local SQLite DB (v_indicator_full).
     No auth required — curriculum data is public.
     """
     try:
-        items = get_indicators(
-            subject_area=subject,
-            grade_level=grade,
-            curriculum_year=year,
-            search=search,
-            standard_code=standard_code,
-            strand_name=strand,
-        )
+        if indicator_ids:
+            ids = [x.strip() for x in indicator_ids.split(",") if x.strip()]
+            from plugins.kru.obec_db import get_indicator_by_group_ids
+            items = get_indicator_by_group_ids(ids)
+        else:
+            items = get_indicators(
+                subject_area=subject,
+                grade_level=grade,
+                curriculum_year=year,
+                search=search,
+                standard_code=standard_code,
+                strand_name=strand,
+            )
         return {
             "items": items,
             "total": len(items),

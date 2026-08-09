@@ -44,6 +44,23 @@ def clean_name(name: str) -> str:
     return cleaned
 
 
+def clean_thai_name(name: str) -> str:
+    """Strip Thai/English honorific prefixes and trim all whitespace."""
+    if not name:
+        return ""
+    cleaned = _PREFIX_RE.sub("", str(name).strip())
+    cleaned = re.sub(r"\s+", "", cleaned).strip()
+    return cleaned
+
+
+def extract_student_number(val: str) -> str:
+    """Extract digits from a student_no or anonymized_id string."""
+    if not val:
+        return ""
+    m = re.search(r"\d+", str(val))
+    return m.group(0) if m else ""
+
+
 # ── Heuristic column detection keywords ──
 _NO_KEYWORDS = ["เลขที่", "เลขที่นักเรียน", "no", "number", "id", "ลำดับ", "เลข", "รหัส"]
 _NAME_KEYWORDS = ["ชื่อ-สกุล", "ชื่อนักเรียน", "ชื่อ", "name", "student name", "full name", "ชื่อและนามสกุล"]
@@ -220,7 +237,8 @@ def parse_score_file(file_bytes: bytes, filename: str) -> Tuple[pd.DataFrame, Di
 def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
     """Decrypt a student name using AES-256-GCM.
 
-    Handles both formats:
+    Handles three formats:
+    - v1 prefix: v1:<nonce_b64>:<ciphertext_b64>
     - JSON string: { ct: base64, nonce: base64 } (deprecated)
     - JSON string: { ciphertext: base64, nonce: base64 } (new)
     """
@@ -232,19 +250,27 @@ def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
         import base64
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        payload = json.loads(encrypted_name)
-        ct_b64 = payload.get("ct") or payload.get("ciphertext")
-        nonce_b64 = payload.get("nonce") or payload.get("iv")
+        ct_b64 = None
+        nonce_b64 = None
+
+        if encrypted_name.startswith("v1:"):
+            parts = encrypted_name[3:].split(":")
+            if len(parts) >= 2:
+                nonce_b64 = parts[0]
+                ct_b64 = parts[1]
+        else:
+            payload = json.loads(encrypted_name)
+            ct_b64 = payload.get("ct") or payload.get("ciphertext")
+            nonce_b64 = payload.get("nonce") or payload.get("iv")
+
         if not ct_b64 or not nonce_b64:
             return ""
 
-        # Decode the base64 key
+        # Decode the base64 key — must be exactly 32 bytes for AES-256
         key = base64.b64decode(encryption_key_b64)
-        # Ensure key is 32 bytes for AES-256
         if len(key) != 32:
-            # Derive 32-byte key using SHA-256
-            import hashlib
-            key = hashlib.sha256(key).digest()
+            logger.warning("Encryption key is %d bytes, expected 32", len(key))
+            return ""
 
         aesgcm = AESGCM(key)
         ciphertext = base64.b64decode(ct_b64)
@@ -256,22 +282,33 @@ def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
         return ""
 
 
+def _resolve_key_for_student(
+    student: Dict[str, Any],
+    keyring: Dict[int, str],
+) -> str:
+    """Resolve the correct encryption key for a student based on their key version."""
+    version = student.get("encryption_key_version") or 1
+    key = keyring.get(version)
+    if not key and keyring:
+        key = next(iter(keyring.values()))
+    return key or ""
+
+
 def match_students(
     df: pd.DataFrame,
     columns: Dict[str, Any],
     classroom_students: List[Dict[str, Any]],
-    encryption_key_b64: str,
+    keyring: Dict[int, str],
 ) -> Dict[str, Any]:
-    """Match Excel rows against classroom students using fuzzy name matching.
+    """Match Excel/PDF rows against classroom students using 4-tier priority matching.
+
+    1. Exact Number Match (Priority 1)
+    2. Exact Clean Name Match (Priority 2)
+    3. Partial Substring Match (Priority 3)
+    4. Fuzzy String Similarity >= 80% (Priority 4)
 
     Args:
-        df: Parsed DataFrame from the score file.
-        columns: Column mapping from detect_columns().
-        classroom_students: List of student dicts with keys: id, anonymized_id, encrypted_name, classroom, grade_level.
-        encryption_key_b64: Base64-encoded AES key for decrypting names.
-
-    Returns:
-        Dict with matches, unmatched, match_rate, and warning.
+        keyring: Dict mapping key version (int) → base64 key string.
     """
     name_col = columns.get("student_name")
     no_col = columns.get("student_no")
@@ -280,15 +317,19 @@ def match_students(
     # Decrypt and clean classroom student names
     db_students: List[Dict[str, Any]] = []
     for s in classroom_students:
-        raw_name = decrypt_student_name(s.get("encrypted_name", ""), encryption_key_b64)
+        key_b64 = _resolve_key_for_student(s, keyring)
+        raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
         clean = clean_name(raw_name)
-        sanitized = sanitize_name_for_matching(raw_name)
+        clean_no_prefix = clean_thai_name(raw_name or clean)
+        anon_id = s.get("anonymized_id", "")
+        num_str = extract_student_number(anon_id)
         db_students.append({
             "id": s.get("id"),
-            "anonymized_id": s.get("anonymized_id", ""),
+            "anonymized_id": anon_id,
             "raw_name": raw_name,
             "clean_name": clean,
-            "sanitized_name": sanitized,
+            "clean_no_prefix": clean_no_prefix,
+            "num_str": num_str,
             "classroom": s.get("classroom", ""),
             "grade_level": s.get("grade_level", 0),
         })
@@ -298,15 +339,11 @@ def match_students(
     used_db_ids: set = set()
 
     for idx, row in df.iterrows():
-        excel_name = ""
-        if name_col:
-            excel_name = str(row.get(name_col, "")).strip()
-        excel_no = ""
-        if no_col:
-            excel_no = str(row.get(no_col, "")).strip()
+        excel_name = str(row.get(name_col, "")).strip() if name_col else ""
+        excel_no = str(row.get(no_col, "")).strip() if no_col else ""
+        excel_clean = clean_thai_name(excel_name)
+        excel_num = extract_student_number(excel_no)
 
-        excel_clean = clean_name(excel_name)
-        excel_sanitized = sanitize_name_for_matching(excel_name)
         scores = []
         for sc in score_cols:
             val = row.get(sc)
@@ -315,7 +352,6 @@ def match_students(
             except (ValueError, TypeError):
                 scores.append(0.0)
 
-        # Find best match
         best_match = None
         best_score = 0
 
@@ -323,26 +359,46 @@ def match_students(
             if db_s["id"] in used_db_ids:
                 continue
 
-            # Use sanitized names (no whitespace, lowercase) for more aggressive matching
-            name_sim = fuzz.token_sort_ratio(excel_sanitized, db_s["sanitized_name"]) if excel_sanitized and db_s["sanitized_name"] else 0
+            score = 0
+            db_clean = db_s["clean_no_prefix"]
+            db_anon = db_s["anonymized_id"]
+            db_num = db_s["num_str"]
 
-            # Cross-reference with student_no if both available
-            no_bonus = 0
-            if excel_no and db_s["anonymized_id"]:
-                if excel_no == db_s["anonymized_id"]:
-                    no_bonus = 30
-                elif excel_no in db_s["anonymized_id"] or db_s["anonymized_id"] in excel_no:
-                    no_bonus = 15
+            # Priority 1: Exact Number Match
+            if excel_num and (
+                excel_no == db_anon
+                or (db_num and excel_num == db_num)
+                or (len(excel_no) >= 2 and (excel_no in db_anon or db_anon in excel_no))
+            ):
+                score = 100
 
-            combined = name_sim + no_bonus
-            if combined > best_score:
-                best_score = combined
+            # Priority 2: Exact Clean Name Match
+            elif excel_clean and db_clean and excel_clean == db_clean:
+                score = 98
+
+            # Priority 3: Partial Substring Match (min 3 chars)
+            elif (
+                excel_clean
+                and db_clean
+                and len(excel_clean) >= 3
+                and (excel_clean in db_clean or db_clean in excel_clean)
+            ):
+                score = 90
+
+            # Priority 4: Fuzzy String Similarity >= 80%
+            else:
+                sim = fuzz.token_sort_ratio(excel_clean.lower(), db_clean.lower()) if excel_clean and db_clean else 0
+                if sim >= 80:
+                    score = sim
+                else:
+                    score = 0
+
+            if score > best_score:
+                best_score = score
                 best_match = db_s
 
-        # Threshold: at least 60 combined score to consider a match
         if best_match and best_score >= 60:
             used_db_ids.add(best_match["id"])
-            confidence = min(int(best_score), 100)
             matches.append({
                 "row": int(idx),
                 "excel_name": excel_name,
@@ -350,7 +406,7 @@ def match_students(
                 "matched_student_id": best_match["id"],
                 "matched_name": best_match["raw_name"] or best_match["clean_name"],
                 "anonymized_id": best_match["anonymized_id"],
-                "confidence": confidence,
+                "confidence": min(int(best_score), 100),
                 "scores": scores,
             })
         else:
@@ -369,12 +425,21 @@ def match_students(
     if total == 0:
         warning = "ไม่พบข้อมูลในไฟล์"
 
+    db_students_for_ui = [
+        {
+            "id": s["id"],
+            "anonymized_id": s["anonymized_id"],
+            "name": s["raw_name"] or s["clean_name"] or s["anonymized_id"],
+        }
+        for s in db_students
+    ]
+
     return {
         "matches": matches,
         "unmatched": unmatched,
         "match_rate": match_rate,
         "warning": warning,
-        "db_students": db_students,
+        "db_students": db_students_for_ui,
     }
 
 
@@ -383,7 +448,7 @@ def extract_scores_with_overrides(
     columns: Dict[str, Any],
     overrides: Dict[str, str],
     classroom_students: List[Dict[str, Any]],
-    encryption_key_b64: str,
+    keyring: Dict[int, str],
     item_column_mappings: Optional[Dict[str, str]] = None,
     assessment_items: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
@@ -391,6 +456,7 @@ def extract_scores_with_overrides(
 
     Args:
         overrides: Dict mapping excel_row_index (as string) → student_id.
+        keyring: Dict mapping key version (int) → base64 key string.
         item_column_mappings: Dict mapping assessment_item_id → excel_column_name.
             If provided, scores are read from the specified columns instead of by index.
         assessment_items: List of assessment item dicts with 'id' and 'max_points'.
@@ -421,7 +487,8 @@ def extract_scores_with_overrides(
     # Decrypt classroom students
     db_map: Dict[str, Dict[str, Any]] = {}
     for s in classroom_students:
-        raw_name = decrypt_student_name(s.get("encrypted_name", ""), encryption_key_b64)
+        key_b64 = _resolve_key_for_student(s, keyring)
+        raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
         db_map[s["id"]] = {
             "id": s["id"],
             "anonymized_id": s.get("anonymized_id", ""),
@@ -432,7 +499,7 @@ def extract_scores_with_overrides(
         }
 
     # First, do automatic matching
-    match_result = match_students(df, columns, classroom_students, encryption_key_b64)
+    match_result = match_students(df, columns, classroom_students, keyring)
     match_by_row: Dict[int, Dict[str, Any]] = {m["row"]: m for m in match_result["matches"]}
 
     records: List[Dict[str, Any]] = []

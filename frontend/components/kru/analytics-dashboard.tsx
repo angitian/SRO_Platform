@@ -148,6 +148,11 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview
     };
   }, [selectedCourseId]);
 
+  // BUG-16/17 fix: Reset exam selection when subject or course changes
+  useEffect(() => {
+    setSelExams([]);
+  }, [subject, selectedCourseId]);
+
   const classrooms: string[] = ((classroomsRes as any)?.data?.items || []).map((c: any) => c.name);
   const exams: Array<{ id: string; name: string }> = ((examsRes as any)?.data?.items || []).map((b: any) => ({
     id: b.id,
@@ -167,7 +172,8 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview
         });
         if (opts.academic_years?.[0]) setYear(opts.academic_years[0]);
         if (opts.semesters?.[0]) setSemester(opts.semesters[0]);
-      } catch {
+      } catch (err) {
+        console.error("[Analytics] Failed to load context options:", err);
         setContextOptions({ academic_years: [], semesters: [], subject_areas: [] });
       } finally {
         setOptionsLoading(false);

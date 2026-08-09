@@ -1,5 +1,14 @@
 """
-KRU Plugin API Router for SRO App V2
+DEPRECATED — DO NOT IMPORT OR ACTIVATE THIS ROUTER.
+
+This file is a historical backup of the original KRU router. The active endpoints
+live in _extraction_endpoints.py and other split modules. Importing this file
+will cause duplicate route registration and conflicts.
+
+Kept for reference only. To be removed in a future cleanup.
+===
+
+KRU Plugin API Router for SRO App V2 (ARCHIVED)
 
 Connects educational domain extraction directly to KRU Plugin models.
 Endpoints:
@@ -28,7 +37,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status, UploadFile, File, Form
 from sqlalchemy import and_, delete, distinct, func, or_, select, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
@@ -2803,7 +2812,7 @@ async def bulk_create_students(
         })
 
     await db.execute(
-        sqlite_insert(Student).values(rows).on_conflict_do_nothing()
+        pg_insert(Student).values(rows).on_conflict_do_nothing()
     )
     await db.commit()
 
@@ -2843,6 +2852,7 @@ async def list_students(
             and_(
                 Student.classroom == classroom.name,
                 Student.teacher_id == teacher.id,
+                Student.school_id == school.id,
                 Student.is_active == True,
             )
         ).order_by(Student.created_at.desc())

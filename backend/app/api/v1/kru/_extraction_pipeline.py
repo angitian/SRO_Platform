@@ -11,7 +11,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
-from sqlalchemy import select, and_, update
+from sqlalchemy import select, and_, update, or_, cast, String, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
@@ -67,11 +67,15 @@ async def _save_wave2_exam_items(
             lesson_plan_id,
         )
     else:
-        # Soft-delete only exam-source items belonging to the same batch to prevent duplicates
+        # Soft-delete only exam-source items belonging to the same batch AND same document
+        # to prevent cross-document deactivation on the same lesson_plan_id
+        # Use both UUID formats (with/without hyphens) for SQLite compatibility
+        doc_uuid = uuid.UUID(document_id)
         await db.execute(
             update(AssessmentItem)
             .where(and_(
                 AssessmentItem.lesson_plan_id == lp_uuid,
+                AssessmentItem.document_id.in_([str(doc_uuid), doc_uuid.hex]),
                 AssessmentItem.source_type == "exam",
                 AssessmentItem.extraction_batch_id == batch_uuid,
                 AssessmentItem.is_active == True,
@@ -227,8 +231,14 @@ async def _kru_phase1_read_setup(
             if not document:
                 raise ValueError(f"Document {document_id} not found")
 
+            lp_uuid = uuid.UUID(lesson_plan_id)
             lp_res = await db.execute(
-                select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
+                select(LessonPlan).where(
+                    or_(
+                        LessonPlan.id == lp_uuid,
+                        cast(LessonPlan.id, String).in_([str(lp_uuid), lp_uuid.hex]),
+                    )
+                )
             )
             lesson_plan = lp_res.scalar_one_or_none()
             if not lesson_plan:
@@ -308,10 +318,13 @@ async def _kru_phase2_llm_call(
     phase2_usages: List[Dict] = []
 
     try:
-        has_pre_scanned = bool(phase1["pre_scanned_objectives"] or phase1["pre_scanned_assessments"])
+        has_pre_scanned_objs = bool(phase1["pre_scanned_objectives"])
+        has_pre_scanned_assess = bool(phase1["pre_scanned_assessments"])
+        has_pre_scanned = has_pre_scanned_objs or has_pre_scanned_assess
 
         if has_pre_scanned:
-            logger.info("KRU: reusing pre-scanned metadata, objectives and assessments (bypassing LLM)")
+            logger.info("KRU: reusing pre-scanned data (objs=%s assess=%s) — will still call LLM for missing parts",
+                        has_pre_scanned_objs, has_pre_scanned_assess)
             llm_meta = {
                 "subject_area": lesson_plan.subject_area,
                 "grade_label": lesson_plan.obec_strand_name,
@@ -322,29 +335,160 @@ async def _kru_phase2_llm_call(
                 "lesson_number": lesson_plan.lesson_number,
                 "confidence_score": 0.95
             }
-            llm_objs = [
-                {
-                    "objective_text": dict(obj).get("objective_text") or dict(obj).get("description") or "",
-                    "bloom_level": dict(obj).get("bloom_level") or "understand",
-                    "confidence_score": dict(obj).get("confidence_score") or 0.90
+            if has_pre_scanned_objs:
+                llm_objs = [
+                    {
+                        "objective_text": dict(obj).get("objective_text") or dict(obj).get("description") or "",
+                        "bloom_level": dict(obj).get("bloom_level") or "understand",
+                        "confidence_score": dict(obj).get("confidence_score") or 0.90
+                    }
+                    for obj in phase1["pre_scanned_objectives"]
+                ]
+            if has_pre_scanned_assess:
+                llm_assess = [
+                    {
+                        "assessment_name": dict(ass).get("assessment_name") or dict(ass).get("title") or "",
+                        "assessment_type": dict(ass).get("assessment_type") or "formative",
+                        "tool_type": dict(ass).get("tool_type") or "assignment",
+                        "max_score": dict(ass).get("max_score") or 10.0
+                    }
+                    for ass in phase1["pre_scanned_assessments"]
+                ]
+            if phase1["pre_scanned_teaching_methods"] or phase1["pre_scanned_activities"] or phase1["pre_scanned_resources_needed"]:
+                llm_details = {
+                    "teaching_methods": phase1["pre_scanned_teaching_methods"],
+                    "teaching_materials": phase1["pre_scanned_activities"],
+                    "resources_needed": phase1["pre_scanned_resources_needed"],
+                    "duration_minutes": phase1["pre_scanned_duration_minutes"] or 60
                 }
-                for obj in phase1["pre_scanned_objectives"]
-            ]
-            llm_assess = [
-                {
-                    "assessment_name": dict(ass).get("assessment_name") or dict(ass).get("title") or "",
-                    "assessment_type": dict(ass).get("assessment_type") or "formative",
-                    "tool_type": dict(ass).get("tool_type") or "assignment",
-                    "max_score": dict(ass).get("max_score") or 10.0
-                }
-                for ass in phase1["pre_scanned_assessments"]
-            ]
-            llm_details = {
-                "teaching_methods": phase1["pre_scanned_teaching_methods"],
-                "teaching_materials": phase1["pre_scanned_activities"],
-                "resources_needed": phase1["pre_scanned_resources_needed"],
-                "duration_minutes": phase1["pre_scanned_duration_minutes"] or 60
-            }
+
+            # Still call LLM for parts that don't have pre-scanned data
+            need_llm_for_objs = not has_pre_scanned_objs
+            need_llm_for_assess = not has_pre_scanned_assess
+            need_llm_for_details = llm_details is None
+
+            if need_llm_for_objs or need_llm_for_assess or need_llm_for_details:
+                provider = get_provider(provider_name, provider_config)
+                detected = await run_in_threadpool(_sync_detect_sections, doc_text)
+                objectives_section = detected.get("objectives_section") or doc_text[:8000]
+                assessment_section = detected.get("assessment_section") or doc_text[:12000]
+
+                async def refine_metadata():
+                    llm_prompt = (
+                        "Analyze the following lesson plan document text and return a STRICT JSON object only. "
+                        "No extra text, no markdown fences.\n\n"
+                        "Fields:\n"
+                        "- subject_area (str|null): mathematics|science|language_arts|social_studies|physical_education|arts|music|technology|foreign_language\n"
+                        "- grade_label (str|null): e.g. ป.4, ม.1\n"
+                        "- grade_level (int|null): 1-12\n"
+                        "- academic_level (str|null): kindergarten|primary|lower_secondary|upper_secondary\n"
+                        "- academic_year (str|null): e.g. 2567\n"
+                        "- semester (str|null): 1 or 2\n"
+                        "- unit_number (int|null)\n"
+                        "- lesson_number (int|null)\n"
+                        "- unit_title (str|null)\n"
+                        "- lesson_title (str|null)\n"
+                        "- confidence_score (float 0-1)\n\n"
+                        f"Text:\n{doc_text[:3000]}"
+                    )
+                    raw = await asyncio.wait_for(provider.chat([
+                        {"role": "system", "content": "You are an expert Thai educational document analyzer. Respond only with valid JSON."},
+                        {"role": "user", "content": llm_prompt},
+                    ]), timeout=45.0)
+                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+                    return _parse_llm_json(raw)
+
+                async def extract_objectives():
+                    obj_prompt = (
+                        "Analyze this lesson plan and return JSON array of learning objectives:\n"
+                        "Each item: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n\n"
+                        f"Text:\n{objectives_section[:8000]}"
+                    )
+                    raw = await asyncio.wait_for(provider.chat([
+                        {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
+                        {"role": "user", "content": obj_prompt},
+                    ]), timeout=45.0)
+                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+                    data = _parse_llm_json(raw)
+                    if isinstance(data, list):
+                        return data
+                    if isinstance(data, dict):
+                        for k in ("objectives", "learning_objectives", "items", "data", "results"):
+                            if isinstance(data.get(k), list):
+                                return data[k]
+                    return []
+
+                async def extract_assessments():
+                    assess_prompt = (
+                        "Analyze this lesson plan and return JSON array of assessment items:\n"
+                        "Each item: assessment_name (str), assessment_type (formative|summative|diagnostic), "
+                        "tool_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), max_score (float)\n\n"
+                        f"Text:\n{assessment_section[:12000]}"
+                    )
+                    raw = await asyncio.wait_for(provider.chat([
+                        {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+                        {"role": "user", "content": assess_prompt},
+                    ]), timeout=45.0)
+                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+                    data = _parse_llm_json(raw)
+                    if isinstance(data, list):
+                        return data
+                    if isinstance(data, dict):
+                        for k in ("assessments", "assessment_items", "items", "data", "results"):
+                            if isinstance(data.get(k), list):
+                                return data[k]
+                    return []
+
+                async def extract_lesson_details():
+                    details_prompt = build_lesson_details_prompt(doc_text[:15000])
+                    raw = await asyncio.wait_for(provider.chat([
+                        {"role": "system", "content": "You are an expert Thai educational lesson plan analyst. Respond only with valid JSON."},
+                        {"role": "user", "content": details_prompt},
+                    ]), timeout=45.0)
+                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+                    return _parse_llm_json(raw)
+
+                # Build gather list dynamically based on what's missing
+                gather_tasks = []
+                gather_names = []
+                if need_llm_for_objs:
+                    gather_tasks.append(extract_objectives())
+                    gather_names.append("extract_objectives")
+                if need_llm_for_assess:
+                    gather_tasks.append(extract_assessments())
+                    gather_names.append("extract_assessments")
+                if need_llm_for_details:
+                    gather_tasks.append(extract_lesson_details())
+                    gather_names.append("extract_lesson_details")
+
+                try:
+                    gather_results = await asyncio.wait_for(
+                        asyncio.gather(*gather_tasks, return_exceptions=True),
+                        timeout=55.0
+                    )
+                    for _name, _result in zip(gather_names, gather_results):
+                        if isinstance(_result, Exception):
+                            logger.warning("KRU Phase 2: %s failed: %s", _name, _result)
+                    # Assign results back
+                    _idx = 0
+                    if need_llm_for_objs:
+                        r = gather_results[_idx]
+                        if isinstance(r, list) and not isinstance(r, Exception):
+                            llm_objs = r
+                        _idx += 1
+                    if need_llm_for_assess:
+                        r = gather_results[_idx]
+                        if isinstance(r, list) and not isinstance(r, Exception):
+                            llm_assess = r
+                        _idx += 1
+                    if need_llm_for_details:
+                        r = gather_results[_idx]
+                        if isinstance(r, dict) and not isinstance(r, Exception):
+                            llm_details = r
+                        _idx += 1
+                except asyncio.TimeoutError:
+                    logger.error("KRU background Phase 2 partial LLM calls timed out after 55 seconds")
+                    raise TimeoutError("LLM extraction timed out. Please check backend LLM service or connection.")
         else:
             provider = get_provider(provider_name, provider_config)
 
@@ -391,6 +535,10 @@ async def _kru_phase2_llm_call(
                 data = _parse_llm_json(raw)
                 if isinstance(data, list):
                     return data
+                if isinstance(data, dict):
+                    for k in ("objectives", "learning_objectives", "items", "data", "results"):
+                        if isinstance(data.get(k), list):
+                            return data[k]
                 return []
 
             async def extract_assessments():
@@ -408,6 +556,10 @@ async def _kru_phase2_llm_call(
                 data = _parse_llm_json(raw)
                 if isinstance(data, list):
                     return data
+                if isinstance(data, dict):
+                    for k in ("assessments", "assessment_items", "items", "data", "results"):
+                        if isinstance(data.get(k), list):
+                            return data[k]
                 return []
 
             async def extract_lesson_details():
@@ -433,6 +585,12 @@ async def _kru_phase2_llm_call(
             except asyncio.TimeoutError:
                 logger.error("KRU background Phase 2 parallel LLM calls timed out after 55 seconds")
                 raise TimeoutError("LLM extraction timed out. Please check backend LLM service or connection.")
+
+            # Log individual LLM call failures (return_exceptions=True swallows them)
+            _call_names = ["refine_metadata", "extract_objectives", "extract_assessments", "extract_lesson_details"]
+            for _name, _result in zip(_call_names, [llm_meta, llm_objs, llm_assess, llm_details]):
+                if isinstance(_result, Exception):
+                    logger.warning("KRU Phase 2: %s failed: %s", _name, _result)
 
     except Exception as exc:
         logger.error("KRU background Phase 2 (LLM call) failed: %s", exc, exc_info=True)
@@ -535,8 +693,14 @@ async def _kru_phase3_persist(
             )
             run = run_res.scalar_one_or_none()
 
+            lp_uuid = uuid.UUID(lesson_plan_id)
             lp_res = await db.execute(
-                select(LessonPlan).where(LessonPlan.id == uuid.UUID(lesson_plan_id))
+                select(LessonPlan).where(
+                    or_(
+                        LessonPlan.id == lp_uuid,
+                        cast(LessonPlan.id, String).in_([str(lp_uuid), lp_uuid.hex]),
+                    )
+                )
             )
             lesson_plan = lp_res.scalar_one_or_none()
             if not lesson_plan:
@@ -552,7 +716,13 @@ async def _kru_phase3_persist(
                     lesson_plan.title = llm_meta.get("lesson_title")
 
             created_objectives = []
-            if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception):
+            if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception) and len(llm_objs) > 0:
+                # Delete pre-scanned objectives only when we have new ones to replace them
+                await db.execute(
+                    delete(LearningObjective).where(
+                        LearningObjective.lesson_plan_id == lesson_plan.id
+                    )
+                )
                 for idx, obj in enumerate(llm_objs):
                     try:
                         obj_text = obj.get("objective_text", "")
@@ -569,6 +739,11 @@ async def _kru_phase3_persist(
                         created_objectives.append(lo)
                     except Exception as e:
                         logger.warning("KRU: skipping objective %d: %s", idx, e)
+
+            if created_objectives:
+                lesson_plan.learning_objectives_text = "\n".join(
+                    [f"{i+1}. {o.description or o.title}" for i, o in enumerate(created_objectives)]
+                )
 
             created_assessments = []
             if isinstance(llm_assess, list) and not isinstance(llm_assess, Exception):
@@ -629,14 +804,36 @@ async def _kru_phase3_persist(
                 document.token_out = total_completion_tokens
                 document.cost_thb = round(cost_thb, 4)
 
-            lesson_plan.processing_status = "completed"
-            lesson_plan.sro_extracted_at = datetime.now(timezone.utc)
-            lesson_plan.extraction_confidence = 0.80
-
-            if run:
-                run.status = ExtractionStatus.COMPLETED
-                run.completed_at = datetime.now(timezone.utc)
-                run.sros_extracted = len(created_objectives) + len(created_assessments)
+            if len(created_objectives) > 0 and len(created_assessments) > 0:
+                lesson_plan.processing_status = "completed"
+                lesson_plan.sro_extracted_at = datetime.now(timezone.utc)
+                lesson_plan.extraction_confidence = 0.80
+                if run:
+                    run.status = ExtractionStatus.COMPLETED
+                    run.completed_at = datetime.now(timezone.utc)
+                    run.sros_extracted = len(created_objectives) + len(created_assessments)
+            elif len(created_objectives) == 0 and len(created_assessments) == 0:
+                lesson_plan.processing_status = "failed"
+                if run:
+                    run.status = ExtractionStatus.FAILED
+                    run.error_message = "ไม่พบวัตถุประสงค์การเรียนรู้หรือรายการประเมินในการสกัด"
+            else:
+                # Partial success — one of objectives or assessments is missing
+                missing = []
+                if len(created_objectives) == 0:
+                    missing.append("วัตถุประสงค์การเรียนรู้")
+                if len(created_assessments) == 0:
+                    missing.append("รายการประเมิน")
+                lesson_plan.processing_status = "completed"
+                lesson_plan.sro_extracted_at = datetime.now(timezone.utc)
+                lesson_plan.extraction_confidence = 0.60
+                if run:
+                    run.status = ExtractionStatus.COMPLETED
+                    run.completed_at = datetime.now(timezone.utc)
+                    run.sros_extracted = len(created_objectives) + len(created_assessments)
+                    run.error_message = f"สกัดได้ไม่ครบ: ขาด {', '.join(missing)}"
+                logger.warning("KRU Phase 3: partial extraction – objs=%d assessments=%d missing=%s",
+                               len(created_objectives), len(created_assessments), missing)
 
             await db.commit()
             logger.info("KRU extraction completed – lesson_plan=%s objs=%d assessments=%d", lesson_plan_id, len(created_objectives), len(created_assessments))

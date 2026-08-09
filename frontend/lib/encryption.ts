@@ -54,9 +54,11 @@ export class ClientEncryption {
     const ciphertext = Uint8Array.from(atob(encrypted.ciphertext), c => c.charCodeAt(0));
     const nonce = Uint8Array.from(atob(encrypted.nonce), c => c.charCodeAt(0));
     
+    const rawKeyBuffer = key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength);
+
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      key.buffer as ArrayBuffer,
+      rawKeyBuffer,
       { name: 'AES-GCM' },
       false,
       ['decrypt']
@@ -65,7 +67,7 @@ export class ClientEncryption {
     const decrypted = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: nonce },
       cryptoKey,
-      ciphertext.buffer as ArrayBuffer
+      ciphertext
     );
     
     const decoder = new TextDecoder();

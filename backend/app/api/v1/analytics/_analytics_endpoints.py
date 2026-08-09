@@ -14,8 +14,9 @@ from app.config.database import get_db
 from app.api.dependencies.rbac import get_current_teacher
 from plugins.kru.models import (
     StudentPerformance, Teacher, LessonPlan, LearningObjective,
-    AssessmentItem, KRUSRORelationship, Student,
+    AssessmentItem, KRUSRORelationship, Student, ScoreAnalysisReport,
 )
+from plugins.kru.identity_factory import extract_canonical_hash
 
 from ._analytics_helpers import (
     parse_exam_list,
@@ -26,6 +27,7 @@ from ._analytics_helpers import (
     _fallback_classroom_stats,
     _compute_summary_stats,
     _parse_classrooms,
+    _resolve_course_classrooms,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,7 +80,7 @@ async def get_distractor_analysis(
 ):
     """Distractor analysis for multiple-choice assessment items"""
     try:
-        from plugins.kru.models import AssessmentItem, StudentPerformance, LessonPlan
+        from plugins.kru.models import AssessmentItem, StudentPerformance, LessonPlan, ExamBatch
         
         exam_list = parse_exam_list(exams)
         
@@ -106,18 +108,42 @@ async def get_distractor_analysis(
                 return {"items": [], "has_student_responses": False}
             lp_ids = [lp.id]
         
-        item_res = await db.execute(
-            select(AssessmentItem).where(
-                (AssessmentItem.lesson_plan_id == course_id) |
-                (AssessmentItem.extraction_batch_id.in_(exam_list) if exam_list else False) |
-                (AssessmentItem.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+        # Prioritize exam batch items over lesson plan items
+        if exam_list:
+            item_res = await db.execute(
+                select(AssessmentItem).where(
+                    (AssessmentItem.extraction_batch_id.in_(exam_list)) &
+                    (AssessmentItem.is_active == True)
+                ).order_by(AssessmentItem.position_in_lesson, AssessmentItem.question_no)
             )
-        )
-        items = item_res.scalars().all()
+            items = item_res.scalars().all()
+        else:
+            # Auto-discover all exam batches for this course/context
+            batch_res = await db.execute(
+                select(ExamBatch.id).where(
+                    (ExamBatch.status == "completed") &
+                    (ExamBatch.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+                )
+            )
+            auto_batch_ids = [r[0] for r in batch_res.all()]
+            if auto_batch_ids:
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.extraction_batch_id.in_(auto_batch_ids)) &
+                        (AssessmentItem.is_active == True)
+                    ).order_by(AssessmentItem.extraction_batch_id, AssessmentItem.position_in_lesson, AssessmentItem.question_no)
+                )
+                items = item_res.scalars().all()
+            else:
+                # Fallback: no exam batches found, try lesson plan items
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.lesson_plan_id == course_id) |
+                        (AssessmentItem.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+                    )
+                )
+                items = item_res.scalars().all()
         logger.info("distractor-analysis: course_id=%s, exam_list=%s, lp_ids=%s, found %d items", course_id, exam_list, lp_ids, len(items))
-        
-        if items:
-            items = items[:10]
 
         # Match StudentPerformance by lesson_plan_id OR assessment_item_id
         distractor_item_ids = [it.id for it in items]
@@ -195,7 +221,7 @@ async def get_distractor_analysis(
                 mc_items.append({
                     "item_id": str(item.id),
                     "question_no": f"ข้อ {idx + 1}",
-                    "question_text": item.question_text or item.title,
+                    "question_text": item.question_text or getattr(item, 'question_body', None) or item.title,
                     "correct_answer": ans,
                     "total_responses": tot,
                     "options": opt_objs,
@@ -217,7 +243,7 @@ async def get_item_analysis(
 ):
     """Item analysis (p-value, r-value, bloom level, quality) for assessment items"""
     try:
-        from plugins.kru.models import AssessmentItem, StudentPerformance, LessonPlan, AcademicContext
+        from plugins.kru.models import AssessmentItem, StudentPerformance, LessonPlan, AcademicContext, ExamBatch
         
         exam_list = parse_exam_list(exams)
         
@@ -243,18 +269,42 @@ async def get_item_analysis(
                 return {"items": [], "has_student_responses": False}
             lp_ids = [lp.id]
         
-        item_res = await db.execute(
-            select(AssessmentItem).where(
-                (AssessmentItem.lesson_plan_id == course_id) |
-                (AssessmentItem.extraction_batch_id.in_(exam_list) if exam_list else False) |
-                (AssessmentItem.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+        # Prioritize exam batch items over lesson plan items
+        if exam_list:
+            item_res = await db.execute(
+                select(AssessmentItem).where(
+                    (AssessmentItem.extraction_batch_id.in_(exam_list)) &
+                    (AssessmentItem.is_active == True)
+                ).order_by(AssessmentItem.extraction_batch_id, AssessmentItem.position_in_lesson, AssessmentItem.question_no)
             )
-        )
-        items = item_res.scalars().all()
+            items = item_res.scalars().all()
+        else:
+            # Auto-discover all exam batches for this course/context
+            batch_res = await db.execute(
+                select(ExamBatch.id).where(
+                    (ExamBatch.status == "completed") &
+                    (ExamBatch.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+                )
+            )
+            auto_batch_ids = [r[0] for r in batch_res.all()]
+            if auto_batch_ids:
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.extraction_batch_id.in_(auto_batch_ids)) &
+                        (AssessmentItem.is_active == True)
+                    ).order_by(AssessmentItem.extraction_batch_id, AssessmentItem.position_in_lesson, AssessmentItem.question_no)
+                )
+                items = item_res.scalars().all()
+            else:
+                # Fallback: no exam batches found, try lesson plan items
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.lesson_plan_id == course_id) |
+                        (AssessmentItem.lesson_plan_id.in_(lp_ids) if lp_ids else False)
+                    )
+                )
+                items = item_res.scalars().all()
         logger.info("item-analysis: course_id=%s, exam_list=%s, lp_ids=%s, found %d items", course_id, exam_list, lp_ids, len(items))
-        
-        if items:
-            items = items[:15]
 
         item_ids = [it.id for it in items]
         perf_conditions = [
@@ -276,14 +326,16 @@ async def get_item_analysis(
                 item_perfs = [p for p in perfs if p.assessment_item_id == item.id]
                 ans = (item.correct_answer or "ก").strip().rstrip('.')
                 
-                # Get Bloom level
+                # Get Bloom level — prefer bloom_level field, then cognitive_demand
                 bloom = "Understand"
-                if hasattr(item, "cognitive_demand") and item.cognitive_demand:
+                if hasattr(item, "bloom_level") and item.bloom_level:
+                    bloom = str(item.bloom_level).capitalize()
+                elif hasattr(item, "cognitive_demand") and item.cognitive_demand:
                     bloom = str(item.cognitive_demand).capitalize()
                 elif hasattr(item, "bloom_taxonomy_level") and item.bloom_taxonomy_level:
                     bloom = str(getattr(item.bloom_taxonomy_level, "value", item.bloom_taxonomy_level)).capitalize()
                 
-                q_text = item.question_text or getattr(item, "title", f"ข้อสอบข้อที่ {idx + 1}")
+                q_text = item.question_text or getattr(item, 'question_body', None) or getattr(item, "title", f"ข้อสอบข้อที่ {idx + 1}")
                 
                 if item_perfs:
                     has_perfs = True
@@ -637,6 +689,9 @@ async def get_weekly_trends(
     db: AsyncSession = Depends(get_db),
 ):
     """Average score per week per grouping, derived from StudentPerformance.assessment_date."""
+    # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+
     # Determine grouping column based on dimension
     if dimension == "grade_level":
         group_col = StudentPerformance.grade_level
@@ -645,15 +700,32 @@ async def get_weekly_trends(
     else:
         group_col = StudentPerformance.classroom_token
 
-    q = select(
-        group_col,
-        StudentPerformance.assessment_date,
-        StudentPerformance.percentage,
-    ).where(
-        and_(
-            StudentPerformance.lesson_plan_id == course_id,
-            StudentPerformance.is_active == True,
-            StudentPerformance.percentage.isnot(None),
+    # Build course filter: match via lesson_plan_id OR via classroom_token for NULL lp records
+    course_filters = []
+    if lp_ids:
+        course_filters.append(StudentPerformance.lesson_plan_id.in_(lp_ids))
+    if ctx_classrooms:
+        course_filters.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(ctx_classrooms),
+            )
+        )
+    # Fallback: original direct match
+    course_filters.append(StudentPerformance.lesson_plan_id == course_id)
+
+    q = (
+        select(
+            group_col,
+            StudentPerformance.assessment_date,
+            StudentPerformance.percentage,
+        )
+        .where(
+            and_(
+                or_(*course_filters),
+                StudentPerformance.is_active == True,
+                StudentPerformance.percentage.isnot(None),
+            )
         )
     )
 
@@ -710,21 +782,49 @@ async def get_bloom_cohort(
     course_id: UUID,
     classrooms: Optional[str] = Query(None, description="Comma-separated classroom tokens"),
     dimension: Optional[str] = Query(None, description="Analysis dimension: classroom / individual / grade_level"),
+    bloom_domain: Optional[str] = Query(None, description="Bloom domain: cognitive / psychomotor / affective"),
     current_teacher: Teacher = Depends(get_current_teacher),
     db: AsyncSession = Depends(get_db),
 ):
-    """Percentage of students passing each Bloom level, grouped by classroom."""
+    """Percentage of students passing each Bloom level, grouped by classroom.
+
+    Uses LearningObjective.bloom_taxonomy_level when available, falling back to
+    AssessmentItem.bloom_level for per-item records without a learning_objective_id.
+    When bloom_domain is psychomotor/affective, uses the corresponding domain field.
+    """
+    domain = (bloom_domain or "cognitive").lower()
+
+    # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+
+    # Build course filter: match via lesson_plan_id OR via classroom_token for NULL lp records
+    course_filters = []
+    if lp_ids:
+        course_filters.append(StudentPerformance.lesson_plan_id.in_(lp_ids))
+    if ctx_classrooms:
+        course_filters.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(ctx_classrooms),
+            )
+        )
+    # Fallback: original direct match
+    course_filters.append(StudentPerformance.lesson_plan_id == course_id)
+
     q = (
         select(
             StudentPerformance.classroom_token,
             LearningObjective.bloom_taxonomy_level,
+            LearningObjective.psychomotor_domain,
+            LearningObjective.affective_domain,
+            AssessmentItem.bloom_level,
             StudentPerformance.percentage,
         )
-        .join(LearningObjective, StudentPerformance.learning_objective_id == LearningObjective.id)
-        .outerjoin(LessonPlan, StudentPerformance.lesson_plan_id == LessonPlan.id)
+        .outerjoin(LearningObjective, StudentPerformance.learning_objective_id == LearningObjective.id)
+        .outerjoin(AssessmentItem, StudentPerformance.assessment_item_id == AssessmentItem.id)
         .where(
             and_(
-                or_(StudentPerformance.lesson_plan_id == course_id, LessonPlan.academic_context_id == course_id),
+                or_(*course_filters),
                 StudentPerformance.is_active == True,
                 StudentPerformance.percentage.isnot(None),
             )
@@ -738,27 +838,49 @@ async def get_bloom_cohort(
     result = await db.execute(q)
     rows = result.all()
 
-    bloom_order = ["remember", "understand", "apply", "analyze", "evaluate", "create"]
+    cognitive_order = ["remember", "understand", "apply", "analyze", "evaluate", "create"]
+    psychomotor_order = ["perception", "set", "guided_response", "mechanism", "complex_overt_response", "adaptation", "origination"]
+    affective_order = ["receiving", "responding", "valuing", "organizing", "characterizing"]
+
+    if domain == "psychomotor":
+        bloom_order = psychomotor_order
+    elif domain == "affective":
+        bloom_order = affective_order
+    else:
+        bloom_order = cognitive_order
 
     # Group: { classroom: { bloom_level: [percentages] } }
     grouped: dict = defaultdict(lambda: defaultdict(list))
     classroom_set: dict = {}
+    extra_levels: set = set()
 
     for row in rows:
         cls = row.classroom_token or "N/A"
-        level = row.bloom_taxonomy_level
+        # Select the appropriate domain level
+        if domain == "psychomotor":
+            level = row.psychomotor_domain
+        elif domain == "affective":
+            level = row.affective_domain
+        else:
+            # Cognitive: prefer LearningObjective.bloom_taxonomy_level, fall back to AssessmentItem.bloom_level
+            level = row.bloom_taxonomy_level
+            if not level:
+                level = row.bloom_level
         if level:
             level = level.value if hasattr(level, "value") else str(level)
-            level = level.lower()
+            level = level.lower().replace(" ", "_")
         pct = row.percentage
         if pct is not None and level:
             grouped[cls][level].append(float(pct))
             classroom_set[cls] = True
+            if level not in bloom_order:
+                extra_levels.add(level)
 
     # Build chart data: [{ level: "Remember", "ม.1/1": 95, "ม.1/2": 91 }, ...]
+    all_levels = bloom_order + sorted(extra_levels)
     chart_data = []
-    for lvl in bloom_order:
-        entry = {"level": lvl.capitalize()}
+    for lvl in all_levels:
+        entry = {"level": lvl.replace("_", " ").title()}
         for cls in classroom_set:
             scores = grouped[cls].get(lvl, [])
             if scores:
@@ -911,30 +1033,62 @@ async def get_hake_gain(
     course_id: UUID,
     classrooms: Optional[str] = Query(None, description="Comma-separated classroom tokens"),
     dimension: Optional[str] = Query(None, description="Analysis dimension: classroom / individual / grade_level"),
+    subject_id: Optional[str] = Query(None, description="Subject code to filter (e.g. MATH, ENG)"),
+    pre_exam_set_id: Optional[str] = Query(None, description="ExamBatch ID for Pre-test"),
+    post_exam_set_id: Optional[str] = Query(None, description="ExamBatch ID for Post-test"),
     current_teacher: Teacher = Depends(get_current_teacher),
     db: AsyncSession = Depends(get_db),
 ):
     """Calculate Hake's normalized gain: g = (post - pre) / (100 - pre) per student.
 
-    Uses ScoreAnalysisReport records that contain pre/post data, or
-    StudentPerformance records with different assessment_dates.
+    When pre_exam_set_id and post_exam_set_id are provided, pairs Pre/Post scores
+    strictly by those exam sets via ScoreAnalysisReport records.
+    Otherwise falls back to chronological pairing on StudentPerformance records.
     """
-    # Approach: get all StudentPerformance for this course, group by student,
-    # find earliest (pre) and latest (post) assessment_date
+    # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+
+    # Build course filter: match via lesson_plan_id OR via classroom_token for NULL lp records
+    course_filters = []
+    if lp_ids:
+        course_filters.append(StudentPerformance.lesson_plan_id.in_(lp_ids))
+    if ctx_classrooms:
+        course_filters.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(ctx_classrooms),
+            )
+        )
+
+    # BUG-13 fix: enforce strict subject filtering if subject_id is provided
+    if subject_id:
+        course_filters.append(StudentPerformance.subject_code == subject_id)
+
+    # If pre/post exam set IDs are provided, use ScoreAnalysisReport-based pairing
+    if pre_exam_set_id and post_exam_set_id:
+        return await _hake_gain_by_exam_sets(
+            db, course_id, pre_exam_set_id, post_exam_set_id,
+            classrooms, subject_id, lp_ids, ctx_classrooms,
+        )
+
     q = (
         select(
+            StudentPerformance.student_id,
             StudentPerformance.composite_token,
             StudentPerformance.percentage,
             StudentPerformance.assessment_date,
+            Student.encrypted_name,
+            Student.encryption_key_version,
         )
+        .outerjoin(Student, StudentPerformance.student_id == Student.id)
         .where(
             and_(
-                StudentPerformance.lesson_plan_id == course_id,
+                or_(*course_filters) if course_filters else StudentPerformance.lesson_plan_id == course_id,
                 StudentPerformance.is_active == True,
                 StudentPerformance.percentage.isnot(None),
             )
         )
-        .order_by(StudentPerformance.composite_token, StudentPerformance.assessment_date)
+        .order_by(StudentPerformance.student_id, StudentPerformance.assessment_date)
     )
 
     cls_list = _parse_classrooms(classrooms)
@@ -944,28 +1098,171 @@ async def get_hake_gain(
     result = await db.execute(q)
     rows = result.all()
 
-    # Group by student
+    # Group by student_id (UUID FK) or canonical identity hash — stable across uploads regardless of token variations
     student_scores: dict = defaultdict(list)
+    student_info: dict = {}
     for row in rows:
-        student_scores[row.composite_token].append({
+        canon_hash = extract_canonical_hash(row.composite_token)
+        sid_key = str(row.student_id) if row.student_id else (canon_hash or row.composite_token)
+        normalized_token = (row.composite_token or "").replace("STD-STD-", "STD-")
+        student_scores[sid_key].append({
             "pct": float(row.percentage),
             "date": row.assessment_date,
         })
+        if sid_key not in student_info:
+            student_info[sid_key] = {
+                "composite_token": normalized_token,
+                "encrypted_name": row.encrypted_name,
+                "encryption_key_version": row.encryption_key_version or 1,
+            }
 
     hake_data = []
-    for student_token, records in student_scores.items():
+    for sid, records in student_scores.items():
         if len(records) < 2:
             continue
         pre = records[0]["pct"]
         post = records[-1]["pct"]
         if pre >= 100:
-            continue  # Cannot calculate gain if pre is already 100
-        gain = (post - pre) / (100 - pre)
+            if post >= 100:
+                gain = 1.0
+            else:
+                gain = (post - pre) / pre if pre > 0 else -1.0
+        elif post >= pre:
+            gain = (post - pre) / (100 - pre)
+        else:
+            gain = (post - pre) / pre if pre > 0 else -1.0  # normalized loss
+        gain = max(-1.0, min(1.0, gain))  # clamp to [-1, 1]
+        info = student_info.get(sid, {})
+        resp_token = info.get("composite_token", sid)
         hake_data.append({
-            "studentId": student_token,
+            "studentId": resp_token,
             "pre": round(pre, 1),
             "post": round(post, 1),
             "gain": round(gain, 3),
+            "encrypted_name": info.get("encrypted_name"),
+            "encryption_key_version": info.get("encryption_key_version", 1),
+        })
+
+    hake_data.sort(key=lambda x: x["gain"], reverse=True)
+    return {"data": hake_data}
+
+
+async def _hake_gain_by_exam_sets(
+    db: AsyncSession,
+    course_id: UUID,
+    pre_exam_set_id: str,
+    post_exam_set_id: str,
+    classrooms: Optional[str],
+    subject_id: Optional[str],
+    lp_ids: list,
+    ctx_classrooms: list,
+) -> dict:
+    """Pair Pre/Post scores using ScoreAnalysisReport records linked to specific exam batches.
+
+    BUG-14 fix: Instead of relying on chronological order, this method looks up
+    ScoreAnalysisReport records for the given pre/post exam_batch_ids and extracts
+    student percentages from the stored records_json.
+    """
+    import json as _json
+
+    # Fetch ScoreAnalysisReport for pre and post exam sets
+    pre_reports = await db.execute(
+        select(ScoreAnalysisReport).where(
+            and_(
+                ScoreAnalysisReport.exam_batch_id == UUID(pre_exam_set_id),
+                ScoreAnalysisReport.is_active == True,
+            )
+        )
+    )
+    post_reports = await db.execute(
+        select(ScoreAnalysisReport).where(
+            and_(
+                ScoreAnalysisReport.exam_batch_id == UUID(post_exam_set_id),
+                ScoreAnalysisReport.is_active == True,
+            )
+        )
+    )
+
+    pre_report_list = pre_reports.scalars().all()
+    post_report_list = post_reports.scalars().all()
+
+    # Build student → percentage maps from records_json
+    pre_scores: dict = {}
+    post_scores: dict = {}
+    student_meta: dict = {}
+
+    for report in pre_report_list + post_report_list:
+        is_pre = report in pre_report_list
+        try:
+            records = _json.loads(report.records_json) if report.records_json else []
+        except (_json.JSONDecodeError, TypeError):
+            records = []
+
+        for r in records:
+            anon_id = r.get("anonymized_id", "")
+            if not anon_id:
+                continue
+            total = r.get("total_score", 0)
+            max_score = r.get("max_score", 100)
+            pct = (total / max_score * 100) if max_score > 0 else 0
+
+            canon_hash = extract_canonical_hash(anon_id)
+            sid_key = canon_hash or anon_id
+
+            if is_pre:
+                pre_scores[sid_key] = pct
+            else:
+                post_scores[sid_key] = pct
+
+            if sid_key not in student_meta:
+                student_meta[sid_key] = {
+                    "composite_token": anon_id.replace("STD-STD-", "STD-"),
+                    "encrypted_name": None,
+                    "encryption_key_version": 1,
+                }
+
+    # Also fetch encrypted_name from Student table for students we found
+    all_sids = set(pre_scores.keys()) | set(post_scores.keys())
+    if all_sids:
+        # Try to match students by composite_token pattern
+        student_q = (
+            select(Student.anonymized_id, Student.encrypted_name, Student.encryption_key_version)
+            .where(Student.is_active == True)
+        )
+        # We can't directly filter by anon_id set since we use canonical hashes
+        # But we can fetch all and match in Python
+        student_res = await db.execute(student_q)
+        student_rows = student_res.all()
+        for sr in student_rows:
+            sr_hash = extract_canonical_hash(sr.anonymized_id or "")
+            if sr_hash and sr_hash in all_sids:
+                student_meta[sr_hash]["encrypted_name"] = sr.encrypted_name
+                student_meta[sr_hash]["encryption_key_version"] = sr.encryption_key_version or 1
+
+    hake_data = []
+    for sid in all_sids:
+        if sid not in pre_scores or sid not in post_scores:
+            continue
+        pre = pre_scores[sid]
+        post = post_scores[sid]
+        if pre >= 100:
+            if post >= 100:
+                gain = 1.0
+            else:
+                gain = (post - pre) / pre if pre > 0 else -1.0
+        elif post >= pre:
+            gain = (post - pre) / (100 - pre)
+        else:
+            gain = (post - pre) / pre if pre > 0 else -1.0
+        gain = max(-1.0, min(1.0, gain))
+        info = student_meta.get(sid, {})
+        hake_data.append({
+            "studentId": info.get("composite_token", sid),
+            "pre": round(pre, 1),
+            "post": round(post, 1),
+            "gain": round(gain, 3),
+            "encrypted_name": info.get("encrypted_name"),
+            "encryption_key_version": info.get("encryption_key_version", 1),
         })
 
     hake_data.sort(key=lambda x: x["gain"], reverse=True)

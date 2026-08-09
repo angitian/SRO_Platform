@@ -53,7 +53,8 @@ class DocumentService:
         page: int = 1,
         size: int = 20,
         search: Optional[str] = None,
-        processing_status: Optional[str] = None
+        processing_status: Optional[str] = None,
+        is_exam: Optional[bool] = None
     ) -> Dict[str, Any]:
         """Get documents list with pagination and filtering"""
         
@@ -87,6 +88,16 @@ class DocumentService:
         
         if processing_status:
             query = query.where(Document.processing_status == processing_status)
+
+        if is_exam is True:
+            query = query.where(Document.doc_metadata.op('->>')('is_exam') == 'true')
+        elif is_exam is False:
+            query = query.where(
+                or_(
+                    Document.doc_metadata.op('->>')('is_exam').is_(None),
+                    Document.doc_metadata.op('->>')('is_exam') != 'true'
+                )
+            )
         
         # Get total count
         count_query = select(func.count()).select_from(query.subquery())

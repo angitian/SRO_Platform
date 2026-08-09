@@ -19,6 +19,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+@router.get("")
 @router.get("/")
 async def get_documents(
     project_id: Optional[str] = Query(None),
@@ -26,6 +27,7 @@ async def get_documents(
     size: int = Query(20, ge=1, le=100),
     search: Optional[str] = Query(None),
     processing_status: Optional[str] = Query(None),
+    is_exam: Optional[bool] = Query(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
@@ -37,7 +39,8 @@ async def get_documents(
         page=page,
         size=size,
         search=search,
-        processing_status=processing_status
+        processing_status=processing_status,
+        is_exam=is_exam
     )
 
 

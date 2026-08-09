@@ -65,24 +65,46 @@ export class VersionedKeyRing {
   }
 
   public getKeyWithFallback(teacherId: string, targetVersion: number): { key: string; version: number } | null {
-    if (!teacherId || teacherId === "current") return null;
     const data = this.loadAll();
-    const ring = data[teacherId];
-    if (!ring) return null;
 
-    // Try target version first
-    if (ring.keys[targetVersion]) {
-      return { key: ring.keys[targetVersion].key, version: targetVersion };
+    // Try specific teacherId first
+    if (teacherId && teacherId !== "current") {
+      const ring = data[teacherId];
+      if (ring) {
+        if (ring.keys[targetVersion]) {
+          return { key: ring.keys[targetVersion].key, version: targetVersion };
+        }
+        const versions = Object.keys(ring.keys)
+          .map(Number)
+          .sort((a, b) => b - a);
+        for (const version of versions) {
+          if (ring.keys[version]) {
+            return { key: ring.keys[version].key, version };
+          }
+        }
+      }
     }
 
-    // Fallback: try all available versions in descending order
-    const versions = Object.keys(ring.keys)
-      .map(Number)
-      .sort((a, b) => b - a); // Sort descending
+    // Fallback: search all keyrings (key may be stored under a different ID)
+    for (const tid of Object.keys(data)) {
+      const ring = data[tid];
+      if (!ring) continue;
+      if (ring.keys[targetVersion]) {
+        return { key: ring.keys[targetVersion].key, version: targetVersion };
+      }
+    }
 
-    for (const version of versions) {
-      if (ring.keys[version]) {
-        return { key: ring.keys[version].key, version };
+    // Last resort: return the first key from any keyring
+    for (const tid of Object.keys(data)) {
+      const ring = data[tid];
+      if (!ring) continue;
+      const versions = Object.keys(ring.keys)
+        .map(Number)
+        .sort((a, b) => b - a);
+      for (const version of versions) {
+        if (ring.keys[version]) {
+          return { key: ring.keys[version].key, version };
+        }
       }
     }
 
@@ -98,10 +120,17 @@ export class VersionedKeyRing {
   }
 
   public hasKeys(teacherId: string): boolean {
-    if (!teacherId || teacherId === "current") return false;
     const data = this.loadAll();
-    const ring = data[teacherId];
-    return ring ? Object.keys(ring.keys).length > 0 : false;
+    if (teacherId && teacherId !== "current") {
+      const ring = data[teacherId];
+      if (ring && Object.keys(ring.keys).length > 0) return true;
+    }
+    // Fallback: check if any keyring has keys
+    for (const tid of Object.keys(data)) {
+      const ring = data[tid];
+      if (ring && Object.keys(ring.keys).length > 0) return true;
+    }
+    return false;
   }
 
   public clearTeacherKeys(teacherId: string) {

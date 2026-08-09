@@ -5,9 +5,9 @@ import { Users, ShieldAlert, Unlock, Lock } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { LoadingState, EmptyState, SectionHeader } from "../../shared";
 import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmDecrypt } from "@/lib/aes-gcm";
-import { getMapping } from "@/lib/lookup-matrix";
-import { postgresApi } from "@/lib/api";
+import { useAuthStore } from "@/lib/store/auth-store";
+import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { resolveStudentName } from "@/lib/decryption-helper";
 import type { FilterContext } from "../../analytics-dashboard";
 
 interface DataStudentsProps {
@@ -16,24 +16,14 @@ interface DataStudentsProps {
 }
 
 export function DataStudents({ courseId, filter }: DataStudentsProps) {
+  const { user } = useAuthStore();
+  const teacherId = getEffectiveTeacherId(user);
+
   const [classrooms, setClassrooms] = useState<any[]>([]);
   const [selectedCls, setSelectedCls] = useState<string>("");
   const [students, setStudents] = useState<any[]>([]);
   const [loadingCls, setLoadingCls] = useState(true);
   const [loadingStu, setLoadingStu] = useState(false);
-  const [teacherId, setTeacherId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    postgresApi.post("/kru/teacher-profile")
-      .then((res) => {
-        if (!cancelled && res.data?.id) {
-          setTeacherId(res.data.id);
-        }
-      })
-      .catch((err) => console.error("Failed to load teacher profile:", err));
-    return () => { cancelled = true; };
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,42 +52,10 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
 
         const decrypted = await Promise.all(
           items.map(async (s: any) => {
-            let realName = "";
-            let isDecrypted = false;
-
-            if (s.encrypted_name && teacherId) {
-              try {
-                const keyData = keyring.getKeyWithFallback(teacherId, s.encryption_key_version || 1);
-                if (keyData?.key) {
-                  const cryptoKey = await importAesKey(keyData.key);
-                  const decryptedVal = await aesGcmDecrypt(s.encrypted_name, cryptoKey);
-                  if (decryptedVal && decryptedVal.trim()) {
-                    realName = decryptedVal.trim();
-                    isDecrypted = true;
-                  }
-                }
-              } catch (err) {
-                console.warn("Keyring decryption failed for student", s.anonymized_id, err);
-              }
-            }
-
-            if (!isDecrypted && s.anonymized_id) {
-              try {
-                const mapping = await getMapping(s.anonymized_id);
-                if (mapping?.realName) {
-                  realName = mapping.realName;
-                  isDecrypted = true;
-                }
-              } catch (err) {
-                console.warn("IndexedDB mapping lookup failed for student", s.anonymized_id, err);
-              }
-            }
-
+            const resolved = await resolveStudentName(s, teacherId);
             return {
               ...s,
-              realName,
-              isDecrypted,
-              displayName: realName || s.anonymized_id || s.student_id || "นักเรียน"
+              ...resolved
             };
           })
         );

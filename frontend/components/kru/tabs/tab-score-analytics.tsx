@@ -80,10 +80,16 @@ export function TabScoreAnalytics({ courseId, filter }: TabScoreAnalyticsProps) 
     if (!detail?.records || detail.records.length === 0) { setStudentNameMap({}); return; }
     let cancelled = false;
     async function resolveNames() {
-      const teacherId = user?.id || (user as any)?.teacher_id || "";
+      let teacherId = user?.id || (user as any)?.teacher_id || "";
+      if (!teacherId && typeof window !== "undefined") {
+        try {
+          const raw = localStorage.getItem("sro_user");
+          if (raw) { const u = JSON.parse(raw); teacherId = u?.id || u?.teacher_id || ""; }
+        } catch {}
+      }
       const classroomId = detail?.classroom_id;
       const map: Record<string, string> = {};
-      if (classroomId && teacherId) {
+      if (classroomId) {
         try {
           const res = await kruApi.getStudentsByClassroom(classroomId);
           const items = (res as any)?.data?.items || [];

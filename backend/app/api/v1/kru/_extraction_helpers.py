@@ -4,6 +4,7 @@
 import re
 import json
 import logging
+import hashlib
 from typing import Dict, Any, Optional, List
 
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
@@ -218,6 +219,17 @@ def _normalize_choices(choices_val) -> dict:
     return choices_val
 
 
+def _safe_parse_int(value) -> Optional[int]:
+    """Parse an integer from various formats: 1, '1', '1.', 'ข้อ 1', etc."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    # Extract first integer from string
+    m = re.search(r'\d+', str(value))
+    return int(m.group()) if m else None
+
+
 def _build_exam_items(questions: list) -> list:
     """Build exam item dicts from LLM-parsed questions."""
     exam_items = []
@@ -227,8 +239,9 @@ def _build_exam_items(questions: list) -> list:
             q_hash = hashlib.sha256(q_body.strip().encode("utf-8")).hexdigest() if q_body else None
             choices_val = _normalize_choices(q.get("choices"))
             q_no_value = q.get("question_no") or q.get("question_number")
+            q_no_int = _safe_parse_int(q_no_value)
             exam_items.append({
-                "question_number": int(q_no_value) if q_no_value else (idx + 1),
+                "question_number": q_no_int if q_no_int is not None else (idx + 1),
                 "question_text": q_body,
                 "question_body": q_body,
                 "question_body_hash": q_hash,
@@ -243,8 +256,16 @@ def _build_exam_items(questions: list) -> list:
                 "associated_objects": q.get("associated_objects", []),
                 "confidence": q.get("confidence", "MEDIUM"),
             })
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(
+                "KRU: _build_exam_items dropped question idx=%d: %s | raw_q=%s",
+                idx, e, json.dumps(q, ensure_ascii=False)[:300]
+            )
+    if len(exam_items) == 0 and len(questions) > 0:
+        logger.warning(
+            "KRU: _build_exam_items produced 0 items from %d questions — all dropped",
+            len(questions)
+        )
     return exam_items
 
 

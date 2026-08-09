@@ -153,6 +153,87 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             "refresh_token": refresh_token,
             "token_type": "bearer"
         }
+
+    async def authenticate_google_user(self, credential: str) -> Dict[str, Any]:
+        """Authenticate user using Google OAuth 2.0 ID Token"""
+        from google.oauth2 import id_token
+        from google.auth.transport import requests as google_requests
+        from app.config.settings import settings
+
+        try:
+            client_id = settings.google_client_id
+            id_info = id_token.verify_oauth2_token(
+                credential, 
+                google_requests.Request(), 
+                client_id
+            )
+        except Exception as e:
+            logger.error(f"Google OAuth token verification failed: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Invalid Google ID token: {str(e)}"
+            )
+
+        email = id_info.get("email")
+        if not email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email not provided in Google ID token"
+            )
+
+        full_name = id_info.get("name") or email.split("@")[0]
+
+        # Find existing user by email
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.email == email)
+            )
+        )
+        auth_user = user_result.scalar_one_or_none()
+
+        if not auth_user:
+            # Generate unique username
+            base_username = email.split("@")[0].lower()
+            clean_username = "".join(c for c in base_username if c.isalnum() or c in ("-", "_")) or "google_user"
+            username = clean_username
+            
+            # Check username collision
+            existing_un = await self.db.execute(
+                select(User).where(User.username == username)
+            )
+            if existing_un.scalar_one_or_none():
+                username = f"{clean_username}_{str(uuid.uuid4())[:6]}"
+
+            # Create new user with random password hash
+            random_pwd = str(uuid.uuid4()) + str(uuid.uuid4())
+            auth_user = User(
+                email=email,
+                username=username,
+                password_hash=hash_password(random_pwd),
+                full_name=full_name,
+                is_active=True,
+                is_superuser=False
+            )
+            self.db.add(auth_user)
+            await self.db.commit()
+            await self.db.refresh(auth_user)
+            logger.info(f"New user registered via Google OAuth: {email}")
+        else:
+            auth_user.last_login = datetime.now(timezone.utc)
+            await self.db.commit()
+            await self.db.refresh(auth_user)
+            logger.info(f"User authenticated via Google OAuth: {email}")
+
+        # Issue system tokens
+        access_token = create_access_token(data={"sub": str(auth_user.id)})
+        refresh_token = create_access_token(data={"sub": str(auth_user.id)})
+
+        return {
+            "user": self._format_user_output(auth_user, include_last_login=True),
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer"
+        }
     
     async def refresh_token(self, refresh_token: str) -> Dict[str, Any]:
         """Refresh access token using refresh token"""

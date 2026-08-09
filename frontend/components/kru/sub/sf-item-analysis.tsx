@@ -82,7 +82,7 @@ export function SfItemAnalysis({ courseId = "", filter }: SfItemAnalysisProps) {
   const avgR = validRItems.length > 0 ? (validRItems.reduce((acc, i) => acc + (i.r_value ?? 0), 0) / validRItems.length).toFixed(2) : "-";
   const excellentCount = items.filter((i) => i.quality?.includes("ดีมาก")).length;
 
-  const isMockData = items.length === 0 && !loading;
+  const isMockData = (items.length === 0 || !hasResponses) && !loading;
 
   return (
     <div className="bg-card border border-border rounded-2xl p-5 shadow-sm space-y-4">
@@ -96,19 +96,11 @@ export function SfItemAnalysis({ courseId = "", filter }: SfItemAnalysisProps) {
       </div>
 
       {isMockData ? (
-        <div className="bg-muted/30 border border-dashed border-border rounded-2xl p-6 text-center space-y-2.5">
-          <p className="text-sm font-bold text-foreground">📋 ยังไม่พบข้อมูลสแกนชุดข้อสอบวิชานี้</p>
-          <p className="text-xs text-muted-foreground leading-relaxed max-w-md mx-auto">
-            กรุณาทำการอัปโหลดสแกนชุดข้อสอบรายข้อในระบบเพื่อเริ่มใช้งานการวิเคราะห์ระดับความยาก (p-value), อำนาจจำแนก (r-value) และการวิเคราะห์รายข้อมิติต่าง ๆ
-          </p>
+        <div className="py-8 text-center text-muted-foreground text-sm">
+          ยังไม่มีข้อมูล
         </div>
       ) : (
         <>
-          {!hasResponses && (
-            <div className="bg-muted/30 border border-border rounded-xl p-3 text-xs text-muted-foreground mb-2">
-              📋 <strong>แสดงรายการข้อสอบจากชุดที่สกัดแล้ว:</strong> ขณะนี้ยังไม่มีข้อมูลคะแนนสอบตอบรายข้อของนักเรียน (ระบบจึงยังไม่แสดงผลสถิติความยาก p และอำนาจจำแนก r)
-            </div>
-          )}
           {/* Summary KPI row */}
           {items.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

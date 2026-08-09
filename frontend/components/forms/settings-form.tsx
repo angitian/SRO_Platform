@@ -22,7 +22,7 @@ export interface SettingsFormData {
 
 export function SettingsForm({ onSubmit, initialData }: SettingsFormProps) {
   const [formData, setFormData] = useState<SettingsFormData>({
-    apiUrl: initialData?.apiUrl || "http://localhost:8000",
+    apiUrl: initialData?.apiUrl || "",
     wsUrl: initialData?.wsUrl || "ws://localhost:8000",
     maxConcurrentDebates: initialData?.maxConcurrentDebates || 5,
     defaultRounds: initialData?.defaultRounds || 3,

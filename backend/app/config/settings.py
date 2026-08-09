@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     platform_master_salt: Optional[str] = None
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 480
+    google_client_id: str = "384275097861-ahrdbava2ppl39vc6epchc5jgh0dsgs1.apps.googleusercontent.com"
+    google_client_secret: Optional[str] = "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"
     
     # CORS Settings
     allowed_origins: List[str] = [
@@ -71,6 +73,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3005",
         "http://localhost:51097",
         "http://127.0.0.1:51097",
+        "https://app.kru-platform.com",
     ]
 
     @field_validator("allowed_origins", mode="before")

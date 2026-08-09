@@ -7,14 +7,14 @@ import json
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
-from sqlalchemy import select, and_, func, update
+from sqlalchemy import select, and_, func, update, or_, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
 from app.models.user import User
 from plugins.kru.models import (
     LessonPlan, AssessmentItem, LearningObjective, KRUSRORelationship,
-    Student,
+    Student, AcademicContext,
 )
 from plugins.kru.schemas import VerifyLessonPlanRequest, LessonPlanUpdateRequest
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
@@ -24,6 +24,23 @@ from ._shared import _get_or_create_school_teacher, _enum_val
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _ensure_list(val) -> list:
+    """Ensure a JSON column value is always returned as a list.
+    SQLite may store JSON columns as strings; parse them back to lists."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return []
 
 
 # ── Lesson Plan endpoints (V2.8) ──────────────────────────────────────────────
@@ -90,8 +107,8 @@ async def get_lesson_plans(
             "homework_assignment": p.homework_assignment,
             "learning_objectives_text": p.learning_objectives_text,
             "obec_strand_name": p.obec_strand_name,
-            "obec_standard_codes": p.obec_standard_codes,
-            "obec_indicator_ids": p.obec_indicator_ids,
+            "obec_standard_codes": _ensure_list(p.obec_standard_codes),
+            "obec_indicator_ids": _ensure_list(p.obec_indicator_ids),
             "obec_curriculum_year": p.obec_curriculum_year,
             "created_at": p.created_at.isoformat() if p.created_at else None,
         })
@@ -112,9 +129,14 @@ async def verify_lesson_plan(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
     res = await db.execute(
         select(LessonPlan).where(
-            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+            and_(
+                LessonPlan.id == lp_uuid,
+                LessonPlan.is_active == True,
+                LessonPlan.teacher_id == teacher.id,
+            )
         )
     )
     lp = res.scalar_one_or_none()
@@ -153,9 +175,14 @@ async def update_lesson_plan(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
     res = await db.execute(
         select(LessonPlan).where(
-            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+            and_(
+                LessonPlan.id == lp_uuid,
+                LessonPlan.is_active == True,
+                LessonPlan.teacher_id == teacher.id,
+            )
         )
     )
     lp = res.scalar_one_or_none()
@@ -249,9 +276,14 @@ async def delete_lesson_plan(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
     res = await db.execute(
         select(LessonPlan).where(
-            and_(LessonPlan.id == lp_uuid, LessonPlan.is_active == True)
+            and_(
+                LessonPlan.id == lp_uuid,
+                LessonPlan.is_active == True,
+                LessonPlan.teacher_id == teacher.id,
+            )
         )
     )
     lp = res.scalar_one_or_none()
@@ -275,11 +307,34 @@ async def get_learning_objectives(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Return learning objectives with Bloom's level and cognitive domain."""
-    q = select(LearningObjective).where(LearningObjective.is_active == True)
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    q = (
+        select(LearningObjective)
+        .join(
+            LessonPlan,
+            or_(
+                LearningObjective.lesson_plan_id == LessonPlan.id,
+                cast(LearningObjective.lesson_plan_id, String) == cast(LessonPlan.id, String),
+                cast(LearningObjective.lesson_plan_id, String) == func.replace(cast(LessonPlan.id, String), "-", ""),
+            )
+        )
+        .where(
+            and_(
+                LearningObjective.is_active == True,
+                LessonPlan.teacher_id == teacher.id,
+            )
+        )
+    )
 
     if lesson_plan_id:
         try:
-            q = q.where(LearningObjective.lesson_plan_id == uuid.UUID(lesson_plan_id))
+            lp_uuid = uuid.UUID(lesson_plan_id)
+            q = q.where(
+                or_(
+                    LearningObjective.lesson_plan_id == lp_uuid,
+                    cast(LearningObjective.lesson_plan_id, String).in_([str(lp_uuid), lp_uuid.hex]),
+                )
+            )
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
@@ -338,7 +393,21 @@ async def get_sro_relationships(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Return KRU SRO relationships for knowledge-graph rendering."""
-    q = select(KRUSRORelationship)
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+
+    teacher_ctx_ids = select(AcademicContext.id).where(
+        or_(
+            AcademicContext.owner_id == current_user.id,
+            and_(
+                AcademicContext.owner_id.is_(None),
+                AcademicContext.school_id == school.id,
+            ),
+        )
+    )
+
+    q = select(KRUSRORelationship).where(
+        KRUSRORelationship.academic_context_id.in_(teacher_ctx_ids)
+    )
 
     if academic_context_id:
         try:

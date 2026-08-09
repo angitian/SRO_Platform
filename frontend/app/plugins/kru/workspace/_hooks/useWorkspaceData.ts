@@ -87,7 +87,7 @@ export function useWorkspaceData(courseId: string | null) {
 
   const fetchActualItemCount = useCallback(async (doc: UploadedFile): Promise<number | null> => {
     try {
-      const res = await kruApi.getAssessmentItems(undefined, doc.id, undefined, "exam");
+      const res = await kruApi.getAssessmentItems(undefined, doc.id);
       return (res as any)?.data?.total ?? 0;
     } catch {
       return null;
@@ -244,8 +244,8 @@ export function useWorkspaceData(courseId: string | null) {
     refreshLessonPlans();
   }, [courseId, refreshLessonPlans]);
 
+  const examDocs = documents.filter(d => !!d.metadata?.is_exam || !!d.doc_metadata?.is_exam);
   const lessonDocs = documents.filter(d => !d.metadata?.is_exam && !d.doc_metadata?.is_exam);
-  const examDocs = documents.filter(d => d.metadata?.is_exam || d.doc_metadata?.is_exam);
 
   return {
     course,

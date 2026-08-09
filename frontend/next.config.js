@@ -1,11 +1,24 @@
 const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
+  skipTrailingSlashRedirect: true,
   eslint: {
     ignoreDuringBuilds: true,
   },
   typescript: {
     ignoreBuildErrors: true,
+  },
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, proxy-revalidate" },
+          { key: "Pragma", value: "no-cache" },
+          { key: "Expires", value: "0" },
+        ],
+      },
+    ];
   },
   async rewrites() {
     const backendUrl = process.env.BACKEND_URL || "http://localhost:8000";
@@ -17,7 +30,7 @@ const nextConfig = {
     ];
   },
   experimental: {
-    optimizePackageImports: ["lucide-react", "@radix-ui/react-icons"],
+    optimizePackageImports: ["lucide-react"],
   },
   images: {
     domains: ["localhost"],
@@ -32,7 +45,7 @@ const nextConfig = {
     imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
   },
   env: {
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000",
+    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL ?? "",
     NEXT_PUBLIC_WS_URL: process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8000",
   },
   webpack: (config) => {
@@ -57,16 +70,11 @@ const nextConfig = {
     }
     return config;
   },
-  // Code splitting and performance optimizations
-  modularizeImports: {
-    lucideReact: {
-      transform: "lucide-react/dist/esm/icons/{{kebabCase member}}",
-    },
-  },
   // Enable compression
   compress: true,
   // Production source maps
   productionBrowserSourceMaps: false,
+  allowedDevOrigins: ["*.trycloudflare.com", "*.cloudflareaccess.com"],
 };
 
 module.exports = nextConfig;

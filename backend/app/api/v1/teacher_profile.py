@@ -17,17 +17,52 @@ from plugins.kru.models import Teacher, School
 router = APIRouter()
 
 
-def _build_profile_response(teacher: Teacher, school: Optional[School]) -> TeacherProfileRead:
+def _build_profile_response(
+    teacher: Teacher,
+    school: Optional[School],
+    user: Optional[User] = None
+) -> TeacherProfileRead:
     """Helper to convert Teacher + School into TeacherProfileRead response."""
+    full_name = f"{teacher.first_name} {teacher.last_name}".strip() if teacher.last_name else teacher.first_name
+    if (not full_name or full_name == "ครู ผู้สอน") and user:
+        full_name = str(user.full_name or user.username or "").strip()
+
+    raw_teacher_code = teacher.teacher_code or teacher.employee_id or ""
+    if raw_teacher_code.startswith("USR-"):
+        teacher_code = ""
+    else:
+        teacher_code = raw_teacher_code
+
+    raw_school_code = school.code if (school and school.code) else ""
+    raw_school_name = school.name if school else ""
+
+    if raw_school_code == "UNASSIGNED" or raw_school_code.startswith("SCH-"):
+        school_id = ""
+    else:
+        school_id = raw_school_code
+
+    if raw_school_name.endswith("'s School") or raw_school_name == "ยังไม่ระบุโรงเรียน":
+        school_name = ""
+    else:
+        school_name = raw_school_name
+
+    is_completed = bool(
+        len(school_id) == 10 and
+        school_id.isdigit() and
+        school_name.strip() and
+        full_name.strip()
+    )
+
     return TeacherProfileRead(
         id=teacher.id,
         user_id=teacher.user_id,
-        full_name=f"{teacher.first_name} {teacher.last_name}".strip() if teacher.last_name else teacher.first_name,
-        teacher_code=teacher.teacher_code or teacher.employee_id or "",
-        school_name=school.name if school else "",
-        school_id=school.code if (school and school.code) else "1000000000",
+        full_name=full_name,
+        teacher_code=teacher_code,
+        school_name=school_name,
+        school_id=school_id,
         department=teacher.department,
         academic_rank=teacher.academic_rank,
+        is_profile_completed=is_completed,
         created_at=teacher.created_at,
         updated_at=teacher.updated_at,
     )
@@ -52,25 +87,11 @@ async def get_my_teacher_profile(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session)
 ) -> TeacherProfileRead:
-    """Get current user's teacher profile"""
-    result = await db.execute(
-        select(Teacher).where(
-            Teacher.user_id == uuid.UUID(str(current_user.id)),
-            Teacher.is_active == True
-        )
-    )
-    teacher = result.scalar_one_or_none()
+    """Get current user's teacher profile (auto-creates unassigned profile from user identity if missing)"""
+    from app.api.v1.kru._shared import _get_or_create_school_teacher
 
-    if teacher is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Teacher profile not found. Please create your profile first."
-        )
-
-    school_res = await db.execute(select(School).where(School.id == teacher.school_id))
-    school = school_res.scalar_one_or_none()
-
-    return _build_profile_response(teacher, school)
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    return _build_profile_response(teacher, school, user=current_user)
 
 
 @router.post("/me", response_model=TeacherProfileRead)
@@ -108,8 +129,8 @@ async def create_my_teacher_profile(
         first_name=first_name,
         last_name=last_name,
         email=str(current_user.email),
-        employee_id=profile_data.teacher_code or f"USR-{str(current_user.id)[:8].upper()}",
-        teacher_code=profile_data.teacher_code,
+        employee_id=profile_data.teacher_code or None,
+        teacher_code=profile_data.teacher_code or None,
         department=profile_data.department,
         academic_rank=profile_data.academic_rank,
     )
@@ -118,7 +139,7 @@ async def create_my_teacher_profile(
     await db.commit()
     await db.refresh(new_teacher)
 
-    return _build_profile_response(new_teacher, school)
+    return _build_profile_response(new_teacher, school, user=current_user)
 
 
 @router.put("/me", response_model=TeacherProfileRead)
@@ -152,15 +173,15 @@ async def update_my_teacher_profile(
             first_name=name_parts[0],
             last_name=name_parts[1] if len(name_parts) > 1 else "",
             email=str(current_user.email),
-            employee_id=profile_data.teacher_code or f"USR-{str(current_user.id)[:8].upper()}",
-            teacher_code=profile_data.teacher_code,
+            employee_id=profile_data.teacher_code or None,
+            teacher_code=profile_data.teacher_code or None,
             department=profile_data.department,
             academic_rank=profile_data.academic_rank,
         )
         db.add(new_teacher)
         await db.commit()
         await db.refresh(new_teacher)
-        return _build_profile_response(new_teacher, school)
+        return _build_profile_response(new_teacher, school, user=current_user)
 
     # Update existing teacher
     if profile_data.school_id or profile_data.school_name:
@@ -190,4 +211,4 @@ async def update_my_teacher_profile(
     await db.commit()
     await db.refresh(teacher)
 
-    return _build_profile_response(teacher, school)
+    return _build_profile_response(teacher, school, user=current_user)

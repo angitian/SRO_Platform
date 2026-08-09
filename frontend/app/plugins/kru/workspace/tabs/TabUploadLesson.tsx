@@ -245,12 +245,15 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
                     ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
                     : plan.status === "pending"
                     ? "bg-amber-50 text-amber-600 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
+                    : plan.status === "failed"
+                    ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 border-red-200 dark:border-red-800"
                     : "bg-muted text-muted-foreground border-border"
                 }`}>
                   {plan.status === "verified" ? "✅ ยืนยันแล้ว"
                     : plan.status === "completed" || plan.status === "extracted" ? "🔍 รอยืนยัน"
                     : plan.status === "processing" ? "⏳ กำลังสกัด"
                     : plan.status === "pending" ? "⏳ รอสกัด"
+                    : plan.status === "failed" ? "⚠️ สกัดไม่สำเร็จ"
                     : "📤 อัพโหลดแล้ว"}
                 </span>
                 <button

@@ -81,6 +81,7 @@ class TeacherProfileRead(BaseModel):
     school_id: str
     department: Optional[str]
     academic_rank: Optional[str]
+    is_profile_completed: bool = False
     created_at: datetime
     updated_at: datetime
 

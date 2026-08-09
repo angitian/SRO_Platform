@@ -2,6 +2,7 @@
 // Stores composite_token <-> real_name mappings locally on teacher's device only
 
 import Dexie, { Table } from 'dexie';
+import { extractCanonicalStudentHash } from '@/lib/token-utils';
 
 export interface StudentMapping {
   compositeToken: string;
@@ -36,7 +37,17 @@ export async function saveMappings(mappings: StudentMapping[]): Promise<void> {
 }
 
 export async function getMapping(compositeToken: string): Promise<StudentMapping | undefined> {
-  return await db.mappings.get(compositeToken);
+  const exact = await db.mappings.get(compositeToken);
+  if (exact) return exact;
+
+  const hash = extractCanonicalStudentHash(compositeToken);
+  if (!hash || hash.length < 4) return undefined;
+
+  const all = await db.mappings.toArray();
+  return all.find((m) => {
+    const mHash = extractCanonicalStudentHash(m.compositeToken);
+    return mHash && (mHash.startsWith(hash) || hash.startsWith(mHash));
+  });
 }
 
 export async function getMappingsByClassroom(

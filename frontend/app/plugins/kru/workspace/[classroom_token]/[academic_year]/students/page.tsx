@@ -27,7 +27,9 @@ import {
 } from "@/lib/lookup-matrix";
 import { kruApi } from "@/lib/kru-api";
 import { keyring } from "@/lib/keyring";
-import { postgresApi } from "@/lib/api";
+import { useAuthStore } from "@/lib/store/auth-store";
+import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { resolveStudentName } from "@/lib/decryption-helper";
 import { importAesKey, aesGcmEncrypt, aesGcmDecrypt } from "@/lib/aes-gcm";
 import { generateMasterToken, generateCompositeToken } from "@/lib/token-generator";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
@@ -139,34 +141,13 @@ function StudentsStandalonePageContent() {
   // Delete state
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Teacher ID state
-  const [teacherId, setTeacherId] = useState<string | null>(null);
-
-  // Load teacher profile to get real teacher ID
-  useEffect(() => {
-    async function fetchProfile() {
-      try {
-        const res = await postgresApi.post("/kru/teacher-profile");
-        if (res.data?.id) {
-          setTeacherId(res.data.id);
-          console.log("Teacher ID loaded:", res.data.id);
-        }
-      } catch (err) {
-        console.error("Failed to load teacher profile:", err);
-      }
-    }
-    fetchProfile();
-  }, []);
+  // Teacher ID state from auth store
+  const { user } = useAuthStore();
+  const teacherId = getEffectiveTeacherId(user);
 
   const hasKey = useMemo(() => {
-    if (!teacherId) {
-      console.log("No teacherId yet");
-      return false;
-    }
-    const hasKeys = keyring.hasKeys(teacherId);
-    const availableVersions = keyring.getAllAvailableVersions(teacherId);
-    console.log("TeacherId:", teacherId, "Has keys:", hasKeys, "Available versions:", availableVersions);
-    return hasKeys;
+    if (!teacherId) return false;
+    return keyring.hasKeys(teacherId) || keyring.getAllAvailableVersions(teacherId).length > 0;
   }, [teacherId]);
 
   // Fetch and decrypt students
@@ -186,78 +167,27 @@ function StudentsStandalonePageContent() {
         created_at: string;
       }> = (res as any)?.data?.items || (res as any)?.items || [];
 
-      if (!teacherId || !hasKey) {
-        setStudents(
-          items.map((s) => ({
+      const decrypted: DisplayStudent[] = await Promise.all(
+        items.map(async (s) => {
+          const resolved = await resolveStudentName(s, teacherId);
+          return {
             id: s.id,
             anonymized_id: s.anonymized_id,
-            realName: "",
+            realName: resolved.realName,
             classroom: s.classroom,
             grade_level: s.grade_level,
             encryption_key_version: s.encryption_key_version,
-            decryptError: true,
-          }))
-        );
-        setLoading(false);
-        return;
-      }
-
-      const decrypted: DisplayStudent[] = await Promise.all(
-        items.map(async (s) => {
-          if (!s.encrypted_name) {
-            console.log("Student", s.anonymized_id, "has no encrypted_name");
-            return {
-              id: s.id,
-              anonymized_id: s.anonymized_id,
-              realName: "",
-              classroom: s.classroom,
-              grade_level: s.grade_level,
-              encryption_key_version: s.encryption_key_version,
-              decryptError: false,
-            };
-          }
-          try {
-            console.log("Decrypting student", s.anonymized_id, "with version", s.encryption_key_version);
-            // Use fallback mechanism to try target version first, then other available versions
-            const keyData = keyring.getKeyWithFallback(teacherId, s.encryption_key_version);
-            if (!keyData) {
-              console.error("No keys available for teacher", teacherId);
-              throw new Error("No keys available");
-            }
-            console.log("Using key version:", keyData.version);
-            const cryptoKey = await importAesKey(keyData.key);
-            const realName = await aesGcmDecrypt(s.encrypted_name, cryptoKey);
-            console.log("Successfully decrypted:", s.anonymized_id, "->", realName);
-            return {
-              id: s.id,
-              anonymized_id: s.anonymized_id,
-              realName,
-              classroom: s.classroom,
-              grade_level: s.grade_level,
-              encryption_key_version: keyData.version, // Update to actual version used
-              decryptError: false,
-            };
-          } catch (err) {
-            console.error("Failed to decrypt student", s.anonymized_id, ":", err);
-            return {
-              id: s.id,
-              anonymized_id: s.anonymized_id,
-              realName: "",
-              classroom: s.classroom,
-              grade_level: s.grade_level,
-              encryption_key_version: s.encryption_key_version,
-              decryptError: true,
-            };
-          }
+            decryptError: !resolved.isDecrypted,
+          };
         })
       );
       setStudents(decrypted);
     } catch (err: any) {
-      setError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
+      setError(err.message || "ไม่สามารถโหลดข้อมูลนักเรียนได้");
     } finally {
       setLoading(false);
     }
-  }, [classroomToken, hasKey, teacherId]);
+  }, [classroomToken, teacherId]);
 
   useEffect(() => {
     loadStudents();
@@ -275,21 +205,20 @@ function StudentsStandalonePageContent() {
   };
 
   const handleSaveEdit = async (student: DisplayStudent) => {
-    if (!hasKey || !teacherId || !editName.trim()) {
-      handleCancelEdit();
-      return;
-    }
-    const latestKey = keyring.getLatestKey(teacherId);
-    if (!latestKey) {
+    if (!editName.trim()) {
       handleCancelEdit();
       return;
     }
     setSaving(true);
     try {
-      const cryptoKey = await importAesKey(latestKey.key);
-      const encrypted_name = await aesGcmEncrypt(editName.trim(), cryptoKey);
-
-      await kruApi.updateStudent(student.id, { encrypted_name });
+      if (teacherId) {
+        const latestKey = keyring.getLatestKey(teacherId) || keyring.getKeyWithFallback(teacherId, 1);
+        if (latestKey?.key) {
+          const cryptoKey = await importAesKey(latestKey.key);
+          const encrypted_name = await aesGcmEncrypt(editName.trim(), cryptoKey);
+          await kruApi.updateStudent(student.id, { encrypted_name });
+        }
+      }
 
       setStudents((prev) =>
         prev.map((s) =>
@@ -302,7 +231,7 @@ function StudentsStandalonePageContent() {
       const mapping: StudentMapping = {
         compositeToken: student.anonymized_id,
         realName: editName.trim(),
-        masterToken: student.anonymized_id.split("-").slice(0, 2).join("-"),
+        masterToken: student.anonymized_id ? student.anonymized_id.split("-").slice(0, 2).join("-") : "",
         gradeLevel: student.grade_level,
         classroom: student.classroom,
         academicYear,
@@ -557,10 +486,10 @@ function StudentsStandalonePageContent() {
                             autoFocus
                             disabled={saving}
                           />
-                        ) : s.decryptError ? (
-                          <span className="text-xs text-red-500">ถอดรหัสไม่ได้</span>
-                        ) : (
+                        ) : s.realName ? (
                           <span className="font-medium text-foreground">{s.realName}</span>
+                        ) : (
+                          <span className="text-xs text-amber-600 dark:text-amber-400 font-mono" title="กดปุ่มดินสอเพื่อระบุชื่อนักเรียน">{s.anonymized_id || "ระบุชื่อนักเรียน"}</span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-mono text-xs text-indigo-600 dark:text-indigo-400">{s.anonymized_id}</td>

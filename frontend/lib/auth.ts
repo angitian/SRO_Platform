@@ -1,6 +1,6 @@
 // Authentication utilities for SRO App Frontend
 
-const API_BASE = `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"}/api/v1`;
+const API_BASE = `${process.env.NEXT_PUBLIC_API_URL || ""}/api/v1`;
 
 export interface AuthUser {
   id: string;
@@ -51,6 +51,8 @@ export function saveAuthData(data: AuthResponse): void {
   setToken(data.access_token);
   localStorage.setItem("sro_refresh_token", data.refresh_token);
   localStorage.setItem("sro_user", JSON.stringify(data.user));
+  // Clear any stale API cache from previous session
+  import("./api").then((m) => m.clearApiCache()).catch(() => {});
 }
 
 export function clearAuthData(): void {
@@ -98,3 +100,15 @@ export async function registerApi(
   if (!res.ok) throw new Error(data.error || data.detail || "Registration failed");
   return data as AuthResponse;
 }
+
+export async function googleLoginApi(credential: string): Promise<AuthResponse> {
+  const res = await fetch(`${API_BASE}/auth/google`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ credential }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || data.detail || "Google login failed");
+  return data as AuthResponse;
+}
+

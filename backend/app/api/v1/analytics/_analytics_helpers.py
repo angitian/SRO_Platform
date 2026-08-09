@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from plugins.kru.models import (
     StudentPerformance, LessonPlan,
+    ScoreAnalysisReport, AcademicContext,
 )
 
 logger = logging.getLogger(__name__)
@@ -335,3 +336,65 @@ def _parse_classrooms(classrooms: Optional[str]) -> List[str]:
     if not classrooms:
         return []
     return [c.strip() for c in classrooms.split(",") if c.strip()]
+
+
+async def _resolve_course_classrooms(db: AsyncSession, course_id: UUID) -> tuple:
+    """Resolve a course_id to (lp_ids, classroom_tokens) for matching StudentPerformance records.
+
+    Handles both AcademicContext IDs and LessonPlan IDs.
+    Returns:
+        (lesson_plan_ids: List[UUID], classroom_tokens: List[str])
+    """
+    # Try as AcademicContext first
+    ac_res = await db.execute(
+        select(AcademicContext).where(AcademicContext.id == course_id)
+    )
+    ac = ac_res.scalar_one_or_none()
+
+    if ac:
+        # Get all lesson plan IDs under this context
+        lp_res = await db.execute(
+            select(LessonPlan.id).where(
+                (LessonPlan.academic_context_id == ac.id) & (LessonPlan.is_active == True)
+            )
+        )
+        lp_ids = [r[0] for r in lp_res.all()]
+
+        # Get classroom tokens from ScoreAnalysisReport linked to this context
+        sar_res = await db.execute(
+            select(ScoreAnalysisReport.classroom_name).where(
+                (ScoreAnalysisReport.academic_context_id == ac.id)
+                & (ScoreAnalysisReport.is_active == True)
+                & (ScoreAnalysisReport.classroom_name.isnot(None))
+            ).distinct()
+        )
+        classroom_tokens = [r[0] for r in sar_res.all() if r[0]]
+        return lp_ids, classroom_tokens
+
+    # Try as LessonPlan
+    lp_res = await db.execute(
+        select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True))
+    )
+    lp = lp_res.scalar_one_or_none()
+    if lp:
+        # Get sibling lesson plans under same academic context
+        sibling_res = await db.execute(
+            select(LessonPlan.id).where(
+                (LessonPlan.academic_context_id == lp.academic_context_id)
+                & (LessonPlan.is_active == True)
+            )
+        )
+        lp_ids = [r[0] for r in sibling_res.all()]
+
+        # Get classroom tokens from ScoreAnalysisReport under same context
+        sar_res = await db.execute(
+            select(ScoreAnalysisReport.classroom_name).where(
+                (ScoreAnalysisReport.academic_context_id == lp.academic_context_id)
+                & (ScoreAnalysisReport.is_active == True)
+                & (ScoreAnalysisReport.classroom_name.isnot(None))
+            ).distinct()
+        )
+        classroom_tokens = [r[0] for r in sar_res.all() if r[0]]
+        return lp_ids, classroom_tokens
+
+    return [], []

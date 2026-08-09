@@ -146,8 +146,14 @@ export const kruApi = {
       params: classrooms?.length ? { classrooms: classrooms.join(",") } : {},
     }),
 
-  getBloomHeatmap: (courseId: string) =>
-    postgresApi.get(`/analytics/bloom-heatmap/${courseId}`),
+  getBloomHeatmap: (courseId: string, classrooms?: string[], dimension?: string, bloomDomain?: string) =>
+    postgresApi.get(`/analytics/bloom-heatmap/${courseId}`, {
+      params: {
+        ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
+        ...(dimension ? { dimension } : {}),
+        ...(bloomDomain ? { bloom_domain: bloomDomain } : {}),
+      },
+    }),
 
   getCurriculumAlignment: (courseId: string) =>
     postgresApi.get(`/analytics/curriculum-alignment/${courseId}`),
@@ -194,11 +200,12 @@ export const kruApi = {
       },
     }),
 
-  getBloomCohort: (courseId: string, classrooms?: string[], dimension?: string) =>
+  getBloomCohort: (courseId: string, classrooms?: string[], dimension?: string, bloomDomain?: string) =>
     postgresApi.get(`/analytics/bloom-cohort/${courseId}`, {
       params: {
         ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
         ...(dimension ? { dimension } : {}),
+        ...(bloomDomain ? { bloom_domain: bloomDomain } : {}),
       },
     }),
 
@@ -218,11 +225,21 @@ export const kruApi = {
       },
     }),
 
-  getHakeGain: (courseId: string, classrooms?: string[], dimension?: string) =>
+  getHakeGain: (
+    courseId: string,
+    classrooms?: string[],
+    dimension?: string,
+    subjectId?: string,
+    preExamSetId?: string,
+    postExamSetId?: string,
+  ) =>
     postgresApi.get(`/analytics/hake-gain/${courseId}`, {
       params: {
         ...(classrooms?.length ? { classrooms: classrooms.join(",") } : {}),
         ...(dimension ? { dimension } : {}),
+        ...(subjectId ? { subject_id: subjectId } : {}),
+        ...(preExamSetId ? { pre_exam_set_id: preExamSetId } : {}),
+        ...(postExamSetId ? { post_exam_set_id: postExamSetId } : {}),
       },
     }),
 
@@ -249,6 +266,11 @@ export const kruApi = {
   getOBECIndicators: (subject: string, grade: string, year?: number, search?: string, strand?: string) =>
     postgresApi.get('curriculum/obec/indicators', {
       params: { subject, grade, year, search, strand },
+    }),
+
+  getOBECIndicatorsByIds: (indicatorIds: string[]) =>
+    postgresApi.get('curriculum/obec/indicators', {
+      params: { indicator_ids: indicatorIds.join(",") },
     }),
 
   getOBECStrands: (subject: string, grade: string, year?: number) =>
@@ -298,7 +320,7 @@ export const kruApi = {
 
   // ── Document upload ──
   uploadDocument: (formData: FormData) =>
-    postgresApi.post('documents/upload/', formData, {
+    postgresApi.post('documents/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
 
@@ -363,9 +385,9 @@ export const kruApi = {
     postgresApi.delete(`kru/academic-contexts/${id}`),
 
   // ── Students (encrypted) ──
-  getStudentsByClassroom: (classroomId: string) =>
+  getStudentsByClassroom: (classroomNameOrId: string) =>
     postgresApi.get('kru/students', {
-      params: { classroom_id: classroomId },
+      params: { classroom_name: classroomNameOrId },
     }),
 
   updateStudent: (id: string, payload: { encrypted_name?: string; encrypted_student_id?: string }) =>
@@ -405,7 +427,11 @@ export const kruApi = {
   // ── Lesson plans ──
   getLessonPlans: (academicContextId?: string) =>
     postgresApi.get('kru/lesson-plans', {
-      params: academicContextId ? { academic_context_id: academicContextId } : undefined,
+      params: {
+        ...(academicContextId ? { academic_context_id: academicContextId } : {}),
+        _t: Date.now(),
+      },
+      headers: { 'X-Cache': 'false' },
     }),
 
   // ── Assessment items ──
@@ -416,7 +442,9 @@ export const kruApi = {
         ...(documentId ? { document_id: documentId } : {}),
         ...(academicContextId ? { academic_context_id: academicContextId } : {}),
         ...(sourceType ? { source_type: sourceType } : {}),
+        _t: Date.now(),
       },
+      headers: { 'X-Cache': 'false' },
     }),
 
 
@@ -445,13 +473,18 @@ export const kruApi = {
   // ── Learning objectives ──
   getLearningObjectives: (lessonPlanId?: string) =>
     postgresApi.get('kru/learning-objectives', {
-      params: lessonPlanId ? { lesson_plan_id: lessonPlanId } : undefined,
+      params: {
+        ...(lessonPlanId ? { lesson_plan_id: lessonPlanId } : {}),
+        _t: Date.now(),
+      },
+      headers: { 'X-Cache': 'false' },
     }),
 
   // ── Documents ──
-  getDocuments: (projectId?: string, size?: number) =>
-    postgresApi.get('documents/', {
-      params: { ...(projectId && typeof projectId === 'string' ? { project_id: projectId } : {}), ...(size ? { size } : {}) },
+  getDocuments: (projectId?: string, size?: number, isExam?: boolean) =>
+    postgresApi.get('documents', {
+      params: { ...(projectId && typeof projectId === 'string' ? { project_id: projectId } : {}), ...(size ? { size } : {}), ...(isExam !== undefined ? { is_exam: isExam } : {}), _t: Date.now() },
+      headers: { 'X-Cache': 'false' },
     }),
 
   deleteDocument: (id: string) =>

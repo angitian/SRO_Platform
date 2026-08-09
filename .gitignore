@@ -134,3 +134,8 @@ master bp/
 # OBEC temp files
 obec/*.md
 obec/*.txt
+
+# Local auth & client secrets
+_login.json
+client_secret_*.json
+

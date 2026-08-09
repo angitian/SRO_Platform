@@ -14,10 +14,13 @@ from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
+from app.api.dependencies.rbac import _inject_user_context
 from app.models.user import User
 from app.models.document import Document
+from app.models.project import Project
 from plugins.kru.models import (
     ExamBatch, AssessmentItem, ScoreAnalysisReport, LessonPlan,
+    AcademicContext,
 )
 from ._shared import _get_or_create_teacher
 
@@ -27,6 +30,7 @@ from app.services.score_extractor import (
     extract_scores_with_overrides,
     decrypt_student_name,
     clean_name,
+    _resolve_key_for_student,
 )
 from app.services.score_analytics import (
     run_full_analytics,
@@ -55,6 +59,7 @@ async def list_exam_batches(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """List completed exam batches with their assessment items for score mapping."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     # ExamBatch.teacher_id stores User.id; teacher.user_id is the same User.id
@@ -68,11 +73,30 @@ async def list_exam_batches(
     if course_id:
         try:
             ctx_uuid = UUID(course_id)
-            # Join through LessonPlan to filter by academic_context_id
-            q = q.join(LessonPlan, ExamBatch.lesson_plan_id == LessonPlan.id, isouter=True).where(
+            # Look up the AcademicContext's project_id for Document-based matching
+            ctx_res = await db.execute(
+                select(AcademicContext.project_id).where(AcademicContext.id == ctx_uuid)
+            )
+            ctx_project_id = ctx_res.scalar()
+
+            # Match batches linked via LessonPlan.academic_context_id
+            # OR via Document.project_id (documents uploaded to the course's project)
+            # OR unlinked batches (no lesson_plan_id AND no document_id)
+            q = q.join(
+                LessonPlan, ExamBatch.lesson_plan_id == LessonPlan.id, isouter=True
+            ).join(
+                Document, ExamBatch.document_id == Document.id, isouter=True
+            ).where(
                 or_(
                     LessonPlan.academic_context_id == ctx_uuid,
-                    ExamBatch.lesson_plan_id.is_(None),
+                    and_(
+                        Document.project_id.is_not(None),
+                        Document.project_id == ctx_project_id,
+                    ),
+                    and_(
+                        ExamBatch.lesson_plan_id.is_(None),
+                        ExamBatch.document_id.is_(None),
+                    ),
                 )
             )
         except (ValueError, TypeError):
@@ -136,11 +160,32 @@ async def list_exam_batches(
     return {"items": items, "total": len(items)}
 
 
+def _build_keyring(
+    encryption_keys: Optional[str],
+    encryption_key: Optional[str],
+) -> Dict[int, str]:
+    """Build a keyring dict from either encryption_keys JSON or single encryption_key.
+
+    encryption_keys: JSON string mapping version (as string) → base64 key.
+    encryption_key: Single base64 key string (legacy, treated as version 1).
+    """
+    if encryption_keys:
+        try:
+            raw = json.loads(encryption_keys)
+            return {int(k): v for k, v in raw.items()}
+        except (json.JSONDecodeError, ValueError, TypeError) as e:
+            logger.warning("Failed to parse encryption_keys: %s", e)
+    if encryption_key:
+        return {1: encryption_key}
+    return {}
+
+
 @router.post("/scores/preview")
 async def preview_scores(
     file: UploadFile = File(...),
     classroom_id: str = Form(...),
-    encryption_key: str = Form(...),
+    encryption_key: Optional[str] = Form(None),
+    encryption_keys: Optional[str] = Form(None),
     assessment_id: Optional[str] = Form(None),
     exam_batch_id: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
@@ -151,8 +196,13 @@ async def preview_scores(
     Returns detected columns, matched students with confidence, unmatched rows.
     If exam_batch_id is provided, also returns assessment items and suggested column mappings.
     """
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
     students = await _get_classroom_students(db, teacher, classroom_id)
+
+    keyring = _build_keyring(encryption_keys, encryption_key)
+    if not keyring:
+        raise HTTPException(status_code=400, detail="No encryption key provided")
 
     file_bytes = await file.read()
     df, columns = await run_in_threadpool(parse_score_file, file_bytes, file.filename or "scores.xlsx")
@@ -160,16 +210,19 @@ async def preview_scores(
     if df.empty:
         raise HTTPException(status_code=400, detail="File has no data")
 
-    match_result = await run_in_threadpool(match_students, df, columns, students, encryption_key)
+    match_result = await run_in_threadpool(match_students, df, columns, students, keyring)
 
     # Build db_students list for the frontend override dropdown
     db_students_for_ui = []
     for s in students:
-        raw_name = decrypt_student_name(s.get("encrypted_name", ""), encryption_key)
+        key_b64 = _resolve_key_for_student(s, keyring)
+        raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
+        anon_id = s.get("anonymized_id", "")
+        display_name = raw_name if raw_name else f"นักเรียน ({anon_id})" if anon_id else f"นักเรียน ({s['id'][:8]})"
         db_students_for_ui.append({
             "id": s["id"],
-            "anonymized_id": s.get("anonymized_id", ""),
-            "name": raw_name or clean_name(raw_name),
+            "anonymized_id": anon_id,
+            "name": display_name,
         })
 
     # Fetch exam batch items and suggest column mappings
@@ -198,7 +251,8 @@ async def preview_scores(
 async def upload_scores(
     file: UploadFile = File(...),
     classroom_id: str = Form(...),
-    encryption_key: str = Form(...),
+    encryption_key: Optional[str] = Form(None),
+    encryption_keys: Optional[str] = Form(None),
     assessment_id: Optional[str] = Form(None),
     exam_batch_id: Optional[str] = Form(None),
     mapping_overrides: Optional[str] = Form(None),
@@ -218,8 +272,13 @@ async def upload_scores(
     assessment_type: e.g. เก็บคะแนน, สอบกลางภาค, สอบปลายภาค, Pre-test, Post-test
     exam_date: ISO date string e.g. 2026-07-16
     """
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
     students = await _get_classroom_students(db, teacher, classroom_id)
+
+    keyring = _build_keyring(encryption_keys, encryption_key)
+    if not keyring:
+        raise HTTPException(status_code=400, detail="No encryption key provided")
 
     overrides: Dict[str, str] = {}
     if mapping_overrides:
@@ -247,7 +306,7 @@ async def upload_scores(
 
     records = await run_in_threadpool(
         extract_scores_with_overrides,
-        df, columns, overrides, students, encryption_key,
+        df, columns, overrides, students, keyring,
         item_column_mappings=icm if icm else None,
         assessment_items=assessment_items if assessment_items else None,
     )
@@ -256,27 +315,65 @@ async def upload_scores(
         raise HTTPException(status_code=400, detail="Could not match any students. Please check the mapping.")
 
     now = datetime.now(timezone.utc)
+    # Use exam_date as assessment_date if provided, so Pre-test/Post-test create separate records
+    if exam_date:
+        try:
+            parsed = datetime.fromisoformat(exam_date)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            now = parsed
+        except Exception:
+            pass
     saved_count = len(records)
     classroom_token = records[0]["classroom"] if records else ""
     grade_level = records[0].get("grade_level") if records else 0
     academic_year_val = academic_year or ""
 
+    # Resolve academic_context_id to a lesson_plan_id for linking total scores to the course
+    resolved_lp_id: Optional[str] = None
+    if academic_context_id:
+        try:
+            ctx_uuid = UUID(academic_context_id)
+            lp_res = await db.execute(
+                select(LessonPlan.id).where(
+                    and_(
+                        LessonPlan.academic_context_id == ctx_uuid,
+                        LessonPlan.is_active == True,
+                    )
+                ).limit(1)
+            )
+            lp_row = lp_res.scalar_one_or_none()
+            if lp_row:
+                resolved_lp_id = str(lp_row)
+        except Exception as e:
+            logger.warning(f"Failed to resolve lesson_plan_id from academic_context_id: {e}")
+
     item_lp_map: Dict[str, Optional[str]] = {}
+    item_lo_map: Dict[str, Optional[str]] = {}
     if assessment_items:
         for ai in assessment_items:
             item_lp_map[str(ai["id"])] = ai.get("lesson_plan_id")
+            item_lo_map[str(ai["id"])] = ai.get("learning_objective_id")
 
     for r in records:
         pct = (r["total_score"] / r["max_score"] * 100) if r["max_score"] > 0 else 0
         perf_level = _calc_performance_level(pct)
-        composite_token = f"STD-{r['anonymized_id'][:8]}-G{grade_level}-C{classroom_token}-Y{academic_year_val}"
+        raw_anon = r['anonymized_id'] or ""
+        # Strip leading 'STD-V2-' or 'STD-' prefix to avoid STD-STD-... or STD-V2-... in composite
+        if raw_anon.startswith("STD-V2-"):
+            raw_anon = raw_anon[7:]
+        elif raw_anon.startswith("STD-"):
+            raw_anon = raw_anon[4:]
+        composite_token = f"STD-{raw_anon[:8]}-G{grade_level}-C{classroom_token}-Y{academic_year_val}"
 
         await _upsert_total_score(
-            db, r, pct, perf_level, composite_token, classroom_token, grade_level, academic_year_val, now
+            db, r, pct, perf_level, composite_token, classroom_token, grade_level, academic_year_val, now,
+            lesson_plan_id=resolved_lp_id,
         )
 
         await _upsert_item_scores(
-            db, r, item_lp_map, composite_token, classroom_token, grade_level, academic_year_val, now
+            db, r, item_lp_map, composite_token, classroom_token, grade_level, academic_year_val, now,
+            item_lo_map=item_lo_map,
         )
 
     await db.commit()
@@ -371,6 +468,7 @@ async def list_report_cards(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """List active score analysis report cards with optional filters."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     q = select(ScoreAnalysisReport).where(
@@ -434,6 +532,7 @@ async def get_report_card(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Get a single score analysis report card with full analytics data."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     try:
@@ -507,6 +606,7 @@ async def download_report_card(
     db: AsyncSession = Depends(get_database_session),
 ) -> StreamingResponse:
     """Download a score analysis report card as Excel, PDF, or Word (docx)."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     try:
@@ -618,6 +718,7 @@ async def generate_ai_diagnostic_endpoint(
     """Generate AI-powered diagnostic insights for a score analysis report using Gemini LLM."""
     from app.services.ai_diagnostic import generate_ai_diagnostic as _generate
 
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     try:
@@ -674,6 +775,7 @@ async def get_cached_ai_diagnostic(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Get cached AI diagnostic result for a score analysis report."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     try:
@@ -704,6 +806,7 @@ async def delete_report_card(
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """Soft-delete a score analysis report card (sets is_active=False)."""
+    await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
 
     try:

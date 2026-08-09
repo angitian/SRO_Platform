@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, and_, delete
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
@@ -247,7 +247,7 @@ async def bulk_create_students(
         })
 
     await db.execute(
-        sqlite_insert(Student).values(rows).on_conflict_do_nothing()
+        pg_insert(Student).values(rows).on_conflict_do_nothing()
     )
     await db.commit()
 
@@ -256,41 +256,74 @@ async def bulk_create_students(
 
 @router.get("/students")
 async def list_students(
-    classroom_id: str = Query(..., description="Classroom UUID"),
+    classroom_id: Optional[str] = Query(None, description="Classroom UUID"),
+    classroom_name: Optional[str] = Query(None, description="Classroom name token, e.g. ป.2/1"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
     """List active students for a given classroom (encrypted data for client-side decryption)."""
     school, teacher = await _get_or_create_school_teacher(db, current_user)
 
-    try:
-        cid = uuid.UUID(classroom_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid classroom_id")
-
-    cls_res = await db.execute(
-        select(Classroom).where(
-            and_(
-                Classroom.id == cid,
-                Classroom.teacher_id == teacher.id,
-                Classroom.is_active == True,
+    # Resolve classroom by UUID or by name/token
+    target_name = classroom_name
+    classroom = None
+    if classroom_id:
+        try:
+            cid = uuid.UUID(classroom_id)
+            cls_res = await db.execute(
+                select(Classroom).where(
+                    and_(
+                        Classroom.id == cid,
+                        Classroom.teacher_id == teacher.id,
+                        Classroom.is_active == True,
+                    )
+                )
             )
+            classroom = cls_res.scalar_one_or_none()
+        except ValueError:
+            # classroom_id is a name/token (e.g. "CU.2/1" or "ป.2/1")
+            target_name = classroom_id
+
+    if not classroom and target_name:
+        cls_res = await db.execute(
+            select(Classroom).where(
+                and_(
+                    Classroom.name == target_name,
+                    Classroom.teacher_id == teacher.id,
+                    Classroom.is_active == True,
+                )
+            ).limit(1)
         )
-    )
-    classroom = cls_res.scalar_one_or_none()
-    if not classroom:
-        return {"items": []}
+        classroom = cls_res.scalar_one_or_none()
+
+    # Query students by classroom name if found, else fallback to all active students for teacher
+    cls_filter_name = classroom.name if classroom else (target_name if target_name and not target_name.startswith(("http", "23", "15")) else None)
+    
+    query_conditions = [
+        Student.teacher_id == teacher.id,
+        Student.school_id == school.id,
+        Student.is_active == True,
+    ]
+    if cls_filter_name:
+        query_conditions.append(Student.classroom == cls_filter_name)
 
     result = await db.execute(
-        select(Student).where(
-            and_(
-                Student.classroom == classroom.name,
-                Student.teacher_id == teacher.id,
-                Student.is_active == True,
-            )
-        ).order_by(Student.created_at.desc())
+        select(Student).where(and_(*query_conditions)).order_by(Student.created_at.desc())
     )
     students = result.scalars().all()
+
+    # Fallback: If filtered query returned 0 students, fetch all active students for teacher
+    if not students and cls_filter_name:
+        fallback_res = await db.execute(
+            select(Student).where(
+                and_(
+                    Student.teacher_id == teacher.id,
+                    Student.school_id == school.id,
+                    Student.is_active == True,
+                )
+            ).order_by(Student.created_at.desc())
+        )
+        students = fallback_res.scalars().all()
 
     return {
         "items": [

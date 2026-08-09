@@ -8,6 +8,7 @@ import { WebVitalsReporter } from "@/lib/performance/web-vitals";
 import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { FontSizeProvider } from "@/lib/accessibility/font-size-provider";
 import { AppShell } from "@/components/layout/app-shell";
+import { GoogleAuthProvider } from "@/components/providers/google-auth-provider";
 
 const prompt = Prompt({
   subsets: ["latin", "thai"],
@@ -46,7 +47,9 @@ export default function RootLayout({
         <SkipNavigation />
         <LocaleProvider>
           <FontSizeProvider>
-            <AppShell>{children}</AppShell>
+            <GoogleAuthProvider>
+              <AppShell>{children}</AppShell>
+            </GoogleAuthProvider>
           </FontSizeProvider>
         </LocaleProvider>
         <WebVitalsReporter />

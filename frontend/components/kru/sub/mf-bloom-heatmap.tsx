@@ -38,25 +38,37 @@ export function MfBloomHeatmap({ courseId, filter }: MfBloomHeatmapProps) {
   const dimension = filter?.dimension || "classroom";
 
   const [bloomDomain, setBloomDomain] = useState<BloomDomain>("cognitive");
-  const [heatmapData, setHeatmapData] = useState<Array<{ level: string; count: number }>>([]);
+  const [heatmapData, setHeatmapData] = useState<Array<Record<string, any>>>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!courseId) return;
     let cancelled = false;
     setLoading(true);
-    kruApi.getBloomHeatmap(courseId, classroomTokens, dimension)
-      .then((res) => { if (!cancelled) setHeatmapData((res as any)?.data || []); })
+    kruApi.getBloomHeatmap(courseId, classroomTokens, dimension, bloomDomain)
+      .then((res) => {
+        if (!cancelled) {
+          const body = (res as any)?.data;
+          const arr = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
+          setHeatmapData(arr);
+        }
+      })
       .catch(() => { if (!cancelled) setHeatmapData([]); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [courseId, classroomKey, dimension]);
+  }, [courseId, classroomKey, dimension, bloomDomain]);
 
-  const bloomRows = heatmapData.map((h) => ({
-    level: h.level,
-    count: h.count,
-    difficulty: Math.min(Math.ceil(h.count / 3), 5),
-  }));
+  const bloomRows = heatmapData.map((h) => {
+    const values = Object.entries(h)
+      .filter(([k]) => k !== "level")
+      .map(([, v]) => Number(v) || 0);
+    const avg = values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0;
+    return {
+      level: h.level,
+      count: avg,
+      difficulty: Math.min(Math.ceil(avg / 20), 5),
+    };
+  });
 
   return (
     <div className="bg-card border border-border rounded-2xl p-5 shadow-sm">

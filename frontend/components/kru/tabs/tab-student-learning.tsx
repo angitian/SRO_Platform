@@ -33,6 +33,8 @@ interface HakeRow {
   pre: number;
   post: number;
   gain: number;
+  encrypted_name?: string | null;
+  encryption_key_version?: number;
 }
 
 interface TabStudentLearningProps {
@@ -47,7 +49,7 @@ export function TabStudentLearning({ courseId = "", filter }: TabStudentLearning
   const classroomKey = classroomTokens.join(",");
   const dimension = filter?.dimension || "classroom";
 
-  const [heatmapData, setHeatmapData] = useState<Array<{ level: string; count: number }>>([]);
+  const [heatmapData, setHeatmapData] = useState<Array<Record<string, any>>>([]);
   const [weeklyData, setWeeklyData] = useState<{ weeks: string[]; classrooms: string[]; data: any[] }>({ weeks: [], classrooms: [], data: [] });
   const [bloomCohort, setBloomCohort] = useState<{ classrooms: string[]; data: any[] }>({ classrooms: [], data: [] });
   const [redZone, setRedZone] = useState<RedZoneRow[]>([]);
@@ -65,7 +67,12 @@ export function TabStudentLearning({ courseId = "", filter }: TabStudentLearning
     if (!courseId) return;
 
     setLoadingHeat(true);
-    try { const res = await kruApi.getBloomHeatmap(courseId); setHeatmapData((res as any)?.data || []); }
+    try {
+      const res = await kruApi.getBloomHeatmap(courseId, classroomTokens, dimension, bloomDomain);
+      const body = (res as any)?.data;
+      const arr = Array.isArray(body?.data) ? body.data : (Array.isArray(body) ? body : []);
+      setHeatmapData(arr);
+    }
     catch { setHeatmapData([]); } finally { setLoadingHeat(false); }
 
     setLoadingWeekly(true);
@@ -78,7 +85,7 @@ export function TabStudentLearning({ courseId = "", filter }: TabStudentLearning
 
     setLoadingCohort(true);
     try {
-      const res = await kruApi.getBloomCohort(courseId, classroomTokens, dimension);
+      const res = await kruApi.getBloomCohort(courseId, classroomTokens, dimension, bloomDomain);
       const d = (res as any)?.data || {};
       setBloomCohort({ classrooms: d.classrooms || [], data: d.data || [] });
     } catch { setBloomCohort({ classrooms: [], data: [] }); }
@@ -95,15 +102,21 @@ export function TabStudentLearning({ courseId = "", filter }: TabStudentLearning
     setLoadingHake(true);
     try { const res = await kruApi.getHakeGain(courseId, classroomTokens, dimension); setHakeData((res as any)?.data?.data || []); }
     catch { setHakeData([]); } finally { setLoadingHake(false); }
-  }, [courseId, classroomKey, dimension]);
+  }, [courseId, classroomKey, dimension, bloomDomain]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
-  const bloomRows = heatmapData.map((h) => ({
-    level: h.level,
-    count: h.count,
-    difficulty: Math.min(Math.ceil(h.count / 3), 5),
-  }));
+  const bloomRows = heatmapData.map((h) => {
+    const values = Object.entries(h)
+      .filter(([k]) => k !== "level")
+      .map(([, v]) => Number(v) || 0);
+    const avg = values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0;
+    return {
+      level: h.level,
+      count: avg,
+      difficulty: Math.min(Math.ceil(avg / 20), 5),
+    };
+  });
 
   return (
     <div className="space-y-5">
@@ -112,7 +125,7 @@ export function TabStudentLearning({ courseId = "", filter }: TabStudentLearning
       <BloomCohortChart data={bloomCohort.data} classrooms={bloomCohort.classrooms} loading={loadingCohort} />
       <RemediationGroups groups={remediationGroups} loading={loadingRemediation} />
       <RedZoneTable rows={redZone} loading={loadingRedZone} />
-      <HakeGainChart data={hakeData} loading={loadingHake} />
+      <HakeGainChart data={hakeData} loading={loadingHake} courseId={courseId} classroomTokens={classroomTokens} />
     </div>
   );
 }
