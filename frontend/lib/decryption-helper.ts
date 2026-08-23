@@ -3,7 +3,7 @@
  */
 
 import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmDecrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
 import { getMapping, getAllMappings } from "@/lib/lookup-matrix";
 import {
   extractCanonicalStudentHash,

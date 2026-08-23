@@ -20,13 +20,7 @@ export default function KeyManagementPage() {
 
   const fetchUserRole = async () => {
     try {
-      const token = localStorage.getItem("sro_access_token");
-      if (!token) {
-        setUserRole("viewer");
-        setLoading(false);
-        return;
-      }
-
+      // Phase 2.1: token is in httpOnly cookie; postgresApi sends it via withCredentials.
       const response = await postgresApi.get("/auth/me");
       console.log("Auth response:", response.data);
       

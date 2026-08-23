@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { kruApi } from "@/lib/kru-api";
 import { keyring } from "@/lib/keyring";
 import { postgresApi } from "@/lib/api";
-import { importAesKey, aesGcmEncrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmEncrypt } from "@/lib/encryption";
 import { generateMasterToken, generateCompositeToken } from "@/lib/token-generator";
 import { saveMappings, StudentMapping } from "@/lib/lookup-matrix";
 import type { BulkStudentItem } from "@/lib/kru-api";

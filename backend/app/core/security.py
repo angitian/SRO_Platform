@@ -2,6 +2,7 @@
 Security utilities for SRO App V2
 """
 
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
@@ -43,14 +44,12 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         hash_bytes = hashed_password.encode('utf-8')
         return bcrypt.checkpw(password_bytes, hash_bytes)
     except Exception:
-        # Fallback to passlib if bcrypt fails
+        # Fallback to passlib if bcrypt fails (e.g., hash format mismatch)
         try:
             return pwd_context.verify(plain_password, hashed_password)
         except ValueError:
-            # Fallback to SHA256 verification if bcrypt fails
-            import hashlib
-            sha256_hash = hashlib.sha256(plain_password.encode()).hexdigest()
-            return sha256_hash == hashed_password
+            # Invalid hash format — do NOT fall back to SHA-256
+            return False
 
 
 def get_password_hash(password: str) -> str:
@@ -58,36 +57,36 @@ def get_password_hash(password: str) -> str:
     # Truncate password to 72 characters to avoid bcrypt limitation
     if len(password) > 72:
         password = password[:72]
-    try:
-        return pwd_context.hash(password)
-    except ValueError as e:
-        # Fallback to simple hash if bcrypt fails
-        import hashlib
-        return hashlib.sha256(password.encode()).hexdigest()
+    return pwd_context.hash(password)
 
 
 def create_access_token(
-    data: dict, 
+    data: dict,
     expires_delta: Optional[timedelta] = None
 ) -> str:
-    """Create JWT access token"""
-    
+    """Create JWT access token.
+
+    Phase 2.5: includes `iat` (issued at) so the backend can enforce absolute
+    session timeout independently from the token's `exp`.
+    """
+
     to_encode = data.copy()
-    
+
+    issued_at = datetime.utcnow()
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = issued_at + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(
+        expire = issued_at + timedelta(
             minutes=settings.access_token_expire_minutes
         )
-    
-    to_encode.update({"exp": expire})
+
+    to_encode.update({"exp": expire, "iat": issued_at})
     encoded_jwt = jwt.encode(
-        to_encode, 
-        settings.secret_key, 
+        to_encode,
+        settings.secret_key,
         algorithm=settings.algorithm
     )
-    
+
     return encoded_jwt
 
 
@@ -283,3 +282,31 @@ def check_password_strength(password: str) -> dict:
         "feedback": feedback,
         "is_valid": score >= 3
     }
+
+
+# ── Email Verification & Password Reset Tokens ────────────────────────────────
+
+def generate_email_verification_token() -> str:
+    """Generate a single-use token for email verification."""
+    return secrets.token_urlsafe(32)
+
+
+def generate_password_reset_token() -> str:
+    """Generate a single-use token for password reset."""
+    return secrets.token_urlsafe(32)
+
+
+def is_token_expired(sent_at: Optional[datetime], expiry_hours: int = 24) -> bool:
+    """Check if a token has expired.
+
+    Args:
+        sent_at: When the token was sent (UTC).
+        expiry_hours: Token validity period in hours. Default 24h.
+
+    Returns:
+        True if token is expired or sent_at is None.
+    """
+    if sent_at is None:
+        return True
+    expiry = sent_at + timedelta(hours=expiry_hours)
+    return datetime.utcnow() > expiry

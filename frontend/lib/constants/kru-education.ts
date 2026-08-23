@@ -5,7 +5,13 @@
  * หากต้องการเพิ่มวิชาใหม่ แก้ไขที่นี่ที่เดียว ไม่ต้องไล่แก้ทุกไฟล์
  */
 
-/** แผนที่รหัสวิชา → ชื่อภาษาไทย */
+/**
+ * แผนที่รหัสวิชา → ชื่อภาษาไทย
+ * NOTE: ชื่อ canonical อย่างเป็นทางการตามมาตรฐาน OBEC 8 สาระ
+ *       อยู่ที่ `@/lib/constants/obec.ts` (OBEC_CANONICAL_SUBJECTS)
+ *       SUBJECT_TH นี้เป็น legacy code → ชื่อย่อ สำหรับ code เดิมที่ยังใช้อยู่
+ *       ค่าที่เพิ่มใหม่ (career, health_physical) สอดคล้องกับ canonical
+ */
 export const SUBJECT_TH: Record<string, string> = {
   mathematics: "คณิตศาสตร์",
   science: "วิทยาศาสตร์",
@@ -16,6 +22,9 @@ export const SUBJECT_TH: Record<string, string> = {
   music: "ดนตรี",
   technology: "เทคโนโลยี",
   foreign_language: "ภาษาต่างประเทศ",
+  // OBEC canonical additions
+  career: "การงานอาชีพ",
+  health_physical: "สุขศึกษาและพลศึกษา",
 };
 
 /** แผนที่รหัสวิชา → อิโมจิ */
@@ -29,6 +38,9 @@ export const SUBJECT_ICON: Record<string, string> = {
   music: "🎵",
   technology: "💻",
   foreign_language: "🌐",
+  // OBEC canonical additions
+  career: "🛠️",
+  health_physical: "🏃",
 };
 
 /** แผนที่ชื่อระดับชั้น → academic_level + grade_level */
@@ -61,6 +73,9 @@ export const MICRO_SKILLS_BY_SUBJECT: Record<string, string[]> = {
   arts:               ["ความคิดสร้างสรรค์", "วิจารณ์งาน", "เทคนิค", "การแสดงออก"],
   music:              ["ความคิดสร้างสรรค์", "ทฤษฎีดนตรี", "การแสดง", "การอ่านโน้ต"],
   physical_education: ["ทักษะการเคลื่อนไหว", "สมรรถภาพทางกาย", "กีฬา", "สุขภาพ"],
+  // OBEC canonical additions
+  career:             ["การวางแผนอาชีพ", "ทักษะการทำงาน", "การเป็นผู้ประกอบการ", "เทคโนโลยีเกษตร", "คหกรรม"],
+  health_physical:    ["ทักษะการเคลื่อนไหว", "สมรรถภาพทางกาย", "สุขภาพจิต", "อนามัย", "กีฬา"],
 };
 
 /** ปีการศึกษาปัจจุบัน (พ.ศ.) */

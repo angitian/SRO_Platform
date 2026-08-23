@@ -6,7 +6,7 @@ import { CardSkeleton, GraphSkeleton } from "../shared";
 import { cn } from "@/lib/utils";
 import { kruApi } from "@/lib/kru-api";
 import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmDecrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
 import { getMapping } from "@/lib/lookup-matrix";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { ScoreStatCards } from "./score-analytics/score-stat-cards";

@@ -71,6 +71,29 @@ async def health_check():
     }
 
 
+@api_router.post("/v1/csp-report", tags=["security"])
+async def csp_report(request: Request):
+    """Receive Content-Security-Policy violation reports from the browser.
+
+    Logs the violation for monitoring. This endpoint is exempt from CSRF
+    protection since it's a public reporting endpoint with no side effects.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    report = body.get("csp-report", body) if isinstance(body, dict) else {}
+    logger.warning(
+        "CSP violation: violated=%s blocked=%s source=%s line=%s",
+        report.get("violated-directive", "unknown"),
+        report.get("blocked-uri", "unknown"),
+        report.get("source-file", "unknown"),
+        report.get("line-number", "unknown"),
+        extra={"csp_report": report},
+    )
+    return JSONResponse(status_code=204, content=None)
+
+
 @api_router.get("/", tags=["root"])
 async def root():
     """Root endpoint"""
@@ -84,28 +107,42 @@ async def root():
 
 # Middleware for request logging
 async def log_requests(request: Request, call_next):
-    """Log API requests"""
+    """Log API requests with request ID propagation (Phase 3.3)."""
+    import uuid as _uuid
+
     start_time = time.time()
-    
+
+    # Generate or accept a request ID for traceability.
+    request_id = request.headers.get("X-Request-ID") or str(_uuid.uuid4())
+
     # Log request
     logger.info(
         f"Request: {request.method} {request.url} "
-        f"- Client: {request.client.host if request.client else 'unknown'}"
+        f"- Client: {request.client.host if request.client else 'unknown'} "
+        f"- RequestID: {request_id}",
+        extra={"request_id": request_id, "method": request.method, "path": request.url.path},
     )
-    
+
     # Process request
     response = await call_next(request)
-    
+
     # Log response
     process_time = time.time() - start_time
     logger.info(
         f"Response: {response.status_code} "
-        f"- Time: {process_time:.4f}s"
+        f"- Time: {process_time:.4f}s "
+        f"- RequestID: {request_id}",
+        extra={
+            "request_id": request_id,
+            "status_code": response.status_code,
+            "process_time_ms": round(process_time * 1000, 2),
+        },
     )
-    
-    # Add processing time header
+
+    # Add processing time + request ID headers
     response.headers["X-Process-Time"] = str(process_time)
-    
+    response.headers["X-Request-ID"] = request_id
+
     return response
 
 
@@ -155,7 +192,8 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-# Rate limiting middleware (in-memory sliding window)
+# Rate limiting middleware (Redis-backed with in-memory fallback — Phase 2.3)
+# Legacy in-memory store kept as fallback when Redis is unavailable.
 rate_limit_store: Dict[str, List[float]] = {}
 _last_cleanup_time = time.time()
 _CLEANUP_INTERVAL = 300  # 5 minutes
@@ -164,7 +202,7 @@ _RATE_LIMIT_RULES = [
     # Auth endpoints: max 15 requests per minute per IP
     (re.compile(r"^/api/v1/auth/(login|register)"), 15, 60),
     # AI Ingestion endpoints: max 30 requests per minute per IP
-    (re.compile(r"^/api/v1/kru/(scan-metadata|extract|assess|scan-assessment|analyze-exam|upload-scores|generate-ai-diagnostic)"), 30, 60),
+    (re.compile(r"^/api/v1/kru/(scan-metadata|extract|assess|scan-assessment|analyze-exam|upload-scores|generate-ai-diagnostic|generate-ai-narrative)"), 30, 60),
     # KRU write endpoints: max 60 requests per minute per IP
     (re.compile(r"^/api/v1/kru/"), 60, 60),
     # Project/document write endpoints: max 60 requests per minute per IP
@@ -176,14 +214,18 @@ _RATE_LIMIT_RULES = [
 ]
 
 async def rate_limit_middleware(request: Request, call_next):
-    """Sliding window rate limiting middleware for Auth and AI endpoints"""
+    """Sliding window rate limiting middleware for Auth and AI endpoints.
+
+    Phase 2.3: uses Redis when available (multi-instance safe, survives
+    restarts). Falls back to the in-memory dict when Redis is unreachable.
+    """
     if request.method == "OPTIONS":
         return await call_next(request)
 
     global _last_cleanup_time
     now = time.time()
 
-    # Periodic cleanup of expired entries
+    # Periodic cleanup of expired entries (in-memory fallback only)
     if now - _last_cleanup_time > _CLEANUP_INTERVAL:
         expired_keys = [k for k, timestamps in rate_limit_store.items() if not timestamps or timestamps[-1] < now - 300]
         for k in expired_keys:
@@ -195,11 +237,19 @@ async def rate_limit_middleware(request: Request, call_next):
 
     for pattern, max_reqs, window in _RATE_LIMIT_RULES:
         if pattern.search(path):
-            key = f"{client_ip}:{path}"
-            timestamps = rate_limit_store.get(key, [])
-            valid_timestamps = [t for t in timestamps if now - t < window]
+            key = f"rl:{client_ip}:{path}"
+            try:
+                from app.services.redis_service import get_rate_limiter
 
-            if len(valid_timestamps) >= max_reqs:
+                limiter = get_rate_limiter()
+                allowed = await limiter.allow(key, max_reqs, window)
+            except Exception as exc:
+                logger.warning(
+                    "Rate limiter unavailable (%s) — allowing request.", exc
+                )
+                allowed = True
+
+            if not allowed:
                 logger.warning(f"Rate limit exceeded for IP {client_ip} on path {path}")
                 return JSONResponse(
                     status_code=429,
@@ -211,9 +261,6 @@ async def rate_limit_middleware(request: Request, call_next):
                         "path": path
                     }
                 )
-
-            valid_timestamps.append(now)
-            rate_limit_store[key] = valid_timestamps
             break
 
     return await call_next(request)
@@ -222,7 +269,7 @@ async def rate_limit_middleware(request: Request, call_next):
 def configure_middleware(app):
     """Configure all middleware using class-based add_middleware for reliable stack ordering."""
     from starlette.middleware.base import BaseHTTPMiddleware
-    
+
     class CORSPreflightMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             origin = request.headers.get("origin", "")
@@ -231,7 +278,7 @@ def configure_middleware(app):
                     "Access-Control-Allow-Origin": origin,
                     "Access-Control-Allow-Credentials": "true",
                     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
-                    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-ID, Accept, Origin, X-Process-Time, X-Connection-Pool, X-Cache",
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-ID, Accept, Origin, X-Process-Time, X-Connection-Pool, X-Cache, X-CSRF-Token",
                     "Access-Control-Max-Age": "86400",
                 }
                 return JSONResponse(content={"ok": True}, headers=headers)
@@ -244,11 +291,47 @@ def configure_middleware(app):
     class RateLimitMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             return await rate_limit_middleware(request, call_next)
-    
+
+    class CsrfMiddleware(BaseHTTPMiddleware):
+        """Double-submit cookie CSRF protection (Phase 2.2).
+
+        For state-changing requests, the client must echo the value of the
+        `sro_csrf_token` cookie in the `X-CSRF-Token` header. Safe methods
+        (GET/HEAD/OPTIONS/TRACE) are exempted. The CSRF cookie is set by the
+        auth endpoints (login/register/refresh) via `set_csrf_cookie`.
+        """
+        async def dispatch(self, request: Request, call_next):
+            if not settings.csrf_enabled:
+                return await call_next(request)
+            method = request.method.upper()
+            if method in {m.upper() for m in settings.csrf_safe_methods}:
+                return await call_next(request)
+            # Skip auth endpoints — they set the CSRF cookie and would fail the
+            # check on the very first login before a cookie exists.
+            if request.url.path.startswith("/api/v1/auth/login") \
+               or request.url.path.startswith("/api/v1/auth/register") \
+               or request.url.path.startswith("/api/v1/auth/google") \
+               or request.url.path.startswith("/api/v1/auth/refresh") \
+               or request.url.path.startswith("/api/v1/auth/verify-email") \
+               or request.url.path.startswith("/api/v1/auth/resend-verification") \
+               or request.url.path.startswith("/api/v1/auth/send-verification") \
+               or request.url.path.startswith("/api/v1/auth/forgot-password") \
+               or request.url.path.startswith("/api/v1/auth/reset-password") \
+               or request.url.path.startswith("/api/v1/csp-report"):
+                return await call_next(request)
+            cookie_token = request.cookies.get(settings.csrf_cookie_name)
+            header_token = request.headers.get(settings.csrf_header_name)
+            if not cookie_token or not header_token or cookie_token != header_token:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF token missing or mismatched"},
+                )
+            return await call_next(request)
+
     class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             return await add_security_headers(request, call_next)
-    
+
     class LogRequestsMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             return await log_requests(request, call_next)
@@ -256,6 +339,7 @@ def configure_middleware(app):
     # Add middleware — first added = innermost, last added = outermost
     app.add_middleware(LogRequestsMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(CsrfMiddleware)
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(CORSPreflightMiddleware)  # outermost — handles OPTIONS first
 

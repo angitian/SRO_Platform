@@ -39,8 +39,6 @@ export interface TabUploadLessonProps {
   uploadSuccess: string | null;
   planName: string;
   setPlanName: (v: string) => void;
-  weekNo: number;
-  setWeekNo: (v: number) => void;
   fileInputRef: React.RefObject<HTMLInputElement>;
   selectedFile: File | null;
   handleFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -67,8 +65,6 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
     uploadSuccess,
     planName,
     setPlanName,
-    weekNo,
-    setWeekNo,
     fileInputRef,
     selectedFile,
     handleFileSelect,
@@ -159,22 +155,13 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
               scannedMeta={scannedMeta}
               courseFallback={{ subject: course.subject, grade: course.grade, year: course.year, semester: course.semester }}
               onChange={setPreviewFields}
+              sourceType="lesson_plan"
             />
           )}
 
           {/* Fallback if no file selected */}
           {!showPreview && !scanning && !selectedFile && (
             <div className="flex flex-row gap-3">
-              <div className="flex-1">
-                <label className="block text-xs font-medium text-muted-foreground mb-1">สัปดาห์ที่</label>
-                <select
-                  value={weekNo}
-                  onChange={e => setWeekNo(Number(e.target.value))}
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                >
-                  {[1,2,3,4,5,6,7,8,9,10].map(w => <option key={w} value={w}>สัปดาห์ที่ {w}</option>)}
-                </select>
-              </div>
               <div className="flex-1">
                 <label className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
                 <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">

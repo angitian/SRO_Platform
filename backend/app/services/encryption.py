@@ -37,26 +37,81 @@ class EncryptionService:
         )
         return kdf.derive(master_key)
     
-    def encrypt(self, plaintext: str, key: bytes) -> dict:
-        """Encrypt plaintext using AES-256-GCM"""
+    def encrypt(self, plaintext: str, key: bytes, aad: bytes = None) -> dict:
+        """Encrypt plaintext using AES-256-GCM.
+
+        Phase 4.2: Optional AAD (Additional Authenticated Data) binds the
+        ciphertext to a context (e.g. `key_version || student_id`) so the
+        same ciphertext cannot be replayed in a different context.
+        """
         nonce = os.urandom(self.nonce_length)
         aesgcm = AESGCM(key)
-        ciphertext = aesgcm.encrypt(nonce, plaintext.encode('utf-8'), None)
-        
+        ciphertext = aesgcm.encrypt(nonce, plaintext.encode('utf-8'), aad)
+
         return {
             'ciphertext': base64.b64encode(ciphertext).decode('utf-8'),
             'nonce': base64.b64encode(nonce).decode('utf-8')
         }
-    
-    def decrypt(self, ciphertext: str, nonce: str, key: bytes) -> str:
-        """Decrypt ciphertext using AES-256-GCM"""
+
+    def decrypt(self, ciphertext: str, nonce: str, key: bytes, aad: bytes = None) -> str:
+        """Decrypt ciphertext using AES-256-GCM.
+
+        Phase 4.2: AAD must match the value used during encryption, otherwise
+        decryption fails with an `InvalidTag` exception.
+        """
         aesgcm = AESGCM(key)
         decrypted = aesgcm.decrypt(
             base64.b64decode(nonce),
             base64.b64decode(ciphertext),
-            None
+            aad
         )
         return decrypted.decode('utf-8')
+
+    @staticmethod
+    def build_aad(key_version: int, student_id: str) -> bytes:
+        """Build the standard AAD payload: `key_version || student_id`.
+
+        This binds each encrypted student field to its key version and student
+        identity, preventing ciphertext swapping across students or versions.
+        """
+        return f"{key_version}|{student_id}".encode("utf-8")
+
+    # ── Phase 4.6: Versioned ciphertext format ──────────────────────────────
+    #
+    # Standard format: `v1:{ciphertext_b64}:{nonce_b64}`
+    # The version prefix enables future format migrations without breaking
+    # existing stored data. The legacy JSON format `{ct, nonce}` is still
+    # accepted by `decrypt_versioned` for backward compatibility.
+
+    CIPHERTEXT_VERSION = "v1"
+
+    def encrypt_versioned(self, plaintext: str, key: bytes, aad: bytes = None) -> str:
+        """Encrypt and return a versioned string: `v1:{ct_b64}:{nonce_b64}`."""
+        result = self.encrypt(plaintext, key, aad)
+        return f"{self.CIPHERTEXT_VERSION}:{result['ciphertext']}:{result['nonce']}"
+
+    def decrypt_versioned(self, versioned_str: str, key: bytes, aad: bytes = None) -> str:
+        """Decrypt a versioned string or legacy JSON format.
+
+        Accepts:
+        - `v1:{ct_b64}:{nonce_b64}` (new standard format)
+        - `{"ct": "...", "nonce": "..."}` (legacy JSON format)
+        - `{"ciphertext": "...", "nonce": "..."}` (ClientEncryption format)
+        """
+        if versioned_str.startswith(f"{self.CIPHERTEXT_VERSION}:"):
+            parts = versioned_str.split(":", 2)
+            if len(parts) != 3:
+                raise ValueError("Invalid versioned ciphertext format")
+            return self.decrypt(parts[1], parts[2], key, aad)
+
+        # Legacy JSON format
+        import json
+        payload = json.loads(versioned_str)
+        ct = payload.get("ct") or payload.get("ciphertext")
+        nonce = payload.get("nonce") or payload.get("iv")
+        if not ct or not nonce:
+            raise ValueError("Invalid encrypted payload format")
+        return self.decrypt(ct, nonce, key, aad)
     
     def generate_anonymized_id(self, student_id: str, key: bytes) -> str:
         """Generate deterministic anonymized ID from student ID"""

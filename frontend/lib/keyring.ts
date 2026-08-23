@@ -187,6 +187,36 @@ export class VersionedKeyRing {
       reader.readAsText(file);
     });
   }
+
+  /**
+   * Phase 2.6: Migrate student data from an old key version to a new one.
+   *
+   * Stores the new key version in the keyring, then invokes the re-encryption
+   * pipeline in `lib/reencryption.ts`. The caller is expected to have already
+   * generated/obtained the new key (e.g. via the school-mode migration flow).
+   */
+  async migrateDataToNewVersion(
+    teacherId: string,
+    oldKeyB64: string,
+    newKeyB64: string,
+    oldVersion: number,
+    newVersion: number,
+    onProgress?: (p: import("@/lib/reencryption").ReencryptionProgress) => void
+  ): Promise<import("@/lib/reencryption").ReencryptionResult> {
+    // Store the new key version before re-encrypting so the keyring is ready
+    // even if the caller does not persist it separately.
+    this.storeKey(teacherId, newVersion, newKeyB64);
+
+    const { reencryptStudentData } = await import("@/lib/reencryption");
+    return reencryptStudentData(
+      teacherId,
+      oldKeyB64,
+      newKeyB64,
+      oldVersion,
+      newVersion,
+      onProgress
+    );
+  }
 }
 
 export const keyring = new VersionedKeyRing();

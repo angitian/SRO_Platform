@@ -15,7 +15,7 @@ import { apiFetch } from "@/lib/api/client";
 import { Upload, FileSpreadsheet, AlertCircle, AlertTriangle, Shield } from "lucide-react";
 import { hasTeacherEncryptionKey } from "@/lib/keyStorage";
 import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmEncrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmEncrypt } from "@/lib/encryption";
 import { kruApi } from "@/lib/kru-api";
 
 interface StudentUploadProps {

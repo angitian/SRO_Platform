@@ -8,10 +8,98 @@ export interface BulkStudentItem {
   encryption_key_version: number;
 }
 
+// ── Term Summary types (end-of-term AI executive report) ──
+export interface TermSummaryRequest {
+  course_id: string;
+  academic_year?: string | null;
+  semester?: string | null;
+  class_id?: string | null;
+}
+
+export interface TermSummaryQuery {
+  course_id: string;
+  academic_year?: string | null;
+  semester?: string | null;
+  class_id?: string | null;
+}
+
+export interface TermSummaryStrength {
+  title?: string;
+  description?: string;
+}
+
+export interface TermSummaryGap {
+  indicator?: string;
+  description?: string;
+}
+
+export interface TermSummaryAction {
+  action?: string;
+}
+
+export interface TermSummaryRemedial {
+  topic?: string;
+  focus?: string;
+}
+
+export interface TermSummaryPayload {
+  summary: {
+    overall_narrative: string;
+    strengths: TermSummaryStrength[];
+    critical_gaps: TermSummaryGap[];
+    pa_action_plan: TermSummaryAction[];
+    remedial_suggestions: TermSummaryRemedial[];
+    usage_metadata?: Record<string, any>;
+    provider?: string;
+    _error?: string;
+  };
+  meta: {
+    report_id: string;
+    course_id: string;
+    course_name?: string | null;
+    subject_area?: string | null;
+    grade_level?: number | null;
+    academic_level?: string | null;
+    semester?: string | null;
+    academic_year?: string | null;
+    class_id?: string | null;
+    class_name?: string | null;
+    total_students: number;
+    assessment_count: number;
+    class_mean: number;
+    class_sd: number;
+    pass_rate: number;
+    grade_distribution: { high: number; medium: number; low: number };
+    red_zone_count: number;
+    indicator_mastery: Array<{ code: string; avg_p: number; item_count: number; bloom?: string | null; struggling: boolean }>;
+    bloom_mastery: Array<{ bloom: string; avg_p: number; item_count: number }>;
+    last_evaluated_at?: string | null;
+    generated_at?: string | null;
+  };
+  students?: TermSummaryStudent[];
+}
+
+export interface TermSummaryStudent {
+  anonymized_id: string;
+  student_no: number | null;
+  student_name: string;
+  avg_pct: number;
+  assessment_count: number;
+  status: "high" | "medium" | "low";
+  indicator_mastery: Array<{ code: string; pct: number; correct: number; total: number }>;
+  bloom_mastery: Array<{ bloom: string; pct: number; passed: boolean }>;
+  feedback: {
+    behavioral_strength?: string | null;
+    behavioral_weakness?: string | null;
+    wpa_individual_plan?: string | null;
+  } | null;
+}
+
 export interface CurriculumAlignmentItem {
   strand: string | null;
   standard_code: string | null;
   standard_title: string | null;
+  curriculum_year: number | null;
   indicator_ids: string[];
   indicator_texts: string[];
 }
@@ -672,5 +760,39 @@ export const kruApi = {
         ...(academicYear ? { academic_year: academicYear } : {}),
         ...(assessmentId ? { assessment_id: assessmentId } : {}),
       },
+    }),
+
+  generateAINarrative: (data: { composite_token: string; student_id: string; academic_context_id?: string }) =>
+    postgresApi.post("kru/generate-ai-narrative", data, { timeout: 90000 })
+      .then(res => res.data),
+
+  // ── Term Summary (end-of-term AI executive report) ──
+  generateTermSummary: (payload: TermSummaryRequest) =>
+    postgresApi.post('kru/analytics/term-summary', payload, {
+      timeout: 120000,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  getCachedTermSummary: (params: TermSummaryQuery) =>
+    postgresApi.get('kru/analytics/term-summary', {
+      params,
+      timeout: 30000,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  downloadTermSummaryPdf: (params: TermSummaryQuery) =>
+    postgresApi.get('kru/analytics/term-summary/pdf', {
+      params,
+      responseType: 'blob',
+      timeout: 60000,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  downloadTermSummaryStudents: (params: TermSummaryQuery, format: 'excel' | 'pdf') =>
+    postgresApi.get('kru/analytics/term-summary/students/export', {
+      params: { ...params, format },
+      responseType: 'blob',
+      timeout: 60000,
+      headers: { 'X-Cache': 'false' },
     }),
 };

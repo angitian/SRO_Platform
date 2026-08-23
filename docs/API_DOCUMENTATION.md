@@ -773,6 +773,75 @@ project_response = requests.post("http://localhost:8000/api/v1/projects",
     })
 ```
 
+## Security Endpoints
+
+### CSP Violation Report
+```http
+POST /api/v1/csp-report
+Content-Type: application/json
+
+{
+  "csp-report": {
+    "violated-directive": "script-src",
+    "blocked-uri": "https://evil.com/script.js",
+    "source-file": "https://your-domain.com/page",
+    "line-number": 42
+  }
+}
+```
+Receives Content-Security-Policy violation reports from the browser. Returns HTTP 204. This endpoint is exempt from CSRF protection.
+
+### AI Narrative Generation
+```http
+POST /api/v1/kru/generate-ai-narrative
+Authorization: Bearer <token>
+X-CSRF-Token: <csrf-token>
+Content-Type: application/json
+
+{
+  "composite_token": "STD-999-G1-C1-Y2569-MATH",
+  "student_id": "student-uuid",
+  "academic_context_id": "optional-context-id"
+}
+```
+Generates an AI narrative report for a single student using Gemini LLM. Fetches student performance data, builds a prompt, calls the LLM, and stores the anonymized narrative. Rate limited at 30 requests/minute.
+
+**Response:**
+```json
+{
+  "narrative_text": "บทวิเคราะห์รายบุคคล...",
+  "narrative_id": "uuid",
+  "anonymized": true,
+  "usage_metadata": {}
+}
+```
+
+### AI Narrative Dataset
+```http
+POST /api/v1/ai-narrative-dataset/
+GET /api/v1/ai-narrative-dataset/
+GET /api/v1/ai-narrative-dataset/export
+```
+Store, list, and bulk export anonymized AI narratives for ThaiLLM training. All narratives are automatically anonymized (PII redacted) before storage.
+
+### PDPA Endpoints
+```http
+GET /api/v1/auth/export-data
+DELETE /api/v1/auth/delete-account
+POST /api/v1/auth/logout
+```
+- **export-data**: Export all data held about the current user (PDPA Right to Access)
+- **delete-account**: Permanently delete user account (PDPA Right to Erasure)
+- **logout**: Clear httpOnly auth cookies
+
+## Authentication Notes
+
+### Cookie-Based Auth (Phase 2.1+)
+JWT tokens are stored in httpOnly cookies (`sro_access_token`, `sro_refresh_token`) with `Secure`, `SameSite=Lax` flags. The API client uses `credentials: 'include'` to automatically send cookies.
+
+### CSRF Protection (Phase 2.2)
+All state-changing requests (POST/PUT/PATCH/DELETE) must include the `X-CSRF-Token` header matching the `sro_csrf_token` cookie value (double-submit pattern). Auth endpoints (login/register/refresh) are exempt.
+
 ## Support
 
 สำหรับข้อมูลเพิ่มเติมหรือปัญหาการใช้งาน กรุณาติดต่อ:

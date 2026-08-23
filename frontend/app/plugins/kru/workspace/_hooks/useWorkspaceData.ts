@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
 import { clearApiCache } from "@/lib/api";
+import { normalizeSubjectName } from "@/lib/constants/obec";
 
 interface Course {
   id: string;
@@ -37,7 +38,6 @@ interface UploadedFile {
   linkedExamIds?: string[];
   examType?: string;
   planName?: string;
-  weekNo?: string;
   className?: string;
   scoreName?: string;
   subject_area?: string;
@@ -50,17 +50,24 @@ interface UploadedFile {
   doc_metadata?: any;
 }
 
+// Unified OBEC canonical mapping — uses normalizeSubjectName() from @/lib/constants/obec
 const SUBJECT_EN_TO_THAI: Record<string, string> = {
-  mathematics: "คณิตศาสตร์",
-  science: "วิทยาศาสตร์",
-  science_additional: "วิทยาศาสตร์เพิ่มเติม",
-  thai: "ภาษาไทย",
-  social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
-  geography: "ภูมิศาสตร์",
-  foreign_language: "ภาษาต่างประเทศ",
-  art: "ศิลปะ",
-  health: "สุขศึกษาและพลศึกษา",
-  career: "การงานอาชีพ",
+  mathematics: normalizeSubjectName("mathematics"),
+  science: normalizeSubjectName("science"),
+  science_additional: normalizeSubjectName("วิทยาศาสตร์เพิ่มเติม"),
+  thai: normalizeSubjectName("ภาษาไทย"),
+  social_studies: normalizeSubjectName("social_studies"),
+  geography: normalizeSubjectName("ภูมิศาสตร์"),
+  foreign_language: normalizeSubjectName("foreign_language"),
+  art: normalizeSubjectName("arts"),
+  arts: normalizeSubjectName("arts"),
+  music: normalizeSubjectName("music"),
+  technology: normalizeSubjectName("technology"),
+  health: normalizeSubjectName("สุขศึกษา"),
+  physical_education: normalizeSubjectName("physical_education"),
+  health_physical: normalizeSubjectName("health_physical"),
+  career: normalizeSubjectName("career"),
+  career_technology: normalizeSubjectName("career_technology"),
 };
 
 export function useWorkspaceData(courseId: string | null) {
@@ -130,7 +137,6 @@ export function useWorkspaceData(courseId: string | null) {
         linkedExamIds: [],
         examType: doc.metadata?.exam_type || doc.doc_metadata?.exam_type || "",
         planName: "",
-        weekNo: "",
         className: "",
         scoreName: "",
         subject_area: doc.metadata?.subject_area || doc.doc_metadata?.subject_area || "",

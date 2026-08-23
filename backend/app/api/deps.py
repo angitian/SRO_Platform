@@ -3,16 +3,31 @@ Dependency Injection for SRO App V2 API
 """
 
 from typing import Generator, Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils.database import get_db_session
 from app.core.security import verify_token
 from app.models.user import User
+from app.config.settings import settings
 
-# HTTP Bearer token scheme
-security = HTTPBearer()
+# HTTP Bearer token scheme — auto_error=False so cookie fallback can kick in
+security = HTTPBearer(auto_error=False)
+
+
+async def _extract_token(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    request: Request,
+) -> Optional[str]:
+    """Resolve the access token from Bearer header first, then httpOnly cookie."""
+    if credentials and credentials.credentials:
+        return credentials.credentials
+    if request is not None:
+        cookie_token = request.cookies.get(settings.cookie_access_name)
+        if cookie_token:
+            return cookie_token
+    return None
 
 
 async def get_database_session() -> Generator[AsyncSession, None, None]:
@@ -22,30 +37,39 @@ async def get_database_session() -> Generator[AsyncSession, None, None]:
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncSession = Depends(get_database_session)
 ) -> User:
-    """Dependency to get current authenticated user"""
-    
+    """Dependency to get current authenticated user.
+
+    Reads JWT from Bearer Authorization header first, then falls back to the
+    httpOnly cookie set on login/register/refresh (Phase 2.1).
+    """
+
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    
+
+    token = await _extract_token(credentials, request)
+    if not token:
+        raise credentials_exception
+
     try:
         # Verify JWT token
-        token_data = verify_token(credentials.credentials)
-        
+        token_data = verify_token(token)
+
         if token_data.user_id is None:
             raise credentials_exception
-            
+
     except Exception:
         raise credentials_exception
-    
+
     # Get user from database
     from sqlalchemy import select
-    
+
     result = await db.execute(
         select(User).where(
             User.id == token_data.user_id,
@@ -54,10 +78,10 @@ async def get_current_user(
         )
     )
     user = result.scalar_one_or_none()
-    
+
     if user is None:
         raise credentials_exception
-    
+
     return user
 
 
@@ -86,37 +110,132 @@ async def get_current_superuser(
 
 
 def get_optional_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
 ) -> Optional[str]:
-    """Optional dependency for current user (doesn't raise exception if no token)"""
-    if credentials is None:
-        return None
-    return credentials.credentials
+    """Optional dependency for current user (doesn't raise exception if no token).
+
+    Resolves token from Bearer header or httpOnly cookie.
+    """
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials
+    if request is not None:
+        cookie_token = request.cookies.get(settings.cookie_access_name)
+        if cookie_token:
+            return cookie_token
+    return None
+
+
+# ── Phase 4.3: Role-based permission mapping ────────────────────────────────
+#
+# RBAC hierarchy: admin → school_admin → teacher → viewer
+# Each role inherits the permissions of the roles below it.
+
+ROLE_PERMISSIONS: dict[str, set[str]] = {
+    "viewer": {
+        "dashboard:read",
+        "project:read",
+        "document:read",
+        "student:read",
+        "analytics:read",
+        "curriculum:read",
+        "teacher-profile:read",
+    },
+    "teacher": {
+        # Inherits viewer permissions
+        "dashboard:read",
+        "project:read",
+        "document:read",
+        "student:read",
+        "analytics:read",
+        "curriculum:read",
+        "teacher-profile:read",
+        # Teacher-specific write permissions
+        "project:write",
+        "document:write",
+        "student:write",
+        "lesson-plan:write",
+        "assessment:write",
+        "score:write",
+        "encryption-key:manage",
+        "teacher-profile:write",
+    },
+    "school_admin": {
+        # Inherits teacher permissions
+        "dashboard:read",
+        "project:read",
+        "document:read",
+        "student:read",
+        "analytics:read",
+        "curriculum:read",
+        "teacher-profile:read",
+        "project:write",
+        "document:write",
+        "student:write",
+        "lesson-plan:write",
+        "assessment:write",
+        "score:write",
+        "encryption-key:manage",
+        "teacher-profile:write",
+        # School-admin-specific
+        "school:read",
+        "school:write",
+        "school-key:generate",
+        "user:read",
+        "teacher:manage",
+    },
+    "admin": {
+        # Admin has all permissions (also granted via is_superuser bypass)
+        "admin",
+        "dashboard:read",
+        "project:read", "project:write",
+        "document:read", "document:write",
+        "student:read", "student:write",
+        "lesson-plan:write",
+        "assessment:write",
+        "score:write",
+        "encryption-key:manage",
+        "teacher-profile:read", "teacher-profile:write",
+        "school:read", "school:write",
+        "school-key:generate",
+        "user:read", "user:write",
+        "teacher:manage",
+        "system:configure",
+    },
+}
+
+
+def get_user_permissions(user: User) -> set[str]:
+    """Return the set of permission strings for the user's role.
+
+    Superusers implicitly have all permissions (checked separately in
+    PermissionChecker), but we still return the admin set for completeness.
+    """
+    role = (user.role or "teacher").lower()
+    return ROLE_PERMISSIONS.get(role, ROLE_PERMISSIONS["teacher"])
 
 
 class PermissionChecker:
-    """Permission checking dependency"""
-    
+    """Permission checking dependency (Phase 4.3: populated with real mappings)."""
+
     def __init__(self, required_permissions: list[str]):
         self.required_permissions = required_permissions
-    
+
     def __call__(self, current_user: User = Depends(get_current_active_user)) -> User:
-        """Check if user has required permissions"""
-        
+        """Check if user has required permissions based on their role."""
         # Superusers have all permissions
         if current_user.is_superuser:
             return current_user
-        
-        # Check user permissions (you can extend this with a permission system)
-        user_permissions = []  # Get from user roles/permissions
-        
+
+        user_permissions = get_user_permissions(current_user)
+
         for permission in self.required_permissions:
             if permission not in user_permissions:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Permission required: {permission}"
                 )
-        
+
         return current_user
 
 
@@ -125,6 +244,9 @@ require_admin = PermissionChecker(["admin"])
 require_user_management = PermissionChecker(["user:read", "user:write"])
 require_project_management = PermissionChecker(["project:read", "project:write"])
 require_document_access = PermissionChecker(["document:read", "document:write"])
+require_student_write = PermissionChecker(["student:write"])
+require_score_write = PermissionChecker(["score:write"])
+require_encryption_key_manage = PermissionChecker(["encryption-key:manage"])
 
 
 async def get_pagination_params(

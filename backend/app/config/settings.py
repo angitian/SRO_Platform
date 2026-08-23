@@ -2,9 +2,12 @@
 Application Settings Configuration using Pydantic Settings
 """
 
+import logging
 from pydantic_settings import BaseSettings
 from typing import Optional, List
 from pydantic import field_validator
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -63,7 +66,7 @@ class Settings(BaseSettings):
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 480
     google_client_id: str = "384275097861-ahrdbava2ppl39vc6epchc5jgh0dsgs1.apps.googleusercontent.com"
-    google_client_secret: Optional[str] = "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"
+    google_client_secret: Optional[str] = None
     
     # CORS Settings
     allowed_origins: List[str] = [
@@ -76,11 +79,65 @@ class Settings(BaseSettings):
         "https://app.kru-platform.com",
     ]
 
+    # Cookie Settings (httpOnly JWT storage — Phase 2.1)
+    cookie_secure: bool = False  # PRODUCTION: must set COOKIE_SECURE=true in env (requires HTTPS)
+    cookie_samesite: str = "lax"  # lax | strict | none
+    cookie_domain: Optional[str] = None  # Set for cross-subdomain in production
+    cookie_access_name: str = "sro_access_token"
+    cookie_refresh_name: str = "sro_refresh_token"
+    cookie_access_max_age: int = 86400  # 1 day (seconds)
+    cookie_refresh_max_age: int = 604800  # 7 days (seconds)
+
+    # CSRF Settings (double-submit cookie pattern — Phase 2.2)
+    csrf_secret: Optional[str] = None
+    csrf_cookie_name: str = "sro_csrf_token"
+    csrf_header_name: str = "X-CSRF-Token"
+    csrf_enabled: bool = True
+    csrf_safe_methods: List[str] = ["GET", "HEAD", "OPTIONS", "TRACE"]
+
+    # Observability Settings (Phase 3)
+    sentry_dsn: Optional[str] = None
+    sentry_environment: str = "development"
+    sentry_traces_sample_rate: float = 0.1
+    metrics_enabled: bool = True
+    metrics_path: str = "/metrics"
+    structured_logging: bool = False  # True → JSON formatter in production
+
     @field_validator("allowed_origins", mode="before")
     @classmethod
     def parse_allowed_origins(cls, v):
         if isinstance(v, str):
             return [origin.strip() for origin in v.split(",") if origin.strip()]
+        return v
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, v):
+        """Validate SECRET_KEY on startup — reject defaults and short keys."""
+        # Known weak/placeholder values that must never be used in production.
+        _WEAK_KEYS = {
+            "changeme", "secret", "your-secret-key", "change-me",
+            "supersecret", "secretkey", "your_secret_key_here",
+            "replace-me", "default-secret", "dev-secret",
+        }
+        if v is None:
+            logger.warning(
+                "SECRET_KEY is not set. JWT tokens will use a random ephemeral key. "
+                "Set SECRET_KEY in environment for production."
+            )
+            return v
+        if len(v) < 32:
+            raise ValueError(
+                "SECRET_KEY must be at least 32 characters long for security. "
+                "Current length: %d. Generate a strong key with: "
+                "`python -c \"import secrets; print(secrets.token_hex(32))\"`" % len(v)
+            )
+        if v.lower() in _WEAK_KEYS:
+            raise ValueError(
+                "SECRET_KEY appears to be a known default/placeholder value. "
+                "Generate a unique strong key with: "
+                "`python -c \"import secrets; print(secrets.token_hex(32))\"`"
+            )
         return v
     
     # Logging Settings

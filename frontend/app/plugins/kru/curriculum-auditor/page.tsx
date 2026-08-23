@@ -10,6 +10,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { kruApi } from "@/lib/kru-api";
+import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -60,22 +61,22 @@ interface ApiIndicator {
   has_content: number; // 0 or 1
 }
 
-const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
+const SUBJECT_OPTIONS = OBEC_CANONICAL_SUBJECT_LIST;
 const GRADE_OPTIONS   = ["ป.1","ป.2","ป.3","ป.4","ป.5","ป.6","ม.1","ม.2","ม.3","ม.4","ม.5","ม.6"];
 const YEAR_OPTIONS    = [{ label: "2560 (ปัจจุบัน)", value: 2560 }, { label: "2551", value: 2551 }];
 
-// Default curriculum year for each subject
+// Default curriculum year for each subject (keyed by OBEC canonical Thai name)
 const SUBJECT_DEFAULT_YEAR: Record<string, number> = {
-  "คณิตศาสตร์": 2560,
-  "วิทยาศาสตร์": 2560,
-  "วิทยาศาสตร์เพิ่มเติม": 2560,
-  "ภาษาไทย": 2551,
-  "สังคมศึกษา ศาสนา และวัฒนธรรม": 2560,
-  "ภูมิศาสตร์": 2560,
-  "ภาษาต่างประเทศ": 2551,
-  "ศิลปะ": 2551,
-  "สุขศึกษาและพลศึกษา": 2551,
-  "การงานอาชีพ": 2551,
+  [normalizeSubjectName("คณิตศาสตร์")]: 2560,
+  [normalizeSubjectName("วิทยาศาสตร์")]: 2560,
+  [normalizeSubjectName("วิทยาศาสตร์เพิ่มเติม")]: 2560,
+  [normalizeSubjectName("ภาษาไทย")]: 2551,
+  [normalizeSubjectName("สังคมศึกษา")]: 2560,
+  [normalizeSubjectName("ภูมิศาสตร์")]: 2560,
+  [normalizeSubjectName("ภาษาต่างประเทศ")]: 2551,
+  [normalizeSubjectName("ศิลปะ")]: 2551,
+  [normalizeSubjectName("สุขศึกษาและพลศึกษา")]: 2551,
+  [normalizeSubjectName("การงานอาชีพ")]: 2551,
 };
 
 // ---------------------------------------------------------------------------

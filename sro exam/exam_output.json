@@ -1,0 +1,577 @@
+{
+  "title": "ชุดข้อสอบ",
+  "instructions": "คำชี้แจง: จงเลือกคำตอบที่ถูกต้องที่สุดเพียงข้อเดียว",
+  "parts": [
+    {
+      "part_no": 1,
+      "part_title": "Part 1",
+      "instructions": "",
+      "passage_or_context": null,
+      "context_table": null,
+      "questions": [
+        {
+          "no": 1,
+          "part_q_no": 1,
+          "question": "The snake is ______________ than the dog.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. more dangerous",
+            "b. most dangerous",
+            "c. dangerouser",
+            "d. dangerousier"
+          ]
+        },
+        {
+          "no": 2,
+          "part_q_no": 2,
+          "question": "Which sentence uses the adjective 'tall' correctly?",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. My grandfather is the tallest  in my family",
+            "b. The giraffe is a most tall animal.",
+            "c. My father is tallest than my uncle.",
+            "d. My brother is the tall than my sister."
+          ]
+        },
+        {
+          "no": 3,
+          "part_q_no": 3,
+          "question": "English is ______________ than math.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. more difficult",
+            "b. most difficult",
+            "c. difficulter",
+            "d. difficultest"
+          ]
+        },
+        {
+          "no": 4,
+          "part_q_no": 4,
+          "question": "Pad Thai is 50 baht and Som Tum is 45 baht. …………………………………",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. Pad Thai is more expensive than Som Tum.",
+            "b. Pad Thai is cheaper than Som Tum.",
+            "c. Som Tum is more expensive than Pad Thai.",
+            "d. Som Tum is the most expensive."
+          ]
+        },
+        {
+          "no": 5,
+          "part_q_no": 5,
+          "question": "Joy ………………………………than Jenny.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. is prettier",
+            "b. is more pretty",
+            "c. is prettyer",
+            "d. is the prettiest"
+          ]
+        },
+        {
+          "no": 6,
+          "part_q_no": 6,
+          "question": "Sarah is ………………………girl in this class.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. the tallest",
+            "b. taller",
+            "c. tall",
+            "d. taller than"
+          ]
+        },
+        {
+          "no": 7,
+          "part_q_no": 7,
+          "question": "I think Tom Yum Kung is the………………………………..Thai food.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. most delicious",
+            "b. more delicious",
+            "b. delicious",
+            "c. deliciouser"
+          ]
+        },
+        {
+          "no": 8,
+          "part_q_no": 8,
+          "question": "The tiger is faster than the horse.  The ostrich is faster than the tiger. What is the fastest?",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "The ostrich",
+            "The tiger",
+            "The horse",
+            "The ostrich and the tiger"
+          ]
+        },
+        {
+          "no": 9,
+          "part_q_no": 9,
+          "question": "The turtle is 95  years old.  The elephant is 60 years old. The fox is younger than the elephant.   What is the youngest?",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. The fox",
+            "b. The elephant",
+            "c. The turtle",
+            "d. The turtle and the elephant"
+          ]
+        },
+        {
+          "no": 10,
+          "part_q_no": 10,
+          "question": "The camel is taller than the ostrich. The giraffe is taller than the camel. What is  the tallest?",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. The giraffe",
+            "b. The camel",
+            "c. The ostrich",
+            "d. giraffe and the camel"
+          ]
+        },
+        {
+          "no": 11,
+          "part_q_no": 11,
+          "question": "It’s heavy and it has got many teeth.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. shark",
+            "b. crab",
+            "c. starfish",
+            "d. jellyfish"
+          ]
+        },
+        {
+          "no": 12,
+          "part_q_no": 12,
+          "question": "It look like a star and it has got 5 arms.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. starfish",
+            "b. dolphin",
+            "c. squid",
+            "d. octopus"
+          ]
+        },
+        {
+          "no": 13,
+          "part_q_no": 13,
+          "question": "The shark is very………………..",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. fast",
+            "b. small",
+            "c. sweet",
+            "d. slow"
+          ]
+        },
+        {
+          "no": 14,
+          "part_q_no": 14,
+          "question": "The elephant is very ………………",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. big",
+            "b. dangerous",
+            "c. short",
+            "d. colorful"
+          ]
+        },
+        {
+          "no": 15,
+          "part_q_no": 15,
+          "question": "I love hot and spicy food. I have…………………………….….for lunch.",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. Tom Yum Kung",
+            "b. Papaya salad",
+            "c. Green curry",
+            "d. Chicken rice"
+          ]
+        },
+        {
+          "no": 16,
+          "part_q_no": 16,
+          "question": "I love Thai food.  I like ……………………………………",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. Papaya salad",
+            "b. pizza",
+            "c. hamburger",
+            "d. sushi"
+          ]
+        },
+        {
+          "no": 17,
+          "part_q_no": 17,
+          "question": "I ………………………….help monks at the temple. ( 100 %)",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. always",
+            "b. sometimes",
+            "c. usually",
+            "d. never"
+          ]
+        },
+        {
+          "no": 18,
+          "part_q_no": 18,
+          "question": "I …………………go camping. ( 10 % )",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. seldom",
+            "b. usually",
+            "c. sometimes",
+            "d. never"
+          ]
+        },
+        {
+          "no": 19,
+          "part_q_no": 19,
+          "question": "We should………………………………….",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. help an old man cross the road",
+            "b. write on the wall",
+            "c. play a lot of games and sleep late",
+            "d. sleep in the classroom"
+          ]
+        },
+        {
+          "no": 20,
+          "part_q_no": 20,
+          "question": "We shouldn’t ………………………..",
+          "has_image": false,
+          "image_base64": null,
+          "images": [],
+          "options": [
+            "a. eat in the classroom",
+            "b. do housework",
+            "c. help friends",
+            "d. study hard"
+          ]
+        }
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "no": 1,
+      "part_q_no": 1,
+      "question": "The snake is ______________ than the dog.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. more dangerous",
+        "b. most dangerous",
+        "c. dangerouser",
+        "d. dangerousier"
+      ]
+    },
+    {
+      "no": 2,
+      "part_q_no": 2,
+      "question": "Which sentence uses the adjective 'tall' correctly?",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. My grandfather is the tallest  in my family",
+        "b. The giraffe is a most tall animal.",
+        "c. My father is tallest than my uncle.",
+        "d. My brother is the tall than my sister."
+      ]
+    },
+    {
+      "no": 3,
+      "part_q_no": 3,
+      "question": "English is ______________ than math.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. more difficult",
+        "b. most difficult",
+        "c. difficulter",
+        "d. difficultest"
+      ]
+    },
+    {
+      "no": 4,
+      "part_q_no": 4,
+      "question": "Pad Thai is 50 baht and Som Tum is 45 baht. …………………………………",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. Pad Thai is more expensive than Som Tum.",
+        "b. Pad Thai is cheaper than Som Tum.",
+        "c. Som Tum is more expensive than Pad Thai.",
+        "d. Som Tum is the most expensive."
+      ]
+    },
+    {
+      "no": 5,
+      "part_q_no": 5,
+      "question": "Joy ………………………………than Jenny.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. is prettier",
+        "b. is more pretty",
+        "c. is prettyer",
+        "d. is the prettiest"
+      ]
+    },
+    {
+      "no": 6,
+      "part_q_no": 6,
+      "question": "Sarah is ………………………girl in this class.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. the tallest",
+        "b. taller",
+        "c. tall",
+        "d. taller than"
+      ]
+    },
+    {
+      "no": 7,
+      "part_q_no": 7,
+      "question": "I think Tom Yum Kung is the………………………………..Thai food.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. most delicious",
+        "b. more delicious",
+        "b. delicious",
+        "c. deliciouser"
+      ]
+    },
+    {
+      "no": 8,
+      "part_q_no": 8,
+      "question": "The tiger is faster than the horse.  The ostrich is faster than the tiger. What is the fastest?",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "The ostrich",
+        "The tiger",
+        "The horse",
+        "The ostrich and the tiger"
+      ]
+    },
+    {
+      "no": 9,
+      "part_q_no": 9,
+      "question": "The turtle is 95  years old.  The elephant is 60 years old. The fox is younger than the elephant.   What is the youngest?",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. The fox",
+        "b. The elephant",
+        "c. The turtle",
+        "d. The turtle and the elephant"
+      ]
+    },
+    {
+      "no": 10,
+      "part_q_no": 10,
+      "question": "The camel is taller than the ostrich. The giraffe is taller than the camel. What is  the tallest?",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. The giraffe",
+        "b. The camel",
+        "c. The ostrich",
+        "d. giraffe and the camel"
+      ]
+    },
+    {
+      "no": 11,
+      "part_q_no": 11,
+      "question": "It’s heavy and it has got many teeth.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. shark",
+        "b. crab",
+        "c. starfish",
+        "d. jellyfish"
+      ]
+    },
+    {
+      "no": 12,
+      "part_q_no": 12,
+      "question": "It look like a star and it has got 5 arms.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. starfish",
+        "b. dolphin",
+        "c. squid",
+        "d. octopus"
+      ]
+    },
+    {
+      "no": 13,
+      "part_q_no": 13,
+      "question": "The shark is very………………..",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. fast",
+        "b. small",
+        "c. sweet",
+        "d. slow"
+      ]
+    },
+    {
+      "no": 14,
+      "part_q_no": 14,
+      "question": "The elephant is very ………………",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. big",
+        "b. dangerous",
+        "c. short",
+        "d. colorful"
+      ]
+    },
+    {
+      "no": 15,
+      "part_q_no": 15,
+      "question": "I love hot and spicy food. I have…………………………….….for lunch.",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. Tom Yum Kung",
+        "b. Papaya salad",
+        "c. Green curry",
+        "d. Chicken rice"
+      ]
+    },
+    {
+      "no": 16,
+      "part_q_no": 16,
+      "question": "I love Thai food.  I like ……………………………………",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. Papaya salad",
+        "b. pizza",
+        "c. hamburger",
+        "d. sushi"
+      ]
+    },
+    {
+      "no": 17,
+      "part_q_no": 17,
+      "question": "I ………………………….help monks at the temple. ( 100 %)",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. always",
+        "b. sometimes",
+        "c. usually",
+        "d. never"
+      ]
+    },
+    {
+      "no": 18,
+      "part_q_no": 18,
+      "question": "I …………………go camping. ( 10 % )",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. seldom",
+        "b. usually",
+        "c. sometimes",
+        "d. never"
+      ]
+    },
+    {
+      "no": 19,
+      "part_q_no": 19,
+      "question": "We should………………………………….",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. help an old man cross the road",
+        "b. write on the wall",
+        "c. play a lot of games and sleep late",
+        "d. sleep in the classroom"
+      ]
+    },
+    {
+      "no": 20,
+      "part_q_no": 20,
+      "question": "We shouldn’t ………………………..",
+      "has_image": false,
+      "image_base64": null,
+      "images": [],
+      "options": [
+        "a. eat in the classroom",
+        "b. do housework",
+        "c. help friends",
+        "d. study hard"
+      ]
+    }
+  ]
+}

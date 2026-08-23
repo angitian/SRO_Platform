@@ -1,0 +1,25 @@
+{
+  "name": "docx-exam-poc",
+  "version": "1.0.0",
+  "description": "POC for extracting exam content from .docx files to JSON and rendering back to formatted .docx",
+  "main": "docx_exam_poc.ts",
+  "type": "module",
+  "scripts": {
+    "start": "tsx docx_exam_poc.ts",
+    "server": "tsx server.ts"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0-rc.12",
+    "docx": "^9.1.1",
+    "express": "^4.18.2",
+    "mammoth": "^1.8.0",
+    "multer": "^1.4.5-lts.1"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/multer": "^1.4.11",
+    "@types/node": "^20.11.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.3"
+  }
+}

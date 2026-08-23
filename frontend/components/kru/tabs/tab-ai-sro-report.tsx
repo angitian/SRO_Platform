@@ -5,6 +5,9 @@ import { cn } from "@/lib/utils";
 import { useSearchParams } from "next/navigation";
 import { FileText, Save } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
+import { getDisplayName } from "@/lib/pdpa-utils";
+import { useAuthStore } from "@/lib/store/auth-store";
+import { getEffectiveTeacherId } from "@/lib/teacher-utils";
 import { SrcBadge, RiskBadge } from "../shared";
 import { AiStudentList, Student } from "../sub/ai-student-list";
 import { AiNarrative } from "../sub/ai-narrative";
@@ -18,6 +21,8 @@ const EMPTY_BLOOM: BloomBreakdown = {
 export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
   const searchParams = useSearchParams();
   const studentParam = searchParams.get("student");
+  const user = useAuthStore((s) => s.user);
+  const teacherId = getEffectiveTeacherId(user);
 
   const [studentsList, setStudentsList] = useState<Student[]>([]);
   const [selectedStudent, setSelectedStudent] = useState(studentParam || "");
@@ -49,9 +54,15 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
             if (pct < 50) riskLevel = "risk";
             else if (pct < 70) riskLevel = "watch";
             const perfLabel = pct >= 80 ? "ดีเยี่ยม" : pct >= 60 ? "ดี" : pct >= 50 ? "ต้องพัฒนา" : "ไม่ผ่านเกณฑ์";
+            // BUG-AI-001 FIX: Use decrypted Thai display name when available,
+            // falling back to anonymized ID only when no real name is present.
+            const realName = p.decrypted_name || p.real_name || p.display_name;
+            const displayName = realName
+              ? getDisplayName(p.student_id || "UNKNOWN", realName, teacherId)
+              : (p.student_id || "UNKNOWN");
             return {
               id: p.student_id || "UNKNOWN",
-              label: `${p.student_id} (${Math.round(p.percentage || 0)}% · ${perfLabel})`,
+              label: `${displayName} (${Math.round(p.percentage || 0)}% · ${perfLabel})`,
               score: Math.round(p.percentage || 0),
               riskLevel,
             };
@@ -78,9 +89,23 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
     return () => { cancelled = true; };
   }, [courseId]);
 
-  const handleRunAI = () => {
+  const handleRunAI = async () => {
+    if (!selectedStudent) return;
     setAiPlaceholder(true);
-    setTimeout(() => setAiPlaceholder(false), 3000);
+    try {
+      const response = await kruApi.generateAINarrative({
+        composite_token: courseId || selectedStudent,
+        student_id: selectedStudent,
+        academic_context_id: courseId || undefined,
+      });
+      if (response?.narrative_text) {
+        setNarrativeText(response.narrative_text);
+      }
+    } catch (err) {
+      console.error("AI narrative generation failed:", err);
+    } finally {
+      setAiPlaceholder(false);
+    }
   };
 
   const handleSave = () => {
@@ -180,8 +205,8 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
           {/* AI Placeholder Toast */}
           {aiPlaceholder && (
             <div className="fixed bottom-6 right-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-4 shadow-lg z-50 max-w-sm">
-              <p className="text-sm font-semibold text-amber-800 dark:text-amber-400">⏳ กำลังเชื่อมต่อ AI API...</p>
-              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">ระบบ AI วิเคราะห์อยู่ระหว่างการพัฒนา จะพร้อมใช้งานในเวอร์ชันถัดไป</p>
+              <p className="text-sm font-semibold text-amber-800 dark:text-amber-400">⏳ กำลังประมวลผล AI...</p>
+              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">กรุณารอสักครู่ ระบบกำลังวิเคราะห์ข้อมูลและสร้างรายงาน</p>
             </div>
           )}
 

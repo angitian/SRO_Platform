@@ -5,11 +5,9 @@ FastAPI Application for SRO App V2
 
 import logging
 
-# Configure logging at the very beginning
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-)
+# Phase 3.3: Configure structured logging (JSON in prod, human-readable in dev)
+from app.config.logging_config import configure_logging
+configure_logging()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,6 +17,19 @@ from app.config.settings import settings
 from app.config.database import create_tables
 from app.api.router import api_router, configure_middleware, configure_exception_handlers
 from app.scheduler import start_scheduler, scheduler
+from app.core.sentry import init_sentry
+from app.core.metrics import setup_metrics
+
+# Phase 3.1: Initialize Sentry error tracking (no-op if DSN not set)
+init_sentry()
+
+# Phase 3.6: Fail fast in production if SECRET_KEY is missing or invalid.
+if not settings.debug and not settings.secret_key:
+    raise RuntimeError(
+        "FATAL: SECRET_KEY is not set in production mode. "
+        "Refusing to start with an ephemeral JWT signing key. "
+        "Set SECRET_KEY in the environment (>=32 chars, high entropy)."
+    )
 
 # Import all models so metadata is populated for create_all
 from app.models.user import User  # noqa: F401
@@ -61,6 +72,9 @@ app = FastAPI(
 # All middleware now uses class-based add_middleware for reliable stack ordering.
 configure_middleware(app)
 configure_exception_handlers(app)
+
+# Phase 3.2: Prometheus metrics endpoint (no-op if package not installed)
+setup_metrics(app)
 
 # Include API router
 app.include_router(api_router)

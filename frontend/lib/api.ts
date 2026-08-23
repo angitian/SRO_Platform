@@ -17,12 +17,24 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 // Request deduplication
 const pendingRequests = new Map<string, Promise<unknown>>();
 
+// CSRF: state-changing methods that must include the X-CSRF-Token header.
+const CSRF_METHODS = new Set(["post", "put", "patch", "delete"]);
+
+function readCsrfCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith("sro_csrf_token="));
+  return match ? decodeURIComponent(match.split("=")[1] ?? "") : null;
+}
+
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
   headers: {
     "Content-Type": "application/json",
   },
   timeout: 10000,
+  withCredentials: true, // Phase 2.1: send/receive httpOnly auth cookies
 });
 
 // PostgreSQL-specific API client
@@ -32,6 +44,7 @@ export const postgresApi = axios.create({
     "Content-Type": "application/json",
   },
   timeout: 15000,
+  withCredentials: true, // Phase 2.1: send/receive httpOnly auth cookies
 });
 
 // PostgreSQL error codes
@@ -94,13 +107,13 @@ async function tryRefreshOrLogout(): Promise<string> {
   }
   isRefreshing = true;
   try {
-    const rt = localStorage.getItem("sro_refresh_token");
-    if (!rt) throw new Error("no_refresh_token");
-    const res = await postgresApi.post("/auth/refresh", { refresh_token: rt });
+    // Phase 2.1: refresh token is now in an httpOnly cookie — backend reads it
+    // automatically because withCredentials=true. We still send an empty
+    // refresh_token body for backward compatibility with older backend versions.
+    const res = await postgresApi.post("/auth/refresh", { refresh_token: "" });
     const newToken: string | undefined = res.data?.access_token;
     if (!newToken) throw new Error("no_access_token");
-    localStorage.setItem("sro_access_token", newToken);
-    if (res.data?.refresh_token) localStorage.setItem("sro_refresh_token", res.data.refresh_token);
+    // Tokens are stored in cookies by the backend; no localStorage writes.
     refreshQueue.forEach((cb) => cb(newToken));
     return newToken;
   } catch {
@@ -119,9 +132,17 @@ async function tryRefreshOrLogout(): Promise<string> {
 // Request interceptor with caching
 apiClient.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem("sro_access_token");
+    // Phase 2.1: token comes from httpOnly cookie automatically via withCredentials.
+    // We still attach a Bearer header if a token was cached in-memory by a refresh
+    // so the very next retry can succeed before the cookie is read.
+    const token = (config as any).__injectedToken as string | undefined;
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    // Phase 2.2: attach CSRF header for state-changing requests
+    if (CSRF_METHODS.has((config.method || "get").toLowerCase())) {
+      const csrf = readCsrfCookie();
+      if (csrf) config.headers["X-CSRF-Token"] = csrf;
     }
     return config;
   },
@@ -131,12 +152,17 @@ apiClient.interceptors.request.use(
 // PostgreSQL request interceptor with connection pooling simulation
 postgresApi.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem("sro_access_token");
+    const token = (config as any).__injectedToken as string | undefined;
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     // Add connection pooling hint
     config.headers["X-Connection-Pool"] = "true";
+    // Phase 2.2: attach CSRF header for state-changing requests
+    if (CSRF_METHODS.has((config.method || "get").toLowerCase())) {
+      const csrf = readCsrfCookie();
+      if (csrf) config.headers["X-CSRF-Token"] = csrf;
+    }
     return config;
   },
   (error) => Promise.reject(error)
@@ -156,7 +182,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && !error.config?._retry && !String(error.config?.url ?? "").includes("/auth/refresh")) {
       error.config._retry = true;
       const newToken = await tryRefreshOrLogout();
-      error.config.headers.Authorization = `Bearer ${newToken}`;
+      (error.config as any).__injectedToken = newToken;
       return apiClient(error.config);
     }
     if (error.response?.status === 429) {
@@ -180,7 +206,7 @@ postgresApi.interceptors.response.use(
     if (error.response?.status === 401 && !error.config?._retry && !String(error.config?.url ?? "").includes("/auth/refresh")) {
       error.config._retry = true;
       const newToken = await tryRefreshOrLogout();
-      error.config.headers.Authorization = `Bearer ${newToken}`;
+      (error.config as any).__injectedToken = newToken;
       return postgresApi(error.config);
     }
     const postgresError = handlePostgresError(error);

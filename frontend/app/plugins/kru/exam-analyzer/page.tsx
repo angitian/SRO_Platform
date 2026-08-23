@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { kruApi, AssessmentScanResponse } from "@/lib/kru-api";
+import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
 
 import { InDevelopmentBanner } from "@/components/kru/in-development-banner";
 
@@ -41,7 +42,7 @@ interface AnalysisResult {
   ai_suggestion: string;
 }
 
-const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
+const SUBJECT_OPTIONS = OBEC_CANONICAL_SUBJECT_LIST;
 const GRADE_OPTIONS   = ["ป.1","ป.2","ป.3","ป.4","ป.5","ป.6","ม.1","ม.2","ม.3","ม.4","ม.5","ม.6"];
 
 // ---------------------------------------------------------------------------

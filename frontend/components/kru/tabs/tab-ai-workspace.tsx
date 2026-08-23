@@ -100,9 +100,30 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
     "ผ่านเกณฑ์%": r.passRate,
   }));
 
-  const handleRunAI = () => {
+  const handleRunAI = async () => {
+    if (!filter?.courseId) return;
     setAiPlaceholder(true);
-    setTimeout(() => setAiPlaceholder(false), 3000);
+    try {
+      const res = await kruApi.getScoreAnalytics(filter.courseId);
+      const analytics = (res as any)?.data;
+      if (analytics?.report_id) {
+        const diagRes = await kruApi.generateAIDiagnostic(analytics.report_id);
+        const diag = (diagRes as any)?.data || diagRes;
+        if (diag?.classroom_learning_profile) {
+          setSummaryText(diag.classroom_learning_profile);
+        }
+        if (diag?.wpa_teaching_adjustments) {
+          const wpa = diag.wpa_teaching_adjustments;
+          setGradeText(
+            `${wpa.activity_tuning || ""}\n${wpa.peer_matching || ""}\n${wpa.remediation_strategy || ""}`
+          );
+        }
+      }
+    } catch (err) {
+      console.error("AI diagnostic generation failed:", err);
+    } finally {
+      setAiPlaceholder(false);
+    }
   };
 
   const handleSave = () => {
@@ -297,8 +318,8 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
       {/* AI Placeholder Toast */}
       {aiPlaceholder && (
         <div className="fixed bottom-6 right-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl p-4 shadow-lg z-50 max-w-sm">
-          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">⏳ กำลังเชื่อมต่อ AI API...</p>
-          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">ระบบ AI วิเคราะห์อยู่ระหว่างการพัฒนา จะพร้อมใช้งานในเวอร์ชันถัดไป</p>
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">⏳ กำลังประมวลผล AI...</p>
+          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">กรุณารอสักครู่ ระบบกำลังวิเคราะห์ข้อมูลและสร้างรายงาน</p>
         </div>
       )}
 

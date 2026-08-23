@@ -125,6 +125,11 @@ async def preview_scores(
   }
 ```
 
+> **API Contract (Standardized):**
+> ทั้ง `POST /kru/scores/preview` และ `POST /kru/scores/upload` return data ตรงๆ (ไม่ wrapped ใน `{data: ...}`)
+> Frontend อ่านค่าผ่าน `res.data` (axios wrapper แค่ครั้งเดียว) — ไม่ใช่ `res.data.data`
+> Example: `const stats = res.data.statistics` (ไม่ใช่ `res.data.data.statistics`)
+
 ---
 
 ### 4. จับคู่ข้อมูล (Mapping Confirmation)

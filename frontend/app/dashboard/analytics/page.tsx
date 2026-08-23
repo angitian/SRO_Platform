@@ -16,7 +16,7 @@ const CurriculumAlignmentSection = ({ courseId }: { courseId: string }) => {
 
   useEffect(() => {
     fetch(`/api/v1/analytics/curriculum-alignment/${courseId}`, {
-      headers: { Authorization: `Bearer ${localStorage.getItem("sro_access_token")}` },
+      credentials: "include",
     })
       .then(res => res.json())
       .then(data => setAlignment(data))

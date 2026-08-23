@@ -32,7 +32,16 @@ class AcademicLevel(str, Enum):
 
 
 class SubjectArea(str, Enum):
-    """Subject area enumeration"""
+    """Subject area enumeration.
+
+    Legacy values (mathematics, science, language_arts, social_studies,
+    physical_education, arts, music, technology, foreign_language) are kept
+    for backward compatibility with existing DB records.
+
+    OBEC canonical additions (per สพฐ. 8 core subjects):
+      - CAREER: การงานอาชีพ (was incorrectly merged into "technology" before)
+      - HEALTH_PHYSICAL: สุขศึกษาและพลศึกษา (canonical merge of health + PE)
+    """
     MATHEMATICS = "mathematics"
     SCIENCE = "science"
     LANGUAGE_ARTS = "language_arts"
@@ -42,6 +51,9 @@ class SubjectArea(str, Enum):
     MUSIC = "music"
     TECHNOLOGY = "technology"
     FOREIGN_LANGUAGE = "foreign_language"
+    # OBEC canonical additions
+    CAREER = "career"                       # การงานอาชีพ
+    HEALTH_PHYSICAL = "health_physical"     # สุขศึกษาและพลศึกษา
 
 
 class AssessmentType(str, Enum):
@@ -509,6 +521,7 @@ class ScoreAnalysisReport(Base):
     item_analysis_json = Column(JSON, nullable=True)
     records_json = Column(JSON, nullable=True)
     ai_diagnostic_json = Column(JSON, nullable=True)
+    term_summary_json = Column(JSON, nullable=True)
 
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

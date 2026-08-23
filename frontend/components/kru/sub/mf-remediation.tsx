@@ -8,7 +8,7 @@ import { FilterContext } from "../analytics-dashboard";
 import { SrcBadge } from "../shared";
 
 import { keyring } from "@/lib/keyring";
-import { importAesKey, aesGcmDecrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
 import { getMapping } from "@/lib/lookup-matrix";
 import { useAuthStore } from "@/lib/store/auth-store";
 

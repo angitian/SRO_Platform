@@ -39,8 +39,9 @@ export const useAuthStore = create<AuthState>()(
               isLoading: false,
             });
 
-            // Store token in localStorage
-            localStorage.setItem("sro_access_token", response.token);
+            // Phase 2.1: token is delivered via httpOnly cookie by the backend.
+            // We keep the in-memory token for legacy selectors but no longer
+            // persist it to localStorage.
           } catch (error: any) {
             set({
               error: error.message || "Login failed",
@@ -80,7 +81,7 @@ export const useAuthStore = create<AuthState>()(
               isLoading: false,
             });
 
-            localStorage.setItem("sro_access_token", response.token);
+            // Phase 2.1: token delivered via httpOnly cookie — no localStorage write.
           } catch (error: any) {
             set({
               error: error.message || "Registration failed",

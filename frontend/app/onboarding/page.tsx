@@ -93,9 +93,9 @@ export default function OnboardingPage() {
     try {
       const response = await fetch("/api/v1/users/me/plugins/onboarding", {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("sro_access_token")}`,
         },
         body: JSON.stringify({
           persona: selectedPersona,

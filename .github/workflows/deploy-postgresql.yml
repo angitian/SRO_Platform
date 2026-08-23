@@ -38,7 +38,17 @@ jobs:
       - name: Install dependencies
         working-directory: ./frontend
         run: npm ci
-      
+
+      - name: Lint (ESLint)
+        working-directory: ./frontend
+        run: npx next lint
+        continue-on-error: true  # Phase 3.4: warn-only initially, enforce after cleanup
+
+      - name: Type check (TypeScript)
+        working-directory: ./frontend
+        run: npx tsc --noEmit
+        continue-on-error: true  # Phase 3.4: warn-only initially, enforce after cleanup
+
       - name: Run tests
         working-directory: ./frontend
         env:

@@ -1,19 +1,17 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { GRADE_MAP } from "@/lib/constants/kru-education";
+import { GRADE_MAP, SUBJECT_TH } from "@/lib/constants/kru-education";
+import { OBEC_CANONICAL_SUBJECT_LIST, SUBJECT_LEGACY_TO_CANONICAL } from "@/lib/constants/obec";
 import { type FullScanMetadata } from "@/lib/kru-api";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 export interface PreviewFields {
   subject: string;
   grade: string;
-  year: string;
-  semester: string;
   unitNumber: number | null;
   lessonNumber: number | null;
   unitTitle: string | null;
-  lessonTitle: string | null;
 }
 
 export interface SmartPreviewPanelProps {
@@ -81,48 +79,37 @@ export default function SmartPreviewPanel({
 }: SmartPreviewPanelProps) {
   const [subject, setSubject] = useState("");
   const [grade, setGrade] = useState("");
-  const [year, setYear] = useState("");
-  const [semester, setSemester] = useState("");
   const [unitNumber, setUnitNumber] = useState<number | null>(null);
   const [lessonNumber, setLessonNumber] = useState<number | null>(null);
   const [unitTitle, setUnitTitle] = useState<string | null>(null);
-  const [lessonTitle, setLessonTitle] = useState<string | null>(null);
 
   // Initialize from scannedMeta or course fallback when scannedMeta changes
-  // Removed auto-fill for lessonTitle to prevent overriding user input
   useEffect(() => {
     const meta = scannedMeta;
-    const s = meta?.subject_area || courseFallback.subject;
+    const rawSubject = meta?.subject_area || courseFallback.subject;
+    // Normalize legacy subject codes/names to OBEC canonical
+    const s = SUBJECT_LEGACY_TO_CANONICAL[rawSubject] || SUBJECT_LEGACY_TO_CANONICAL[rawSubject?.toLowerCase?.() || ""] || rawSubject || "";
     const g = meta?.grade_label || courseFallback.grade;
-    const y = meta?.academic_year || courseFallback.year;
-    const sem = meta?.semester || courseFallback.semester;
     const u = meta?.unit_number ?? null;
     const l = meta?.lesson_number ?? null;
     const ut = meta?.unit_title ?? null;
-    // const lt = meta?.lesson_title ?? null; // Removed auto-fill
 
     setSubject(s);
     setGrade(g);
-    setYear(y);
-    setSemester(sem);
     setUnitNumber(u);
     setLessonNumber(l);
     setUnitTitle(ut);
-    // setLessonTitle(lt); // Removed auto-fill
 
-    onChange({ subject: s, grade: g, year: y, semester: sem, unitNumber: u, lessonNumber: l, unitTitle: ut, lessonTitle: null });
+    onChange({ subject: s, grade: g, unitNumber: u, lessonNumber: l, unitTitle: ut });
   }, [scannedMeta, courseFallback.subject, courseFallback.grade, courseFallback.year, courseFallback.semester]);
 
   const emitChange = (patch: Partial<PreviewFields>) => {
     onChange({
       subject: patch.subject ?? subject,
       grade: patch.grade ?? grade,
-      year: patch.year ?? year,
-      semester: patch.semester ?? semester,
       unitNumber: patch.unitNumber !== undefined ? patch.unitNumber : unitNumber,
       lessonNumber: patch.lessonNumber !== undefined ? patch.lessonNumber : lessonNumber,
       unitTitle: patch.unitTitle !== undefined ? patch.unitTitle : unitTitle,
-      lessonTitle: patch.lessonTitle !== undefined ? patch.lessonTitle : lessonTitle,
     });
   };
 
@@ -149,15 +136,10 @@ export default function SmartPreviewPanel({
           onChange={e => { setSubject(e.target.value); emitChange({ subject: e.target.value }); }}
           className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "subject_area", subject)}`}
         >
-          <option value="mathematics">คณิตศาสตร์</option>
-          <option value="science">วิทยาศาสตร์</option>
-          <option value="language_arts">ภาษาไทย</option>
-          <option value="social_studies">สังคมศึกษา</option>
-          <option value="physical_education">พลศึกษา</option>
-          <option value="arts">ศิลปะ</option>
-          <option value="music">ดนตรี</option>
-          <option value="technology">เทคโนโลยี</option>
-          <option value="foreign_language">ภาษาต่างประเทศ</option>
+          {/* OBEC canonical 8 สาราการเรียนรู้กลุ่มหลัก */}
+          {OBEC_CANONICAL_SUBJECT_LIST.map(canonicalName => (
+            <option key={canonicalName} value={canonicalName}>{canonicalName}</option>
+          ))}
         </select>
       </div>
 
@@ -175,37 +157,6 @@ export default function SmartPreviewPanel({
             className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "grade_label", grade)}`}
           >
             {Object.keys(GRADE_MAP).map(g => <option key={g} value={g}>{g}</option>)}
-          </select>
-        </div>
-
-        {/* Academic Year */}
-        <div className="flex-1">
-          <div className="flex items-center justify-between mb-1">
-            <label className="text-xs font-medium text-muted-foreground">ปีการศึกษา</label>
-            {getConfidenceBadge(scannedMeta, "academic_year", year)}
-          </div>
-          <input
-            type="text"
-            value={year}
-            onChange={e => { setYear(e.target.value); emitChange({ year: e.target.value }); }}
-            placeholder="2567"
-            className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "academic_year", year)}`}
-          />
-        </div>
-
-        {/* Semester */}
-        <div className="flex-1">
-          <div className="flex items-center justify-between mb-1">
-            <label className="text-xs font-medium text-muted-foreground">ภาคเรียน</label>
-            {getConfidenceBadge(scannedMeta, "semester", semester)}
-          </div>
-          <select
-            value={semester}
-            onChange={e => { setSemester(e.target.value); emitChange({ semester: e.target.value }); }}
-            className={`w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 ${getConfidenceStyle(scannedMeta, "semester", semester)}`}
-          >
-            <option value="1">1</option>
-            <option value="2">2</option>
           </select>
         </div>
       </div>

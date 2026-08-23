@@ -41,6 +41,7 @@ export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [consentAccepted, setConsentAccepted] = useState(false);
 
   const update = (field: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [field]: e.target.value }));
@@ -61,6 +62,10 @@ export default function RegisterPage() {
     }
     if (form.password !== form.confirmPassword) {
       setError("Passwords do not match.");
+      return;
+    }
+    if (!consentAccepted) {
+      setError("Please accept the Privacy Notice to continue.");
       return;
     }
 
@@ -211,10 +216,30 @@ export default function RegisterPage() {
                   <p className="text-xs text-destructive">Passwords do not match</p>
                 )}
               </div>
+
+              {/* Privacy Notice Consent */}
+              <div className="space-y-2 rounded-md bg-muted/30 border border-border p-3">
+                <label className="flex items-start gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={consentAccepted}
+                    onChange={(e) => setConsentAccepted(e.target.checked)}
+                    disabled={loading}
+                    className="mt-0.5 h-4 w-4 rounded border-input"
+                  />
+                  <span className="text-muted-foreground">
+                    ฉันได้อ่านและยอมรับ{" "}
+                    <Link href="/privacy" className="text-primary font-medium hover:underline" target="_blank">
+                      นโยบายความเป็นส่วนตัว (Privacy Notice)
+                    </Link>{" "}
+                    และยินยอมให้เก็บรวบรวมและประมวลผลข้อมูลตามที่ระบุไว้
+                  </span>
+                </label>
+              </div>
             </CardContent>
 
             <CardFooter className="flex flex-col gap-3">
-              <Button type="submit" className="w-full" disabled={loading || !allRulesMet}>
+              <Button type="submit" className="w-full" disabled={loading || !allRulesMet || !consentAccepted}>
                 {loading ? (
                   <Loader2 className="h-4 w-4 animate-spin mr-2" />
                 ) : (

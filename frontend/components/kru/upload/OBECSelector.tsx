@@ -20,6 +20,7 @@ export interface OBECSelectorProps {
   disabled?: boolean;
   suggestedStandardCode?: string;
   suggestedIndicatorNumbers?: string[];
+  suggestedIndicatorIds?: string[];
   skipReset?: boolean;
 }
 
@@ -32,6 +33,7 @@ export default function OBECSelector({
   disabled = false,
   suggestedStandardCode,
   suggestedIndicatorNumbers,
+  suggestedIndicatorIds,
   skipReset = false,
 }: OBECSelectorProps) {
 
@@ -141,10 +143,18 @@ export default function OBECSelector({
             if (stdMatch) autoStandard = stdMatch.code;
           }
 
-          if (suggestedIndicatorNumbers?.length && !value.indicatorIds.length && autoStandard) {
+          // Priority 1: exact match by indicator_group_id (UUID) — most reliable
+          if (suggestedIndicatorIds?.length && !value.indicatorIds.length) {
             autoIndicators = indList
-              .filter((ind: any) => 
-                suggestedIndicatorNumbers.includes(ind.number) && 
+              .filter((ind: any) => suggestedIndicatorIds.includes(ind.id))
+              .map((ind: any) => ind.id);
+          }
+
+          // Priority 2: match by indicator number + standard code
+          if (!autoIndicators.length && suggestedIndicatorNumbers?.length && !value.indicatorIds.length && autoStandard) {
+            autoIndicators = indList
+              .filter((ind: any) =>
+                suggestedIndicatorNumbers.includes(ind.number) &&
                 ind.standardCode === autoStandard
               )
               .map((ind: any) => ind.id);
@@ -211,7 +221,7 @@ export default function OBECSelector({
     });
   };
 
-  const hasSuggestions = Boolean(suggestedStandardCode || suggestedIndicatorNumbers?.length);
+  const hasSuggestions = Boolean(suggestedStandardCode || suggestedIndicatorNumbers?.length || suggestedIndicatorIds?.length);
 
   return (
     <div className="pt-2 border-t border-border">

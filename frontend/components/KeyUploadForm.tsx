@@ -14,34 +14,74 @@ export function KeyUploadForm() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState("");
   const [error, setError] = useState("");
+  const [teacherKeyPassword, setTeacherKeyPassword] = useState("");
+  const [schoolKeyPassword, setSchoolKeyPassword] = useState("");
+  const [teacherFileProtected, setTeacherFileProtected] = useState(false);
+  const [schoolFileProtected, setSchoolFileProtected] = useState(false);
 
   const teacherInputRef = useRef<HTMLInputElement>(null);
   const schoolInputRef = useRef<HTMLInputElement>(null);
+
+  async function detectProtectedFile(file: File): Promise<{ text: string; isProtected: boolean }> {
+    const text = await file.text();
+    try {
+      const parsed = JSON.parse(text);
+      const isProtected = !!(parsed.ciphertext && parsed.iv && parsed.kdf_salt);
+      return { text, isProtected };
+    } catch {
+      return { text, isProtected: false };
+    }
+  }
 
   const handleTeacherFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setTeacherKeyFile(file);
-    const text = await keyring.importKeyFile(file);
-    setTeacherKeyPreview(text.slice(0, 20) + "...");
+    setTeacherKeyPassword("");
+    setError("");
+    try {
+      const { text, isProtected } = await detectProtectedFile(file);
+      setTeacherFileProtected(isProtected);
+      setTeacherKeyPreview(isProtected ? "[ไฟล์เข้ารหัส] " + file.name : text.slice(0, 20) + "...");
+    } catch {
+      setTeacherFileProtected(false);
+      setTeacherKeyPreview("");
+    }
   };
 
   const handleSchoolFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setSchoolKeyFile(file);
-    const text = await keyStorage.importKeyFile(file);
-    setSchoolKeyPreview(text.slice(0, 20) + "...");
+    setSchoolKeyPassword("");
+    setError("");
+    try {
+      const { text, isProtected } = await detectProtectedFile(file);
+      setSchoolFileProtected(isProtected);
+      setSchoolKeyPreview(isProtected ? "[ไฟล์เข้ารหัส] " + file.name : text.slice(0, 20) + "...");
+    } catch {
+      setSchoolFileProtected(false);
+      setSchoolKeyPreview("");
+    }
   };
 
   const handleImportTeacherKey = async () => {
     if (!teacherKeyFile) return;
+    if (teacherFileProtected && !teacherKeyPassword) {
+      setError("กรุณาใส่รหัสผ่านเพื่อถอดรหัสไฟล์ Key");
+      return;
+    }
     setError("");
     setSuccess("");
     setLoading(true);
 
     try {
-      const keyText = await keyring.importKeyFile(teacherKeyFile);
+      let keyText: string;
+      if (teacherFileProtected) {
+        keyText = await keyStorage.importKeyFileProtected(teacherKeyFile, teacherKeyPassword);
+      } else {
+        keyText = await keyring.importKeyFile(teacherKeyFile);
+      }
 
       // Verify key with backend
       const response = await postgresApi.post("/encryption/teacher-key/verify", {
@@ -58,13 +98,15 @@ export function KeyUploadForm() {
         setSuccess(`Teacher Key (v${response.data.key_version}) บันทึกเรียบร้อย`);
         setTeacherKeyFile(null);
         setTeacherKeyPreview("");
+        setTeacherKeyPassword("");
+        setTeacherFileProtected(false);
         if (teacherInputRef.current) teacherInputRef.current.value = "";
       } else {
         setError("Key ไม่ถูกต้อง หรือหมดอายุแล้ว");
       }
     } catch (err: any) {
       console.error("Teacher key import failed:", err);
-      setError(err.response?.data?.detail || "ไม่สามารถ import Teacher Key ได้");
+      setError(err.message || err.response?.data?.detail || "ไม่สามารถ import Teacher Key ได้");
     } finally {
       setLoading(false);
     }
@@ -72,12 +114,21 @@ export function KeyUploadForm() {
 
   const handleImportSchoolKey = async () => {
     if (!schoolKeyFile || !schoolId) return;
+    if (schoolFileProtected && !schoolKeyPassword) {
+      setError("กรุณาใส่รหัสผ่านเพื่อถอดรหัสไฟล์ Key");
+      return;
+    }
     setError("");
     setSuccess("");
     setLoading(true);
 
     try {
-      const keyText = await keyStorage.importKeyFile(schoolKeyFile);
+      let keyText: string;
+      if (schoolFileProtected) {
+        keyText = await keyStorage.importKeyFileProtected(schoolKeyFile, schoolKeyPassword);
+      } else {
+        keyText = await keyStorage.importKeyFile(schoolKeyFile);
+      }
 
       // Verify key with backend
       const response = await postgresApi.post("/encryption/school-key/verify", {
@@ -91,13 +142,15 @@ export function KeyUploadForm() {
         setSchoolKeyFile(null);
         setSchoolKeyPreview("");
         setSchoolId("");
+        setSchoolKeyPassword("");
+        setSchoolFileProtected(false);
         if (schoolInputRef.current) schoolInputRef.current.value = "";
       } else {
         setError("School Key ไม่ถูกต้อง หรือหมดอายุแล้ว");
       }
     } catch (err: any) {
       console.error("School key import failed:", err);
-      setError(err.response?.data?.detail || "ไม่สามารถ import School Key ได้");
+      setError(err.message || err.response?.data?.detail || "ไม่สามารถ import School Key ได้");
     } finally {
       setLoading(false);
     }
@@ -125,16 +178,25 @@ export function KeyUploadForm() {
         <input
           ref={teacherInputRef}
           type="file"
-          accept=".key"
+          accept=".key,.json"
           onChange={handleTeacherFileChange}
           className="w-full text-sm text-muted-foreground file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-indigo-50 dark:file:bg-indigo-950/60 file:text-indigo-700 dark:file:text-indigo-300 hover:file:bg-indigo-100 dark:hover:file:bg-indigo-900/60 mb-3"
         />
         {teacherKeyPreview && (
           <div className="text-xs text-muted-foreground mb-2">Preview: {teacherKeyPreview}</div>
         )}
+        {teacherFileProtected && (
+          <input
+            type="password"
+            value={teacherKeyPassword}
+            onChange={(e) => setTeacherKeyPassword(e.target.value)}
+            placeholder="รหัสผ่านสำหรับถอดรหัสไฟล์ Key"
+            className="w-full border border-input bg-transparent rounded-lg px-3 py-2 text-sm mb-3 focus:ring-2 focus:ring-ring outline-none"
+          />
+        )}
         <button
           onClick={handleImportTeacherKey}
-          disabled={!teacherKeyFile || loading}
+          disabled={!teacherKeyFile || loading || (teacherFileProtected && !teacherKeyPassword)}
           className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-muted text-white text-sm font-medium py-2 rounded-lg transition-colors"
         >
           {loading ? "กำลังตรวจสอบ..." : "นำเข้า Teacher Key"}
@@ -157,16 +219,25 @@ export function KeyUploadForm() {
         <input
           ref={schoolInputRef}
           type="file"
-          accept=".key"
+          accept=".key,.json"
           onChange={handleSchoolFileChange}
           className="w-full text-sm text-muted-foreground file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-medium file:bg-cyan-50 dark:file:bg-cyan-950/60 file:text-cyan-700 dark:file:text-cyan-300 hover:file:bg-cyan-100 dark:hover:file:bg-cyan-900/60 mb-3"
         />
         {schoolKeyPreview && (
           <div className="text-xs text-muted-foreground mb-2">Preview: {schoolKeyPreview}</div>
         )}
+        {schoolFileProtected && (
+          <input
+            type="password"
+            value={schoolKeyPassword}
+            onChange={(e) => setSchoolKeyPassword(e.target.value)}
+            placeholder="รหัสผ่านสำหรับถอดรหัสไฟล์ Key"
+            className="w-full border border-input bg-transparent rounded-lg px-3 py-2 text-sm mb-3 focus:ring-2 focus:ring-ring outline-none"
+          />
+        )}
         <button
           onClick={handleImportSchoolKey}
-          disabled={!schoolKeyFile || !schoolId || loading}
+          disabled={!schoolKeyFile || !schoolId || loading || (schoolFileProtected && !schoolKeyPassword)}
           className="w-full bg-cyan-600 hover:bg-cyan-700 disabled:bg-muted text-white text-sm font-medium py-2 rounded-lg transition-colors"
         >
           {loading ? "กำลังตรวจสอบ..." : "นำเข้า School Key"}

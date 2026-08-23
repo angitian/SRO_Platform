@@ -101,10 +101,21 @@ def _build_curriculum_alignment(result: "MetadataResult", subject_th: str) -> Op
         matched = [i for i in inds if i['indicator_number'] in (result.suggested_indicator_numbers or [])]
         if not matched:
             matched = inds
+        # Fallback strand: first non-null strand_name in the indicator list
+        strand_name = inds[0].get('strand_name')
+        if not strand_name:
+            strand_name = next((i.get('strand_name') for i in inds if i.get('strand_name')), None)
+        if not strand_name:
+            logger.warning(
+                "_build_curriculum_alignment: strand_name is None for std=%s subject=%s grade=%s",
+                std_code, subject_th, grade,
+            )
+        curriculum_year = inds[0].get('curriculum_year')
         return CurriculumAlignmentItem(
-            strand=inds[0].get('strand_name'),
+            strand=strand_name,
             standard_code=std_code,
             standard_title=None,
+            curriculum_year=curriculum_year,
             indicator_ids=[i['indicator_group_id'] for i in matched],
             indicator_texts=[i.get('indicator_description', '') for i in matched],
         )

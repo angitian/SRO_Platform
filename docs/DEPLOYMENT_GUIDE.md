@@ -28,6 +28,26 @@ NEXT_PUBLIC_API_URL=https://your-domain.com/api
 
 # Encryption (generate secure keys)
 ENCRYPTION_MASTER_KEY=your-encryption-master-key
+
+# Phase 2.1: Cookie Auth
+COOKIE_SECURE=true
+COOKIE_SAMESITE=lax
+
+# Phase 2.2: CSRF
+CSRF_SECRET=GENERATE_A_SECURE_SECRET_HERE
+
+# Phase 2.3: Redis (rate limiting, caching)
+REDIS_URL=redis://redis:6379/0
+
+# Phase 3.1: Sentry (error tracking)
+SENTRY_DSN=https://xxx@sentry.io/yyy
+SENTRY_ENVIRONMENT=production
+SENTRY_TRACES_SAMPLE_RATE=0.1
+NEXT_PUBLIC_SENTRY_DSN=https://xxx@sentry.io/yyy
+
+# Google OAuth
+GOOGLE_CLIENT_ID=your-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
 ```
 
 ## Deployment Steps
@@ -116,6 +136,7 @@ docker-compose -f docker-compose.yml up -d
 ```yaml
 # docker-compose.yml includes:
 # - postgresql: Database (port 5432)
+# - redis: Cache & rate limiter (port 6379)
 # - backend: FastAPI app (port 8000)
 # - frontend: Next.js app (port 3000)
 # - nginx: Reverse proxy (port 80/443)
@@ -124,9 +145,10 @@ docker-compose -f docker-compose.yml up -d
 ### Service Startup Order
 
 1. **PostgreSQL** — must be healthy before backend starts
-2. **Backend** — runs migrations on startup, then serves API
-3. **Frontend** — builds at runtime or uses prebuilt image
-4. **Nginx** — routes `/api/*` to backend, everything else to frontend
+2. **Redis** — must be healthy before backend starts (rate limiter & cache)
+3. **Backend** — runs migrations on startup, then serves API
+4. **Frontend** — builds at runtime or uses prebuilt image
+5. **Nginx** — routes `/api/*` to backend, everything else to frontend
 
 ### Health Check Endpoints
 
@@ -135,10 +157,16 @@ docker-compose -f docker-compose.yml up -d
 | Backend | `GET /api/health` | `{"status": "ok"}` |
 | Frontend | `GET /` | HTTP 200 |
 | PostgreSQL | `pg_isready` | accepts connections |
+| Redis | `redis-cli ping` | `PONG` |
 
 ### Pre-Deployment Checklist
 
 - [ ] `.env.production` created with all required variables
+- [ ] `COOKIE_SECURE=true` set (requires HTTPS)
+- [ ] `CSRF_SECRET` set to a secure random value
+- [ ] `REDIS_URL` points to Redis service
+- [ ] `SENTRY_DSN` + `NEXT_PUBLIC_SENTRY_DSN` set (if using Sentry)
+- [ ] `GEMINI_API_KEY` set (if using AI narrative features)
 - [ ] SSL certificate obtained (Let's Encrypt or custom)
 - [ ] Database migrations tested on staging
 - [ ] Backup of production database created

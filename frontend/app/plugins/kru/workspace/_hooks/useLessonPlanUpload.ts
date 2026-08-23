@@ -12,7 +12,6 @@ export function useLessonPlanUpload(
 ) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [planName, setPlanName] = useState("");
-  const [weekNo, setWeekNo] = useState(1);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -63,7 +62,7 @@ export function useLessonPlanUpload(
       if (meta.curriculum_alignment?.strand) {
         setObecSelection({
           strandName: meta.curriculum_alignment.strand,
-          curriculumYear: 2560,
+          curriculumYear: meta.curriculum_alignment.curriculum_year || 2560,
           standardCode: meta.curriculum_alignment.standard_code || "",
           indicatorIds: meta.curriculum_alignment.indicator_ids,
         });
@@ -81,7 +80,7 @@ export function useLessonPlanUpload(
       setUploadError("กรุณาเลือกไฟล์แผนการสอน");
       return;
     }
-    const finalPlanName = planName || previewFields?.lessonTitle;
+    const finalPlanName = planName || scannedMeta?.lesson_title;
     if (!finalPlanName || !finalPlanName.trim()) {
       setUploadError("กรุณากรอกชื่อแผนการสอน");
       return;
@@ -169,8 +168,6 @@ export function useLessonPlanUpload(
     setSelectedFile,
     planName,
     setPlanName,
-    weekNo,
-    setWeekNo,
     uploading,
     uploadError,
     setUploadError,

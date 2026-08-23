@@ -30,7 +30,7 @@ import { keyring } from "@/lib/keyring";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { getEffectiveTeacherId } from "@/lib/teacher-utils";
 import { resolveStudentName } from "@/lib/decryption-helper";
-import { importAesKey, aesGcmEncrypt, aesGcmDecrypt } from "@/lib/aes-gcm";
+import { importAesKey, aesGcmEncrypt, aesGcmDecrypt } from "@/lib/encryption";
 import { generateMasterToken, generateCompositeToken } from "@/lib/token-generator";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
 

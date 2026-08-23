@@ -2,6 +2,28 @@
 
 import { useState, useRef, useEffect } from "react";
 import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
+import { normalizeSubjectName } from "@/lib/constants/obec";
+
+// Unified OBEC canonical mapping — replaces 3 duplicate SUBJECT_EN_TO_THAI maps below.
+// Legacy codes/short forms are normalized to canonical OBEC Thai names.
+const SUBJECT_EN_TO_THAI: Record<string, string> = {
+  mathematics: normalizeSubjectName("mathematics"),
+  science: normalizeSubjectName("science"),
+  science_additional: normalizeSubjectName("วิทยาศาสตร์เพิ่มเติม"),
+  thai: normalizeSubjectName("ภาษาไทย"),
+  social_studies: normalizeSubjectName("social_studies"),
+  geography: normalizeSubjectName("ภูมิศาสตร์"),
+  foreign_language: normalizeSubjectName("foreign_language"),
+  art: normalizeSubjectName("arts"),
+  arts: normalizeSubjectName("arts"),
+  music: normalizeSubjectName("music"),
+  technology: normalizeSubjectName("technology"),
+  health: normalizeSubjectName("สุขศึกษา"),
+  physical_education: normalizeSubjectName("physical_education"),
+  health_physical: normalizeSubjectName("health_physical"),
+  career: normalizeSubjectName("career"),
+  career_technology: normalizeSubjectName("career_technology"),
+};
 
 export function useExamUpload(
   course: any,
@@ -69,19 +91,6 @@ export function useExamUpload(
       const scanData = res.data;
       setExamScanResult(scanData);
       
-      const SUBJECT_EN_TO_THAI: Record<string, string> = {
-        mathematics: "คณิตศาสตร์",
-        science: "วิทยาศาสตร์",
-        science_additional: "วิทยาศาสตร์เพิ่มเติม",
-        thai: "ภาษาไทย",
-        social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        geography: "ภูมิศาสตร์",
-        foreign_language: "ภาษาต่างประเทศ",
-        art: "ศิลปะ",
-        health: "สุขศึกษาและพลศึกษา",
-        career: "การงานอาชีพ",
-      };
-
       const defaultFields: Partial<AssessmentScanResponse> = {
         subject_area: scanData.subject_area || SUBJECT_EN_TO_THAI[course.subject] || course.subject || "",
         grade_label: scanData.grade_label || course.grade || "",
@@ -107,11 +116,6 @@ export function useExamUpload(
 
     } catch (err: any) {
       setExamScanError(err?.response?.data?.detail || "สแกนข้อสอบไม่สำเร็จ กรุณากรอกข้อมูลเอง");
-      const SUBJECT_EN_TO_THAI: Record<string, string> = {
-        mathematics: "คณิตศาสตร์", science: "วิทยาศาสตร์", science_additional: "วิทยาศาสตร์เพิ่มเติม",
-        thai: "ภาษาไทย", social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม", geography: "ภูมิศาสตร์",
-        foreign_language: "ภาษาต่างประเทศ", art: "ศิลปะ", health: "สุขศึกษาและพลศึกษา", career: "การงานอาชีพ",
-      };
       setEditedScanFields({
         subject_area: SUBJECT_EN_TO_THAI[course.subject] || course.subject || "",
         grade_label: course.grade || "",
@@ -225,11 +229,6 @@ export function useExamUpload(
     // Auto-fill metadata from plan
     const plan = lessonPlansRaw.find(p => p.id === planId);
     if (plan) {
-      const SUBJECT_EN_TO_THAI: Record<string, string> = {
-        mathematics: "คณิตศาสตร์", science: "วิทยาศาสตร์", science_additional: "วิทยาศาสตร์เพิ่มเติม",
-        thai: "ภาษาไทย", social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม", geography: "ภูมิศาสตร์",
-        foreign_language: "ภาษาต่างประเทศ", art: "ศิลปะ", health: "สุขศึกษาและพลศึกษา", career: "การงานอาชีพ",
-      };
       setEditedScanFields(prev => ({
         ...prev,
         subject_area: SUBJECT_EN_TO_THAI[plan.subject_area] || plan.subject_area || prev.subject_area,

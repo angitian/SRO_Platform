@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { postgresApi } from "@/lib/api";
 import { keyring } from "@/lib/keyring";
+import { keyStorage } from "@/lib/keyStorage";
 
 interface TeacherKeyError {
   message?: string;
@@ -19,6 +20,8 @@ export function TeacherKeyGenerator() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [errorData, setErrorData] = useState<TeacherKeyError | null>(null);
+  const [exportPassword, setExportPassword] = useState("");
+  const [exportLoading, setExportLoading] = useState(false);
 
   const handleGenerate = async () => {
     setError("");
@@ -52,15 +55,26 @@ export function TeacherKeyGenerator() {
     }
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!key) return;
-    const blob = new Blob([key], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `teacher-key-v${keyVersion || 1}.key`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (!exportPassword || exportPassword.length < 8) {
+      setError("รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร");
+      return;
+    }
+    setExportLoading(true);
+    setError("");
+    try {
+      await keyStorage.exportKeyFileProtected(
+        key,
+        `teacher-key-v${keyVersion || 1}.json`,
+        exportPassword
+      );
+      setExportPassword("");
+    } catch (err: any) {
+      setError(err.message || "ไม่สามารถส่งออก key ได้");
+    } finally {
+      setExportLoading(false);
+    }
   };
 
   return (
@@ -119,11 +133,31 @@ export function TeacherKeyGenerator() {
           <div className="text-xs text-amber-600 dark:text-amber-400 mb-3">
             Key Version: {keyVersion} | บันทึกลง browser แล้ว (localStorage)
           </div>
+          <div className="space-y-2 mb-3">
+            <label className="text-xs text-amber-700 dark:text-amber-400 font-medium">
+              รหัสผ่านสำหรับเข้ารหัสไฟล์ Key (อย่างน้อย 8 ตัวอักษร)
+            </label>
+            <input
+              type="password"
+              value={exportPassword}
+              onChange={(e) => setExportPassword(e.target.value)}
+              placeholder="ตั้งรหัสผ่านเพื่อปกป้องไฟล์ Key"
+              className="w-full border border-amber-300 dark:border-amber-700 bg-card rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-amber-400 outline-none"
+            />
+          </div>
           <button
             onClick={handleDownload}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors flex items-center gap-2"
+            disabled={!exportPassword || exportPassword.length < 8 || exportLoading}
+            className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors flex items-center gap-2 w-full justify-center"
           >
-            📥 ดาวน์โหลด Key File
+            {exportLoading ? (
+              <>
+                <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
+                กำลังเข้ารหัส...
+              </>
+            ) : (
+              "📥 ดาวน์โหลด Key File (เข้ารหัส)"
+            )}
           </button>
         </div>
       )}

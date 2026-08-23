@@ -125,9 +125,13 @@ class TokenData(BaseModel):
 
 
 class RefreshToken(BaseModel):
-    """Schema for refresh token request"""
-    
-    refresh_token: str = Field(..., description="Refresh token")
+    """Schema for refresh token request.
+
+    Phase 2.1: `refresh_token` is optional in the body to support cookie-based
+    refresh. When omitted, the endpoint reads it from the httpOnly cookie.
+    """
+
+    refresh_token: Optional[str] = Field(None, description="Refresh token (optional when using cookie auth)")
 
 
 class PasswordChange(BaseModel):

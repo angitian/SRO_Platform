@@ -25,6 +25,8 @@ import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
 import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
 import { postgresApi, clearApiCache } from "@/lib/api";
 import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/kru-education";
+import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
+import { getExamTitle } from "@/lib/constants/exam-types";
 import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
 import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
@@ -39,6 +41,9 @@ import { TabUploadLesson } from "./tabs/TabUploadLesson";
 import { TabAssessment } from "./tabs/TabAssessment";
 import { TabAnswerKey } from "./tabs/TabAnswerKey";
 import { TabPerformance } from "./tabs/TabPerformance";
+import { TabTermAnalytics } from "./tabs/TabTermAnalytics";
+import { TermSummaryReportModal } from "./modals/TermSummaryReportModal";
+import type { TermSummaryPayload } from "@/lib/kru-api";
 import { PopupModal } from "./modals/PopupModal";
 import { LpHitlPopup } from "./modals/LpHitlPopup";
 import { PlanSelectorModal } from "./modals/PlanSelectorModal";
@@ -107,7 +112,6 @@ interface UploadedFile {
   linkedExamIds?: string[];
   examType?: string;
   planName?: string;
-  weekNo?: string;
   className?: string;
   scoreName?: string;
   subject_area?: string;
@@ -126,7 +130,7 @@ interface UploadedFile {
 function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const router = useRouter();
 
-  const [activeMode, setActiveMode] = useState<"assessment" | "answer_key" | "performance" | "upload_lesson">("upload_lesson");
+  const [activeMode, setActiveMode] = useState<"assessment" | "answer_key" | "performance" | "upload_lesson" | "analytics">("upload_lesson");
   const [uploading, setUploading] = useState(false);
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [keyInput, setKeyInput] = useState("");
@@ -140,7 +144,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [lessonPlansRaw, setLessonPlansRaw] = useState<any[]>([]);
 
   // ── Exam form state ──
-  const [examName, setExamName] = useState("");
+  // examName removed — use editedScanFields.exam_title (AI-extracted, user-editable) instead
   const [examType, setExamType] = useState("");
   const [editedScanFields, setEditedScanFields] = useState<Partial<AssessmentScanResponse>>({});
   type FieldSource = "exam" | "plan" | "course" | "manual";
@@ -548,21 +552,29 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   }, [courseId]);
 
   // ── SUBJECT/GRADE options + mappings (declared early for use in effects) ──
-  const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
+  // OBEC canonical 8 core subjects — single source of truth from @/lib/constants/obec
+  const SUBJECT_OPTIONS = OBEC_CANONICAL_SUBJECT_LIST;
   const GRADE_OPTIONS = ["ป.1", "ป.2", "ป.3", "ป.4", "ป.5", "ป.6", "ม.1", "ม.2", "ม.3", "ม.4", "ม.5", "ม.6"];
 
-  // Mapping: English subject_area (from AcademicContext) → Thai label (for dropdown)
+  // Mapping: English subject_area (from AcademicContext) → Thai canonical label (for dropdown)
+  // Uses normalizeSubjectName() so legacy codes/short forms map to OBEC canonical names
   const SUBJECT_EN_TO_THAI: Record<string, string> = {
-    mathematics: "คณิตศาสตร์",
-    science: "วิทยาศาสตร์",
-    science_additional: "วิทยาศาสตร์เพิ่มเติม",
-    thai: "ภาษาไทย",
-    social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
-    geography: "ภูมิศาสตร์",
-    foreign_language: "ภาษาต่างประเทศ",
-    art: "ศิลปะ",
-    health: "สุขศึกษาและพลศึกษา",
-    career: "การงานอาชีพ",
+    mathematics: normalizeSubjectName("mathematics"),
+    science: normalizeSubjectName("science"),
+    science_additional: normalizeSubjectName("วิทยาศาสตร์เพิ่มเติม"),
+    thai: normalizeSubjectName("ภาษาไทย"),
+    social_studies: normalizeSubjectName("social_studies"),
+    geography: normalizeSubjectName("ภูมิศาสตร์"),
+    foreign_language: normalizeSubjectName("foreign_language"),
+    art: normalizeSubjectName("arts"),
+    arts: normalizeSubjectName("arts"),
+    music: normalizeSubjectName("music"),
+    technology: normalizeSubjectName("technology"),
+    health: normalizeSubjectName("สุขศึกษา"),
+    physical_education: normalizeSubjectName("physical_education"),
+    health_physical: normalizeSubjectName("health_physical"),
+    career: normalizeSubjectName("career"),
+    career_technology: normalizeSubjectName("career_technology"),
   };
 
   // Only show missing-field warnings for fields that have UI inputs in the exam scan preview
@@ -600,6 +612,27 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       });
     }
   }, [course.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Auto-fill TabPerformance defaults from Course Context ──
+  useEffect(() => {
+    if (course.id) {
+      // Default examDate to today (ISO yyyy-mm-dd) if not set
+      if (!examDate) {
+        const today = new Date();
+        const yyyy = today.getFullYear();
+        const mm = String(today.getMonth() + 1).padStart(2, "0");
+        const dd = String(today.getDate()).padStart(2, "0");
+        setExamDate(`${yyyy}-${mm}-${dd}`);
+      }
+    }
+  }, [course.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── P2: Wire examType (TabAssessment) → assessmentType (TabPerformance) ──
+  useEffect(() => {
+    if (examType && !assessmentType) {
+      setAssessmentType(examType);
+    }
+  }, [examType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Lesson Plans & Documents ──
   const [lessonPlans, setLessonPlans] = useState<LessonPlan[]>([]);
@@ -746,7 +779,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         linkedExamIds: [],
         examType: doc.metadata?.exam_type || doc.doc_metadata?.exam_type || "",
         planName: "",
-        weekNo: "",
         className: "",
         scoreName: "",
         subject_area: doc.metadata?.subject_area || doc.doc_metadata?.subject_area || "",
@@ -839,7 +871,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   // ── Form state ──
   const [planName, setPlanName] = useState("");
-  const [weekNo, setWeekNo] = useState(1);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -894,6 +925,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [reportCardDetailLoading, setReportCardDetailLoading] = useState(false);
   const [lastReportCardId, setLastReportCardId] = useState<string | null>(null);
   const [reportCardDownloading, setReportCardDownloading] = useState(false);
+
+  // ── Term Summary (end-of-term AI executive report) state ──
+  const [termSummaryOpen, setTermSummaryOpen] = useState(false);
+  const [termSummaryResult, setTermSummaryResult] = useState<TermSummaryPayload | null>(null);
 
   // Load teacher profile + classrooms
   useEffect(() => {
@@ -986,7 +1021,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       if (meta.curriculum_alignment?.strand) {
         setObecSelection({
           strandName: meta.curriculum_alignment.strand,
-          curriculumYear: 2560,
+          curriculumYear: meta.curriculum_alignment.curriculum_year || 2560,
           standardCode: meta.curriculum_alignment.standard_code || "",
           indicatorIds: meta.curriculum_alignment.indicator_ids,
         });
@@ -1004,8 +1039,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setUploadError("กรุณาเลือกไฟล์แผนการสอน");
       return;
     }
-    // Prioritize planName (manual/auto-filled input) then fallback to previewFields.lessonTitle
-    const finalPlanName = planName || previewFields?.lessonTitle;
+    // Prioritize planName (manual/auto-filled input) then fallback to scannedMeta.lesson_title
+    const finalPlanName = planName || scannedMeta?.lesson_title;
     if (!finalPlanName || !finalPlanName.trim()) {
       setUploadError("กรุณากรอกชื่อแผนการสอน");
       return;
@@ -1072,9 +1107,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         pre_scanned_activities: scannedMeta?.activities || undefined,
         pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
         pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
-        unit_title: scannedMeta?.unit_title || undefined,
-        unit_number: scannedMeta?.unit_number || undefined,
-        lesson_number: scannedMeta?.lesson_number || undefined,
+        unit_title: (previewFields?.unitTitle ?? scannedMeta?.unit_title) || undefined,
+        unit_number: (previewFields?.unitNumber ?? scannedMeta?.unit_number) || undefined,
+        lesson_number: (previewFields?.lessonNumber ?? scannedMeta?.lesson_number) || undefined,
       });
 
       setUploadSuccess(
@@ -1227,10 +1262,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           metadata: {
             ...existingMetadata, // Preserve existing metadata including obec_coverage
             is_exam: true,
-            exam_name: examName || editedScanFields.exam_title || examFile.name.replace(/\.[^/.]+$/, ""),
-            exam_title: examName || editedScanFields.exam_title || "",
+            exam_title: (editedScanFields.exam_title || getExamTitle({ exam_title: editedScanFields.exam_title || undefined }, examFile.name.replace(/\.[^/.]+$/, "")) || undefined),
             exam_type: examType || "อื่นๆ",
-            linked_plan_id: linkedPlanId
+            linked_plan_id: linkedPlanId,
+            // Wire user-edited fields from TabAssessment to backend metadata
+            subject_area: editedScanFields.subject_area || existingMetadata.subject_area || undefined,
+            grade_label: editedScanFields.grade_label || existingMetadata.grade_label || undefined,
+            academic_year: editedScanFields.academic_year || existingMetadata.academic_year || undefined,
+            semester: editedScanFields.semester || existingMetadata.semester || undefined,
           }
         });
       } catch (metaErr) {
@@ -1239,7 +1278,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       }
 
       // Always persist to localStorage so examDocs filter recognizes this file as an exam
-      const persistData = { ...(examScanResult || {}), ...editedScanFields, examName, examType, linkedPlanId, wave2Result };
+      const persistData = { ...(examScanResult || {}), ...editedScanFields, examType, linkedPlanId, wave2Result };
       localStorage.setItem(`examScan_${documentId}`, JSON.stringify(persistData));
       console.log("[ID-VALIDATION] localStorage saved key=", `examScan_${documentId}`);
 
@@ -1267,7 +1306,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       // Note: Do NOT clear wave2Result here — Wave 2 runs async in background
       setEditedScanFields({});
       setFieldSources({});
-      setExamName("");
       setExamType("");
       setLinkedPlanId(null);
       if (examFileInputRef.current) examFileInputRef.current.value = "";
@@ -1732,8 +1770,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             uploadSuccess={uploadSuccess}
             planName={planName}
             setPlanName={setPlanName}
-            weekNo={weekNo}
-            setWeekNo={setWeekNo}
             fileInputRef={fileInputRef}
             selectedFile={selectedFile}
             handleFileSelect={handleFileSelect}
@@ -1766,8 +1802,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             examScanning={examScanning}
             examScanResult={examScanResult}
             examScanError={examScanError}
-            examName={examName}
-            setExamName={setExamName}
             examType={examType}
             setExamType={setExamType}
             editedScanFields={editedScanFields}
@@ -1840,6 +1874,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         {/* ════════════════ TAB 3: อัพโหลดคะแนนสอบ — 3 columns ════════════════ */}
         {activeMode === "performance" && (
           <TabPerformance
+            course={course}
             prefilledAssessmentId={prefilledAssessmentId}
             setPrefilledAssessmentId={setPrefilledAssessmentId}
             examDocs={examDocs}
@@ -1870,6 +1905,20 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           />
         )}
 
+        {/* ════════════════ TAB 4: วิเคราะห์สรุปผลรายเทอมด้วย AI ════════════════ */}
+        {activeMode === "analytics" && (
+          <TabTermAnalytics
+            course={course}
+            classroomList={classroomList}
+            selectedClassroomId={selectedClassroomId}
+            setSelectedClassroomId={setSelectedClassroomId}
+            onOpenSummary={(payload) => {
+              setTermSummaryResult(payload);
+              setTermSummaryOpen(true);
+            }}
+          />
+        )}
+
       </div>
 
       {/* ════════════════ Score Mapping Modal ════════════════ */}
@@ -1892,6 +1941,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           if (reportCardDetail) handleReportCardDownload(reportCardDetail.id, format, sections);
         }}
         downloading={reportCardDownloading}
+      />
+
+      {/* ════════════════ Term Summary Report Modal (end-of-term AI executive report) ════════════════ */}
+      <TermSummaryReportModal
+        open={termSummaryOpen}
+        onClose={() => setTermSummaryOpen(false)}
+        payload={termSummaryResult}
       />
 
       {/* ════════════════ Popup Modal ════════════════ */}

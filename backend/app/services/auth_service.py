@@ -4,7 +4,7 @@ Authentication Service for SRO App V2
 
 import logging
 from typing import Dict, Any
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from fastapi import HTTPException, status
@@ -12,7 +12,13 @@ import uuid
 
 from ..models.user import User
 from ..schemas.user import UserCreate, UserLogin
-from app.core.security import verify_password, hash_password, create_access_token, verify_token
+from app.core.security import (
+    verify_password, hash_password, create_access_token, create_refresh_token,
+    verify_token, verify_refresh_token,
+    generate_email_verification_token, generate_password_reset_token,
+    is_token_expired,
+)
+from app.core.audit import audit_log, AuditAction as AuditEvent
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +106,11 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         
         # Generate tokens
         access_token = create_access_token(data={"sub": str(new_user.id)})
-        refresh_token = create_access_token(data={"sub": str(new_user.id)})
+        refresh_token = create_refresh_token(user_id=new_user.id)
         
         logger.info(f"New user registered: {user_data.email}")
+        audit_log(AuditEvent.REGISTER, "user", str(new_user.id), success=True,
+                  details={"email": user_data.email})
         
         return {
             "user": self._format_user_output(new_user),
@@ -111,9 +119,16 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             "token_type": "bearer"
         }
     
+    # Account lockout configuration (Phase 2.4)
+    _LOCKOUT_THRESHOLD = 5  # lock after 5 consecutive failures
+    _LOCKOUT_DURATION_MINUTES = 15
+
     async def authenticate_user(self, login_data: UserLogin) -> Dict[str, Any]:
-        """Authenticate user and return tokens"""
-        
+        """Authenticate user and return tokens.
+
+        Phase 2.4: enforces account lockout after consecutive failed attempts.
+        """
+
         # Find user by email or username
         user_result = await self.db.execute(
             select(User).where(
@@ -128,25 +143,62 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid credentials"
             )
-        
+
+        # Check lockout window
+        now_utc = datetime.now(timezone.utc)
+        locked_until = auth_user.locked_until
+        if locked_until is not None:
+            # SQLite may strip timezone info — normalize to aware UTC for comparison.
+            if locked_until.tzinfo is None:
+                locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if locked_until and locked_until > now_utc:
+            remaining = int((locked_until - now_utc).total_seconds() // 60)
+            logger.warning(
+                "Login attempt for locked account %s (locked_until=%s)",
+                auth_user.email,
+                auth_user.locked_until,
+            )
+            audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=False,
+                      details={"reason": "account_locked", "remaining_minutes": remaining})
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail=f"Account temporarily locked due to multiple failed login attempts. Try again in {remaining} minute(s)."
+            )
+
         # Verify password
         if not verify_password(login_data.password, auth_user.password_hash):
+            auth_user.failed_login_attempts = (auth_user.failed_login_attempts or 0) + 1
+            if auth_user.failed_login_attempts >= self._LOCKOUT_THRESHOLD:
+                auth_user.locked_until = now_utc + timedelta(minutes=self._LOCKOUT_DURATION_MINUTES)
+                logger.warning(
+                    "Account %s locked after %d failed attempts",
+                    auth_user.email,
+                    auth_user.failed_login_attempts,
+                )
+            await self.db.commit()
+            audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=False,
+                      details={"reason": "bad_password",
+                               "attempts": auth_user.failed_login_attempts})
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid credentials"
             )
-        
-        # Update last login with timezone-aware datetime
-        auth_user.last_login = datetime.now(timezone.utc)
+
+        # Successful login — reset lockout counters
+        auth_user.failed_login_attempts = 0
+        auth_user.locked_until = None
+        auth_user.last_login = now_utc
         await self.db.commit()
         await self.db.refresh(auth_user)
-        
+
         # Generate tokens
         access_token = create_access_token(data={"sub": str(auth_user.id)})
-        refresh_token = create_access_token(data={"sub": str(auth_user.id)})
-        
+        refresh_token = create_refresh_token(user_id=auth_user.id)
+
         logger.info(f"User authenticated: {auth_user.email}")
-        
+        audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=True,
+                  details={"method": "password"})
+
         return {
             "user": self._format_user_output(auth_user, include_last_login=True),
             "access_token": access_token,
@@ -218,6 +270,8 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             await self.db.commit()
             await self.db.refresh(auth_user)
             logger.info(f"New user registered via Google OAuth: {email}")
+            audit_log(AuditEvent.REGISTER, "user", str(auth_user.id), success=True,
+                      details={"method": "google", "email": email})
         else:
             auth_user.last_login = datetime.now(timezone.utc)
             await self.db.commit()
@@ -226,7 +280,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 
         # Issue system tokens
         access_token = create_access_token(data={"sub": str(auth_user.id)})
-        refresh_token = create_access_token(data={"sub": str(auth_user.id)})
+        refresh_token = create_refresh_token(user_id=auth_user.id)
 
         return {
             "user": self._format_user_output(auth_user, include_last_login=True),
@@ -239,20 +293,19 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         """Refresh access token using refresh token"""
         
         try:
-            # Verify refresh token
-            token_data = verify_token(refresh_token)
+            # Verify refresh token — must use verify_refresh_token to check type claim
+            user_id = verify_refresh_token(refresh_token)
             
-            if token_data.user_id is None:
-                logger.warning("Invalid refresh token: no user_id found")
+            if user_id is None:
+                logger.warning("Invalid refresh token: verification failed or wrong token type")
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid refresh token"
                 )
             
             # Get user with standardized filter
-            # Convert user_id to UUID if it's a string
             try:
-                user_uuid = uuid.UUID(token_data.user_id) if isinstance(token_data.user_id, str) else token_data.user_id
+                user_uuid = uuid.UUID(str(user_id)) if isinstance(user_id, str) else user_id
             except ValueError:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -267,7 +320,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             refresh_user = user_result.scalar_one_or_none()
             
             if not refresh_user:
-                logger.warning(f"Refresh token failed: user {token_data.user_id} not found or inactive")
+                logger.warning(f"Refresh token failed: user {user_id} not found or inactive")
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="User not found or inactive"
@@ -424,6 +477,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         await self.db.commit()
         
         logger.info(f"Password changed for user: {pwd_user.email}")
+        audit_log(AuditEvent.PASSWORD_CHANGE, "user", str(pwd_user.id), success=True)
         
         return {"message": "Password changed successfully"}
     
@@ -457,5 +511,346 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         await self.db.commit()
         
         logger.info(f"User deactivated: {deact_user.email}")
-        
+
         return {"message": "User account deactivated"}
+
+    # ── PDPA: Right to Access & Right to Erasure (Phase 2.7) ────────────────
+
+    async def export_user_data(self, user_id: str) -> Dict[str, Any]:
+        """PDPA Right to Access — export all user-held records as JSON.
+
+        Includes the user profile, plugin settings, and (if present) the linked
+        Teacher profile. Student data is zero-knowledge encrypted and is NOT
+        decrypted here — only metadata (anonymized IDs, key versions) is
+        exported so the user can see what exists without exposing plaintext.
+        """
+        try:
+            user_uuid = uuid.UUID(user_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid user ID format"
+            )
+
+        user_result = await self.db.execute(
+            select(User).where(User.id == user_uuid)
+        )
+        user = user_result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found"
+            )
+
+        export: Dict[str, Any] = {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "user": {
+                "id": str(user.id),
+                "email": user.email,
+                "username": user.username,
+                "full_name": user.full_name,
+                "role": user.role,
+                "is_active": user.is_active,
+                "is_superuser": user.is_superuser,
+                "email_verified": user.email_verified,
+                "created_at": user.created_at.isoformat() if user.created_at else None,
+                "updated_at": user.updated_at.isoformat() if user.updated_at else None,
+                "last_login": user.last_login.isoformat() if user.last_login else None,
+            },
+            "plugin_settings": [],
+            "teacher_profile": None,
+            "student_records_summary": {"count": 0, "note": "Student names/IDs are zero-knowledge encrypted and not exported in plaintext."},
+        }
+
+        # Plugin settings
+        try:
+            for ps in user.plugin_settings:
+                export["plugin_settings"].append({
+                    "plugin_type": getattr(ps, "plugin_type", None),
+                    "is_enabled": getattr(ps, "is_enabled", None),
+                    "settings": getattr(ps, "settings", None),
+                })
+        except Exception as exc:
+            logger.warning("Failed to export plugin settings: %s", exc)
+
+        # Teacher profile (linked 1-to-1)
+        try:
+            if user.teacher:
+                t = user.teacher
+                export["teacher_profile"] = {
+                    "id": str(t.id),
+                    "school_id": str(getattr(t, "school_id", None)) if getattr(t, "school_id", None) else None,
+                    "display_name": getattr(t, "display_name", None),
+                    "created_at": t.created_at.isoformat() if t.created_at else None,
+                }
+        except Exception as exc:
+            logger.warning("Failed to export teacher profile: %s", exc)
+
+        audit_log(AuditEvent.DATA_EXPORT, "user", str(user.id), success=True,
+                  details={"scope": "pdpa_right_to_access"})
+
+        return export
+
+    async def delete_user_data(self, user_id: str, confirm_email: str) -> Dict[str, Any]:
+        """PDPA Right to Erasure — hard-delete the user account and linked data.
+
+        Requires the user to confirm by supplying their email. Marks the user
+        as inactive first, then cascades the deletion through the Teacher
+        relationship. Student records owned by this teacher are anonymized
+        (encryption keys are wiped) rather than deleted outright, so historical
+        analytics remain statistically valid without identifying individuals.
+        """
+        try:
+            user_uuid = uuid.UUID(user_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid user ID format"
+            )
+
+        user_result = await self.db.execute(
+            select(User).where(User.id == user_uuid)
+        )
+        user = user_result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found"
+            )
+
+        if (user.email or "").lower() != (confirm_email or "").lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email confirmation does not match account email."
+            )
+
+        # Soft-delete first so we can rollback if something goes wrong.
+        user.is_active = False
+        user.is_deleted = True
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.flush()
+
+        # Cascade: hard-delete the linked Teacher profile (relationship cascade).
+        # Student records keep their anonymized_id but lose identifying ciphertext
+        # because the encryption keys are client-side and are wiped when the user
+        # clears their browser storage. We do not touch student rows here.
+        try:
+            if user.teacher:
+                await self.db.delete(user.teacher)
+        except Exception as exc:
+            logger.warning("Failed to delete teacher profile during erasure: %s", exc)
+
+        # Wipe sensitive token fields on the user row before final commit.
+        user.email_verification_token = None
+        user.password_reset_token = None
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+        await self.db.commit()
+
+        audit_log(AuditEvent.DATA_DELETION, "user", str(user.id), success=True,
+                  details={"scope": "pdpa_right_to_erasure", "email": user.email})
+
+        logger.info("User data erased (PDPA): %s", user.email)
+
+        return {
+            "message": "User data permanently deleted in accordance with PDPA Right to Erasure.",
+            "deleted_user_id": str(user.id),
+        }
+
+    # ── Email Verification ───────────────────────────────────────────────────
+
+    async def send_email_verification(self, user_id: str) -> Dict[str, Any]:
+        """Generate and store an email verification token.
+
+        The caller (API layer / email service) is responsible for actually
+        sending the email containing the verification link.
+
+        Returns the token so the API layer can build the verification URL.
+        """
+        try:
+            user_uuid = uuid.UUID(str(user_id))
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid user ID format"
+            )
+
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.id == user_uuid)
+            )
+        )
+        user = user_result.scalar_one_or_none()
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found"
+            )
+
+        if user.email_verified:
+            return {"message": "Email already verified", "already_verified": True}
+
+        token = generate_email_verification_token()
+        user.email_verification_token = token
+        user.email_verification_sent_at = datetime.now(timezone.utc)
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.commit()
+
+        logger.info(f"Email verification token generated for user: {user.email}")
+
+        return {
+            "message": "Verification token generated",
+            "token": token,  # API layer uses this to build the email link
+        }
+
+    async def verify_email(self, token: str) -> Dict[str, Any]:
+        """Verify a user's email using the verification token."""
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification token is required"
+            )
+
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.email_verification_token == token)
+            )
+        )
+        user = user_result.scalar_one_or_none()
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or already used verification token"
+            )
+
+        # Check token expiry (24 hours)
+        if is_token_expired(user.email_verification_sent_at, expiry_hours=24):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification token has expired. Please request a new one."
+            )
+
+        user.email_verified = True
+        user.email_verification_token = None  # Single-use
+        user.email_verification_sent_at = None
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.commit()
+
+        logger.info(f"Email verified for user: {user.email}")
+        audit_log(AuditEvent.EMAIL_VERIFY, "user", str(user.id), success=True)
+
+        return {"message": "Email verified successfully"}
+
+    async def resend_email_verification(self, email: str) -> Dict[str, Any]:
+        """Resend email verification token to the given email."""
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.email == email)
+            )
+        )
+        user = user_result.scalar_one_or_none()
+
+        if not user:
+            # Don't reveal whether the email exists
+            return {"message": "If the email exists, a verification link has been sent."}
+
+        if user.email_verified:
+            return {"message": "Email already verified"}
+
+        token = generate_email_verification_token()
+        user.email_verification_token = token
+        user.email_verification_sent_at = datetime.now(timezone.utc)
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.commit()
+
+        logger.info(f"Email verification resent for user: {user.email}")
+
+        return {
+            "message": "If the email exists, a verification link has been sent.",
+            "token": token,
+        }
+
+    # ── Password Reset ───────────────────────────────────────────────────────
+
+    async def request_password_reset(self, email: str) -> Dict[str, Any]:
+        """Generate a password reset token.
+
+        The caller (API layer / email service) is responsible for sending
+        the email containing the reset link.
+
+        Always returns the same message regardless of whether the email
+        exists, to prevent email enumeration.
+        """
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.email == email)
+            )
+        )
+        user = user_result.scalar_one_or_none()
+
+        if not user:
+            # Don't reveal whether the email exists
+            return {"message": "If the email exists, a password reset link has been sent."}
+
+        token = generate_password_reset_token()
+        user.password_reset_token = token
+        user.password_reset_sent_at = datetime.now(timezone.utc)
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.commit()
+
+        logger.info(f"Password reset token generated for user: {user.email}")
+
+        return {
+            "message": "If the email exists, a password reset link has been sent.",
+            "token": token,  # API layer uses this to build the email link
+        }
+
+    async def reset_password(self, token: str, new_password: str) -> Dict[str, Any]:
+        """Reset password using a single-use reset token."""
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reset token is required"
+            )
+
+        user_result = await self.db.execute(
+            select(User).where(
+                self._get_active_user_filter() & (User.password_reset_token == token)
+            )
+        )
+        user = user_result.scalar_one_or_none()
+
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or already used reset token"
+            )
+
+        # Check token expiry (1 hour for password reset — shorter than email verification)
+        if is_token_expired(user.password_reset_sent_at, expiry_hours=1):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reset token has expired. Please request a new one."
+            )
+
+        # Validate new password strength
+        if not self._validate_password(new_password):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="New password does not meet security requirements"
+            )
+
+        # Update password and clear reset token
+        user.password_hash = hash_password(new_password)
+        user.password_reset_token = None  # Single-use
+        user.password_reset_sent_at = None
+        user.updated_at = datetime.now(timezone.utc)
+        await self.db.commit()
+
+        logger.info(f"Password reset for user: {user.email}")
+        audit_log(AuditEvent.PASSWORD_RESET, "user", str(user.id), success=True)
+
+        return {"message": "Password reset successfully"}

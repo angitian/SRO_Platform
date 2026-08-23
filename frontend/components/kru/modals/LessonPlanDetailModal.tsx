@@ -4,6 +4,7 @@ import React from "react";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
 import { FileText, Loader2, X } from "lucide-react";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
+import { normalizeSubjectName } from "@/lib/constants/obec";
 
 const BLOOM_LEVELS: Record<string, string> = {
   remember: "Remember (จดจำ)",
@@ -32,17 +33,24 @@ const TOOL_TYPES: Record<string, string> = {
   project: "Project (โครงงาน)",
 };
 
+// Unified OBEC canonical mapping — uses normalizeSubjectName() from @/lib/constants/obec
 const SUBJECT_TH: Record<string, string> = {
-  mathematics: "คณิตศาสตร์",
-  science: "วิทยาศาสตร์",
-  science_additional: "วิทยาศาสตร์เพิ่มเติม",
-  thai: "ภาษาไทย",
-  social_studies: "สังคมศึกษา ศาสนา และวัฒนธรรม",
-  geography: "ภูมิศาสตร์",
-  foreign_language: "ภาษาต่างประเทศ",
-  art: "ศิลปะ",
-  health: "สุขศึกษาและพลศึกษา",
-  career: "การงานอาชีพ",
+  mathematics: normalizeSubjectName("mathematics"),
+  science: normalizeSubjectName("science"),
+  science_additional: normalizeSubjectName("วิทยาศาสตร์เพิ่มเติม"),
+  thai: normalizeSubjectName("ภาษาไทย"),
+  social_studies: normalizeSubjectName("social_studies"),
+  geography: normalizeSubjectName("ภูมิศาสตร์"),
+  foreign_language: normalizeSubjectName("foreign_language"),
+  art: normalizeSubjectName("arts"),
+  arts: normalizeSubjectName("arts"),
+  music: normalizeSubjectName("music"),
+  technology: normalizeSubjectName("technology"),
+  health: normalizeSubjectName("สุขศึกษา"),
+  physical_education: normalizeSubjectName("physical_education"),
+  health_physical: normalizeSubjectName("health_physical"),
+  career: normalizeSubjectName("career"),
+  career_technology: normalizeSubjectName("career_technology"),
 };
 
 interface LessonPlanDetailModalProps {

@@ -45,7 +45,7 @@ export interface ExamDetailModalProps {
   setAnswerKeyExamId: (v: string | null) => void;
   setAnswerKeyMap: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   setAnswerKeySaved: (v: boolean) => void;
-  setActiveMode: React.Dispatch<React.SetStateAction<"assessment" | "answer_key" | "performance" | "upload_lesson">>;
+  setActiveMode: React.Dispatch<React.SetStateAction<"assessment" | "answer_key" | "performance" | "upload_lesson" | "analytics">>;
   insertQuestionAfter: (afterIdx: number) => void;
   duplicateQuestion: (idx: number) => void;
   deleteQuestion: (idx: number) => void;

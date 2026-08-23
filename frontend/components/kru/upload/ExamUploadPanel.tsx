@@ -3,6 +3,7 @@
 import React from "react";
 import { Upload, FileText, Loader2, X, AlertTriangle } from "lucide-react";
 import { type AssessmentScanResponse } from "@/lib/kru-api";
+import { OBEC_CANONICAL_SUBJECT_LIST } from "@/lib/constants/obec";
 
 interface ExamUploadPanelProps {
   examFileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -73,7 +74,7 @@ export const ExamUploadPanel: React.FC<ExamUploadPanelProps> = ({
   lessonPlans,
   course,
 }) => {
-  const SUBJECT_OPTIONS = ["คณิตศาสตร์", "วิทยาศาสตร์", "วิทยาศาสตร์เพิ่มเติม", "ภาษาไทย", "สังคมศึกษา ศาสนา และวัฒนธรรม", "ภูมิศาสตร์", "ภาษาต่างประเทศ", "ศิลปะ", "สุขศึกษาและพลศึกษา", "การงานอาชีพ"];
+  const SUBJECT_OPTIONS = OBEC_CANONICAL_SUBJECT_LIST;
   const GRADE_OPTIONS = ["ป.1", "ป.2", "ป.3", "ป.4", "ป.5", "ป.6", "ม.1", "ม.2", "ม.3", "ม.4", "ม.5", "ม.6"];
   const EXAM_SCAN_FIELDS = ["subject_area", "grade_label", "academic_year", "semester", "exam_title", "total_items"];
 

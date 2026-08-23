@@ -49,8 +49,9 @@ export const authApi = {
   },
 
   refreshToken: async () => {
-    const refreshToken = localStorage.getItem("sro_refresh_token");
-    const response = await postgresApi.post("/auth/refresh", { refresh_token: refreshToken });
+    // Phase 2.1: refresh token is in an httpOnly cookie; withCredentials sends it.
+    // We pass an empty string for backward compatibility with older backends.
+    const response = await postgresApi.post("/auth/refresh", { refresh_token: "" });
     return response.data;
   },
 

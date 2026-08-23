@@ -25,29 +25,39 @@ def _get_conn(db_path: str):
 
 
 def _map_subject_area(value: Optional[str]) -> str:
-    """Normalize subject-area strings from sheet names and English enums to Thai display names."""
+    """Normalize subject-area strings from sheet names and English enums to Thai display names.
+
+    Aligned with OBEC 8 canonical core subjects (สพฐ.):
+      - ภาษาไทย, คณิตศาสตร์, วิทยาศาสตร์และเทคโนโลยี, สังคมศึกษา ศาสนา และวัฒนธรรม,
+        สุขศึกษาและพลศึกษา, ศิลปะ, การงานอาชีพ, ภาษาต่างประเทศ
+    """
     if not value:
         return ""
     mapping = {
         # short codes
         "math": "คณิตศาสตร์",
-        "science": "วิทยาศาสตร์",
+        "science": "วิทยาศาสตร์และเทคโนโลยี",
         "thai": "ภาษาไทย",
         "eng": "ภาษาต่างประเทศ",
-        "geo": "สังคมศึกษา",
+        "geo": "สังคมศึกษา ศาสนา และวัฒนธรรม",
         "sport": "สุขศึกษาและพลศึกษา",
         "art": "ศิลปะ",
         "legion": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "stem": "การงานอาชีพและเทคโนโลยี",
-        # full English enum values
+        "stem": "วิทยาศาสตร์และเทคโนโลยี",
+        # full English enum values (legacy)
         "mathematics": "คณิตศาสตร์",
         "language_arts": "ภาษาไทย",
         "foreign_language": "ภาษาต่างประเทศ",
-        "social_studies": "สังคมศึกษา",
+        "social_studies": "สังคมศึกษา ศาสนา และวัฒนธรรม",
         "physical_education": "สุขศึกษาและพลศึกษา",
         "arts": "ศิลปะ",
-        "career_technology": "การงานอาชีพและเทคโนโลยี",
-        "technology": "การงานอาชีพและเทคโนโลยี",
+        "music": "ศิลปะ",  # music → arts (OBEC canonical)
+        # OBEC canonical additions
+        "career": "การงานอาชีพ",
+        "health_physical": "สุขศึกษาและพลศึกษา",
+        # Legacy merged/separate → OBEC canonical
+        "career_technology": "การงานอาชีพ",                 # merged → career only
+        "technology": "วิทยาศาสตร์และเทคโนโลยี",            # tech → science+tech
     }
     v = value.lower().strip()
     return mapping.get(v, value)

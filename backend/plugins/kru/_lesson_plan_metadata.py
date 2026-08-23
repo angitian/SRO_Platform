@@ -10,6 +10,88 @@ from ._lesson_plan_models import MetadataResult
 logger = logging.getLogger(__name__)
 
 
+# ── OBEC Canonical Standards ────────────────────────────────────────────────
+# Official OBEC indicator code format:
+#   [Thai consonant] [standard].[sub-standard] [grade]/[indicator#]
+# Examples: "ต 1.1 ป.3/2", "ค 1.1 ม.4-6/2"
+OBEC_INDICATOR_FORMAT = re.compile(
+    r'^[ก-ฮ]\s?\d\.\d\s?(ป|ม)\.(\d|\d-\d)\/\d+$'
+)
+
+
+def validate_obec_indicator_code(code: str) -> bool:
+    """Validate an OBEC indicator code against the official format.
+
+    Examples:
+        >>> validate_obec_indicator_code("ต 1.1 ป.3/2")
+        True
+        >>> validate_obec_indicator_code("ค 1.1 ม.4-6/2")
+        True
+        >>> validate_obec_indicator_code("ต1.2")
+        False
+    """
+    if not code:
+        return False
+    return bool(OBEC_INDICATOR_FORMAT.match(code.strip()))
+
+
+# OBEC canonical subject area → Thai name (8 core subjects per สพฐ.)
+OBEC_CANONICAL_SUBJECTS_TH: Dict[str, str] = {
+    "language_arts": "ภาษาไทย",
+    "mathematics": "คณิตศาสตร์",
+    "science": "วิทยาศาสตร์และเทคโนโลยี",
+    "social_studies": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    "health_physical": "สุขศึกษาและพลศึกษา",
+    "arts": "ศิลปะ",
+    "career": "การงานอาชีพ",
+    "foreign_language": "ภาษาต่างประเทศ",
+}
+
+
+def normalize_subject_area_to_canonical(subject: str) -> str:
+    """Normalize a subject area code/name to the OBEC canonical Thai name.
+
+    Accepts legacy codes (e.g. "technology", "music"), short Thai forms
+    (e.g. "วิทยาศาสตร์"), or canonical Thai names. Returns the canonical
+    Thai name per OBEC 8 core subjects.
+    """
+    if not subject:
+        return subject
+    trimmed = subject.strip()
+    # Direct canonical code lookup
+    if trimmed in OBEC_CANONICAL_SUBJECTS_TH:
+        return OBEC_CANONICAL_SUBJECTS_TH[trimmed]
+    # Direct canonical Thai name match
+    for canon_th in OBEC_CANONICAL_SUBJECTS_TH.values():
+        if canon_th == trimmed:
+            return canon_th
+    # Legacy code → canonical mapping
+    legacy_map = {
+        "music": "ศิลปะ",                       # music → arts
+        "technology": "วิทยาศาสตร์และเทคโนโลยี",  # tech → science+tech
+        "career_technology": "การงานอาชีพ",       # merged → career only
+        "physical_education": "สุขศึกษาและพลศึกษา",
+        "วิทยาศาสตร์": "วิทยาศาสตร์และเทคโนโลยี",
+        "สังคมศึกษา": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+        "สังคม": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+        "พลศึกษา": "สุขศึกษาและพลศึกษา",
+        "สุขศึกษา": "สุขศึกษาและพลศึกษา",
+        "พละ": "สุขศึกษาและพลศึกษา",
+        "ดนตรี": "ศิลปะ",
+        "เทคโนโลยี": "วิทยาศาสตร์และเทคโนโลยี",
+        "การงานอาชีพ": "การงานอาชีพ",
+        "ภาษาต่างประเทศ": "ภาษาต่างประเทศ",
+        "ภาษาอังกฤษ": "ภาษาต่างประเทศ",
+    }
+    if trimmed in legacy_map:
+        return legacy_map[trimmed]
+    # Fuzzy: check if input contains a known key
+    for legacy, canon in legacy_map.items():
+        if trimmed in legacy or legacy in trimmed:
+            return canon
+    return trimmed  # Unknown — return as-is
+
+
 class MetadataExtractor:
     """
     Extract lesson plan metadata (subject, grade, year, semester, unit, lesson)
@@ -31,16 +113,22 @@ class MetadataExtractor:
         (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*พลศึกษา', "physical_education"),
         (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*ศิลปะ', "arts"),
         (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*ดนตรี', "music"),
-        (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*การงานอาชีพ', "technology"),
+        # FIX: "การงานอาชีพ" is a standalone OBEC core subject (CAREER), NOT "technology"
+        (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*การงานอาชีพ', "career"),
         (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*เทคโนโลยี', "technology"),
+        # OBEC canonical additions: Health & Physical Education (สุขศึกษาและพลศึกษา)
+        (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*สุขศึกษา', "health_physical"),
+        (r'กลุ่มสาระการเรียนรู้\s*[:\-\s]*\s*สุขศึกษาและพลศึกษา', "health_physical"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*ภาษาต่างประเทศ', "foreign_language"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*ภาษาไทย', "language_arts"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*คณิตศาสตร์', "mathematics"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*วิทยาศาสตร์', "science"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*สังคมศึกษา', "social_studies"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*พลศึกษา', "physical_education"),
+        (r'กลุ่มสาระ\s*[:\-\s]*\s*สุขศึกษา', "health_physical"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*ศิลปะ', "arts"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*ดนตรี', "music"),
+        (r'กลุ่มสาระ\s*[:\-\s]*\s*การงานอาชีพ', "career"),
         (r'กลุ่มสาระ\s*[:\-\s]*\s*เทคโนโลยี', "technology"),
         # Common Thai lesson plan header variations
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*ภาษาต่างประเทศ', "foreign_language"),
@@ -49,8 +137,10 @@ class MetadataExtractor:
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*วิทยาศาสตร์', "science"),
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*สังคมศึกษา', "social_studies"),
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*พลศึกษา', "physical_education"),
+        (r'สาระการเรียนรู้\s*[:\-\s]*\s*สุขศึกษา', "health_physical"),
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*ศิลปะ', "arts"),
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*ดนตรี', "music"),
+        (r'สาระการเรียนรู้\s*[:\-\s]*\s*การงานอาชีพ', "career"),
         (r'สาระการเรียนรู้\s*[:\-\s]*\s*เทคโนโลยี', "technology"),
     ]
 
@@ -100,6 +190,17 @@ class MetadataExtractor:
         "คอมพิวเตอร์": "technology",
         "technology": "technology",
         "ict": "technology",
+        # Career (OBEC canonical — การงานอาชีพ is a standalone core subject)
+        "การงานอาชีพ": "career",
+        "การงาน": "career",
+        "อาชีพ": "career",
+        "career": "career",
+        "career_technology": "career",  # legacy merged → career only
+        # Health & Physical Education (OBEC canonical — สุขศึกษาและพลศึกษา)
+        "สุขศึกษา": "health_physical",
+        "สุขศึกษาและพลศึกษา": "health_physical",
+        "health_physical": "health_physical",
+        "health": "health_physical",
         # Foreign Language
         "ภาษาอังกฤษ": "foreign_language",
         "english": "foreign_language",

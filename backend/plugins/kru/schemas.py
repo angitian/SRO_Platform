@@ -713,6 +713,7 @@ class CurriculumAlignmentItem(BaseModel):
     strand: Optional[str] = None
     standard_code: Optional[str] = None
     standard_title: Optional[str] = None
+    curriculum_year: Optional[int] = None
     indicator_ids: List[str] = []
     indicator_texts: List[str] = []
 

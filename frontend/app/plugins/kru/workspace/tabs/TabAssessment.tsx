@@ -3,6 +3,7 @@
 import React, { useRef } from "react";
 import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2 } from "lucide-react";
 import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
+import { EXAM_TYPES, getExamTitle } from "@/lib/constants/exam-types";
 
 interface Course {
   id: string;
@@ -52,8 +53,6 @@ export interface TabAssessmentProps {
   examScanning: boolean;
   examScanResult: AssessmentScanResponse | null;
   examScanError: string | null;
-  examName: string;
-  setExamName: (v: string) => void;
   examType: string;
   setExamType: (v: string) => void;
   editedScanFields: Partial<AssessmentScanResponse>;
@@ -89,7 +88,7 @@ export interface TabAssessmentProps {
   setAnswerKeyExamId: (v: string | null) => void;
   setAnswerKeyMap: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   setAnswerKeySaved: (v: boolean) => void;
-  setActiveMode: (v: "assessment" | "answer_key" | "performance" | "upload_lesson") => void;
+  setActiveMode: (v: "assessment" | "answer_key" | "performance" | "upload_lesson" | "analytics") => void;
   setPrefilledAssessmentId: (v: string | null) => void;
   setSelectedExamCheckboxes: React.Dispatch<React.SetStateAction<string[]>>;
   setPreviewQuestions: React.Dispatch<React.SetStateAction<any[]>>;
@@ -106,8 +105,6 @@ export function TabAssessment(props: TabAssessmentProps) {
     examScanning,
     examScanResult,
     examScanError,
-    examName,
-    setExamName,
     examType,
     setExamType,
     editedScanFields,
@@ -378,16 +375,6 @@ export function TabAssessment(props: TabAssessmentProps) {
 
           {/* Form inputs */}
           <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-muted-foreground mb-1">ชื่อชุดข้อสอบ</label>
-            <input
-              type="text"
-              value={examName}
-              onChange={(e) => setExamName(e.target.value)}
-              placeholder="เช่น สอบปลายภาค 2567/1"
-              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-            />
-          </div>
-          <div>
             <label className="block text-xs font-medium text-gray-600 dark:text-muted-foreground mb-1">ประเภทการสอบ</label>
             <select
               value={examType}
@@ -395,11 +382,7 @@ export function TabAssessment(props: TabAssessmentProps) {
               className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
             >
               <option value="">-- เลือกประเภท --</option>
-              <option>สอบปลายภาค</option>
-              <option>สอบกลางภาค</option>
-              <option>สอบย่อย</option>
-              <option>แบบฝึกหัด</option>
-              <option>อื่นๆ</option>
+              {EXAM_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
           </div>
 
@@ -488,7 +471,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                         <div className="flex items-center gap-2">
                           <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-foreground truncate">{item.examName || item.exam_title || scanData?.examName || item.filename}</p>
+                            <p className="text-sm font-medium text-foreground truncate">{getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename}</p>
                             <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-0.5">
                               {(scanData?.examType || item.examType) && <span>{scanData?.examType || item.examType}</span>}
                               {(scanData?.examType || item.examType) && <span>·</span>}
@@ -513,7 +496,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 setPreviewQuestions(dbItems);
                                 setEditedMetadata((prev: any) => ({
                                   ...prev,
-                                  exam_title: item.examName || item.exam_title || item.filename || ""
+                                  exam_title: getExamTitle(item) || item.filename || ""
                                 }));
                                 setIsPreviewOpen(true);
                               } catch (err) {
@@ -557,7 +540,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 if (dbItems.length > 0) {
                                     setExamDetailData({
                                       ...scanData,
-                                      examName: item.examName || scanData?.examName || item.filename,
+                                      examName: getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename,
                                       examType: item.examType || scanData?.examType || "",
                                       subject_area: item.subject_area || scanData?.subject_area || "",
                                       grade_label: item.grade_label || scanData?.grade_label || "",
@@ -640,7 +623,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                           </button>
                           <button
                             onClick={async () => {
-                              if (!confirm(`ลบข้อสอบ "${item.examName || scanData?.examName || item.filename}" ออกจากคลัง?`)) return;
+                              if (!confirm(`ลบข้อสอบ "${getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename}" ออกจากคลัง?`)) return;
                               try {
                                 await kruApi.deleteDocument(item.id);
                                 localStorage.removeItem(`examScan_${item.id}`);

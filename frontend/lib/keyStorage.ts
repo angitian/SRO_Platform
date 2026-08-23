@@ -79,7 +79,160 @@ export class KeyStorage {
     this.saveToStorage();
   }
 
-  // Key File Operations
+  // Key File Operations — Password-Protected (recommended)
+
+  /**
+   * Export a key to a password-protected file.
+   * Uses PBKDF2 key derivation + AES-256-GCM encryption.
+   *
+   * File format (JSON):
+   * {
+   *   "version": 1,
+   *   "kdf": "PBKDF2",
+   *   "kdf_iterations": 100000,
+   *   "kdf_salt": "<base64>",
+   *   "cipher": "AES-256-GCM",
+   *   "iv": "<base64>",
+   *   "ciphertext": "<base64>"
+   * }
+   */
+  async exportKeyFileProtected(key: string, filename: string, password: string): Promise<void> {
+    if (!password || password.length < 8) {
+      throw new Error("Password must be at least 8 characters long");
+    }
+
+    const encoder = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+
+    // Derive AES key from password using PBKDF2
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: salt as BufferSource,
+        iterations: 100000,
+        hash: "SHA-256",
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"]
+    );
+
+    // Encrypt the key material
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv as BufferSource },
+      aesKey,
+      encoder.encode(key)
+    );
+
+    // Build the protected file payload
+    const payload = {
+      version: 1,
+      kdf: "PBKDF2",
+      kdf_iterations: 100000,
+      kdf_salt: this._toBase64(salt),
+      cipher: "AES-256-GCM",
+      iv: this._toBase64(iv),
+      ciphertext: this._toBase64(new Uint8Array(ciphertext)),
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename.endsWith(".json") ? filename : `${filename}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  /**
+   * Import a key from a password-protected file.
+   * Throws if the password is wrong or the file is tampered (AES-GCM auth tag).
+   */
+  async importKeyFileProtected(file: File, password: string): Promise<string> {
+    const text = await file.text();
+    let payload: any;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error("Invalid key file format — not valid JSON");
+    }
+
+    if (!payload.version || !payload.ciphertext || !payload.iv || !payload.kdf_salt) {
+      throw new Error("Invalid key file — missing required fields");
+    }
+
+    if (payload.cipher !== "AES-256-GCM") {
+      throw new Error(`Unsupported cipher: ${payload.cipher}`);
+    }
+
+    const salt = this._fromBase64(payload.kdf_salt);
+    const iv = this._fromBase64(payload.iv);
+    const ciphertext = this._fromBase64(payload.ciphertext);
+
+    const encoder = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      encoder.encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: salt as BufferSource,
+        iterations: payload.kdf_iterations || 100000,
+        hash: "SHA-256",
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+
+    try {
+      const decrypted = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: iv as BufferSource },
+        aesKey,
+        ciphertext as BufferSource
+      );
+      return new TextDecoder().decode(decrypted);
+    } catch {
+      throw new Error("Failed to decrypt key file — wrong password or file is corrupted/tampered");
+    }
+  }
+
+  private _toBase64(bytes: Uint8Array): string {
+    let binary = "";
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]!);
+    }
+    return btoa(binary);
+  }
+
+  private _fromBase64(b64: string): Uint8Array {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  // Legacy plaintext export/import — DEPRECATED, use password-protected versions
+
+  /** @deprecated Use exportKeyFileProtected instead */
   exportKeyFile(key: string, filename: string) {
     const blob = new Blob([key], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -90,6 +243,7 @@ export class KeyStorage {
     URL.revokeObjectURL(url);
   }
 
+  /** @deprecated Use importKeyFileProtected instead */
   async importKeyFile(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();

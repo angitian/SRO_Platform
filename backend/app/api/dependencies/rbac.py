@@ -132,3 +132,39 @@ async def get_current_teacher(
         raise HTTPException(404, "Teacher profile not found")
 
     return teacher
+
+
+# ── Phase 4.4: Viewer role enforcement ──────────────────────────────────────
+
+# Roles that are allowed to perform write operations.
+_WRITE_ROLES = {"admin", "school_admin", "teacher"}
+
+
+async def require_write_access(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Dependency that rejects `viewer` role on state-changing endpoints.
+
+    Viewers can read data but cannot create, update, or delete records.
+    Superusers bypass this check via `get_current_active_user`.
+    """
+    await _inject_user_context(db, current_user.id)
+    role = getattr(current_user, "role", "teacher")
+    if role not in _WRITE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Write access requires teacher, school_admin, or admin role. "
+                   "The 'viewer' role is read-only.",
+        )
+    return current_user
+
+
+def require_role_excluding_viewer(allowed_roles: list[str]):
+    """Like `require_role` but always excludes `viewer` even if listed.
+
+    Convenience for endpoints that explicitly list roles but should never
+    permit viewer access.
+    """
+    filtered = [r for r in allowed_roles if r != "viewer"]
+    return require_role(filtered)

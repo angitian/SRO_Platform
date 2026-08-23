@@ -2,6 +2,7 @@
 
 import React, { useRef } from "react";
 import { Upload, FileText, Loader2, Trash2 } from "lucide-react";
+import { EXAM_TYPES } from "@/lib/constants/exam-types";
 
 interface UploadedFile {
   id: string;
@@ -9,7 +10,20 @@ interface UploadedFile {
   [key: string]: any;
 }
 
+interface Course {
+  id: string;
+  name: string;
+  subject: string;
+  grade: string;
+  year: string;
+  semester: string;
+  studentCount: number;
+  projectId?: string;
+  color: string;
+}
+
 export interface TabPerformanceProps {
+  course: Course;
   prefilledAssessmentId: string | null;
   setPrefilledAssessmentId: (v: string | null) => void;
   examDocs: UploadedFile[];
@@ -41,6 +55,7 @@ export interface TabPerformanceProps {
 
 export function TabPerformance(props: TabPerformanceProps) {
   const {
+    course,
     prefilledAssessmentId,
     setPrefilledAssessmentId,
     examDocs,
@@ -143,7 +158,7 @@ export function TabPerformance(props: TabPerformanceProps) {
                 type="text"
                 value={scoreTitle}
                 onChange={(e) => setScoreTitle(e.target.value)}
-                placeholder="เช่น คะแนนสอบกลางภาค ม.1/1"
+                placeholder={`เช่น คะแนนสอบ ${course.name} ${course.grade}/${course.semester}`}
                 className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
               />
             </div>
@@ -157,11 +172,7 @@ export function TabPerformance(props: TabPerformanceProps) {
                   className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
                 >
                   <option value="">-- เลือกประเภทการสอบ --</option>
-                  <option value="เก็บคะแนน">เก็บคะแนน</option>
-                  <option value="สอบกลางภาค">สอบกลางภาค</option>
-                  <option value="สอบปลายภาค">สอบปลายภาค</option>
-                  <option value="Pre-test">Pre-test</option>
-                  <option value="Post-test">Post-test</option>
+                  {EXAM_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div className="flex-1">

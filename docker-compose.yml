@@ -13,8 +13,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=en_US.UTF-8"
-    ports:
-      - "5432:5432"
+    # Phase 3.5: Do NOT expose PostgreSQL port to the host in production.
+    # The backend connects via the internal Docker network (postgresql:5432).
+    # Remove the `ports` mapping to prevent direct external access to the DB.
     volumes:
       - postgresql_data:/var/lib/postgresql/data
       - ./scripts/postgresql-init:/docker-entrypoint-initdb.d
@@ -52,6 +53,22 @@ services:
       - "-c"
       - "max_wal_size=4GB"
 
+  # Redis (rate limiting, caching)
+  redis:
+    image: redis:7-alpine
+    container_name: sro-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - sro-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # FastAPI Backend
   backend:
     build:
@@ -71,10 +88,20 @@ services:
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       DATABASE_NAME: ${POSTGRES_DB:-sro_app}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env.production}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      COOKIE_SECURE: "true"
+      CSRF_SECRET: ${CSRF_SECRET:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: production
+      STRUCTURED_LOGGING: "true"
       DEBUG: "false"
       LOG_LEVEL: INFO
     depends_on:
       postgresql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - sro-network
@@ -93,6 +120,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api}
         NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost}
+        NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
     container_name: sro-frontend
     restart: unless-stopped
     ports:
@@ -102,6 +130,7 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost/api}
       NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost}
+      NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
       BACKEND_URL: http://backend:8000
       NODE_ENV: production
     depends_on:
@@ -158,6 +187,8 @@ volumes:
   postgresql_data:
     driver: local
   postgresql_backups:
+    driver: local
+  redis_data:
     driver: local
 
 networks:

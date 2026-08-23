@@ -1,10 +1,10 @@
 "use client";
 
-import { FileText, BarChart3, Upload, KeyRound } from "lucide-react";
+import { FileText, BarChart3, Upload, KeyRound, Sparkles } from "lucide-react";
 
 interface WorkspaceTabsProps {
-  activeTab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson';
-  onTabChange: (tab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson') => void;
+  activeTab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson' | 'analytics';
+  onTabChange: (tab: 'assessment' | 'answer_key' | 'performance' | 'upload_lesson' | 'analytics') => void;
 }
 
 export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
@@ -54,6 +54,17 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         >
           <BarChart3 className="w-4 h-4" />
           📊 อัพโหลดคะแนนสอบ
+        </button>
+        <button
+          onClick={() => onTabChange('analytics')}
+          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+            activeTab === 'analytics'
+              ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-md'
+              : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          ✨ วิเคราะห์สรุปผลรายเทอม
         </button>
       </div>
     </div>

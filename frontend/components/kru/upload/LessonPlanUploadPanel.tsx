@@ -9,8 +9,6 @@ interface LessonPlanUploadPanelProps {
   selectedFile: File | null;
   planName: string;
   setPlanName: (name: string) => void;
-  weekNo: number;
-  setWeekNo: (num: number) => void;
   uploading: boolean;
   uploadError: string | null;
   uploadSuccess: string | null;
@@ -32,8 +30,6 @@ export const LessonPlanUploadPanel: React.FC<LessonPlanUploadPanelProps> = ({
   selectedFile,
   planName,
   setPlanName,
-  weekNo,
-  setWeekNo,
   uploading,
   uploadError,
   uploadSuccess,
@@ -141,18 +137,6 @@ export const LessonPlanUploadPanel: React.FC<LessonPlanUploadPanelProps> = ({
         {!showPreview && !scanning && !selectedFile && (
           <>
             <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">สัปดาห์ที่</label>
-              <select
-                value={weekNo}
-                onChange={e => setWeekNo(parseInt(e.target.value))}
-                className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].map(w => (
-                  <option key={w} value={w}>สัปดาห์ที่ {w}</option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
               <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
                 <option>{course.grade}/1</option>
@@ -169,8 +153,9 @@ export const LessonPlanUploadPanel: React.FC<LessonPlanUploadPanelProps> = ({
             grade={previewFields?.grade || course.grade}
             value={obecSelection}
             onChange={setObecSelection}
-            suggestedStandardCode={scannedMeta?.curriculum_alignment?.standard_code}
-            suggestedIndicatorNumbers={scannedMeta?.curriculum_alignment?.indicator_ids}
+            suggestedStandardCode={scannedMeta?.curriculum_alignment?.standard_code || scannedMeta?.suggested_standard_codes?.[0]}
+            suggestedIndicatorIds={scannedMeta?.curriculum_alignment?.indicator_ids}
+            suggestedIndicatorNumbers={scannedMeta?.suggested_indicator_numbers}
             skipReset={true}
           />
         </div>

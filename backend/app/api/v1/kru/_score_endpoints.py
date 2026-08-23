@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -475,6 +476,8 @@ async def list_report_cards(
         and_(
             ScoreAnalysisReport.teacher_id == teacher.id,
             ScoreAnalysisReport.is_active == True,
+            # Hide internal term-summary cache rows from the report-card list
+            ~ScoreAnalysisReport.title.like("__TERM_SUMMARY__%"),
         )
     ).order_by(ScoreAnalysisReport.created_at.desc())
 
@@ -831,3 +834,166 @@ async def delete_report_card(
     await db.commit()
 
     return {"deleted": True, "id": str(report.id)}
+
+
+# ── AI Narrative Generation (per-student) ──────────────────────────────────
+
+class GenerateNarrativeRequest(BaseModel):
+    """Request body for AI narrative generation."""
+    composite_token: str
+    student_id: str
+    academic_context_id: Optional[str] = None
+
+
+@router.post("/generate-ai-narrative")
+async def generate_ai_narrative(
+    body: GenerateNarrativeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Generate an AI narrative report for a single student using LLM.
+
+    Fetches the student's performance data, builds a prompt, calls the LLM
+    provider (Gemini by default), and stores the anonymized narrative via
+    the ai_narrative_dataset endpoint.
+    """
+    from app.services.llm.factory import get_provider
+    from app.config.settings import settings
+    from plugins.kru.models import StudentPerformance, AINarrativeDataset
+    import re as _re
+
+    await _inject_user_context(db, current_user.id)
+    teacher = await _get_or_create_teacher(db, current_user)
+
+    # Fetch student performances for this composite_token
+    query = select(StudentPerformance).where(
+        and_(
+            StudentPerformance.composite_token == body.composite_token,
+            StudentPerformance.is_active == True,
+        )
+    )
+    if body.academic_context_id:
+        query = query.where(StudentPerformance.lesson_plan_id == body.academic_context_id)
+
+    result = await db.execute(query)
+    performances = result.scalars().all()
+
+    if not performances:
+        raise HTTPException(status_code=404, detail="No performance data found for this student")
+
+    # Build summary from performances
+    avg_pct = sum(p.percentage or 0 for p in performances) / len(performances) if performances else 0
+    all_strengths = []
+    all_weaknesses = []
+    all_suggestions = []
+    all_next_steps = []
+    for p in performances:
+        if p.strengths:
+            all_strengths.extend(p.strengths if isinstance(p.strengths, list) else [p.strengths])
+        if p.weaknesses:
+            all_weaknesses.extend(p.weaknesses if isinstance(p.weaknesses, list) else [p.weaknesses])
+        if p.improvement_suggestions:
+            all_suggestions.extend(p.improvement_suggestions if isinstance(p.improvement_suggestions, list) else [p.improvement_suggestions])
+        if p.next_steps:
+            all_next_steps.extend(p.next_steps if isinstance(p.next_steps, list) else [p.next_steps])
+
+    # Build prompt
+    system_prompt = (
+        "คุณเป็นผู้ช่วยครูผู้สอนที่เชี่ยวชาญการเขียนรายงานวิเคราะห์รายบุคคล (Individualized Narrative Report) "
+        "สำหรับนักเรียนในระบบการศึกษาไทย หน้าที่ของคุณคือเขียนบทวิเคราะห์ที่เป็นประโยชน์ กระชับ "
+        "และปฏิบัติได้จริงสำหรับครูนำไปใช้ในการจัดทำ วPA\n\n"
+        "กฎสำคัญ:\n"
+        "- ห้ามใส่ตัวเลขคะแนนดิบหรือเปอร์เซ็นต์ในเนื้อหา\n"
+        "- ใช้ภาษาไทยที่เป็นทางการและสุภาพ\n"
+        "- เน้นการวิเคราะห์เชิงคุณภาพ (Qualitative Analysis) เท่านั้น\n"
+        "- ครอบคลุมจุดแข็ง จุดที่ต้องพัฒนา และข้อเสนอแนะเฉพาะบุคคล"
+    )
+
+    user_prompt = f"""ข้อมูลนักเรียน (รหัส: {body.student_id}) วิชา: {body.composite_token}
+
+=== สรุปผลการประเมิน ===
+จำนวนการประเมิน: {len(performances)} ครั้ง
+คะแนนเฉลี่ย: {avg_pct:.0f}%
+
+=== จุดแข็งที่พบ ===
+{chr(10).join(f'- {s}' for s in all_strengths[:10]) if all_strengths else '- ไม่มีข้อมูล'}
+
+=== จุดที่ต้องพัฒนา ===
+{chr(10).join(f'- {w}' for w in all_weaknesses[:10]) if all_weaknesses else '- ไม่มีข้อมูล'}
+
+=== ข้อเสนอแนะการปรับปรุง ===
+{chr(10).join(f'- {s}' for s in all_suggestions[:10]) if all_suggestions else '- ไม่มีข้อมูล'}
+
+=== ก้าวต่อไป ===
+{chr(10).join(f'- {n}' for n in all_next_steps[:10]) if all_next_steps else '- ไม่มีข้อมูล'}
+
+กรุณาเขียนรายงานวิเคราะห์รายบุคคลเป็นภาษาไทย 3-4 ย่อหน้า ครอบคลุม:
+1. ภาพรวมพฤติกรรมการเรียนรู้และผลสัมฤทธิ์
+2. จุดแข็งเชิงวิชาการที่เด่นชัด
+3. จุดที่ต้องพัฒนาและปมปัญหาเชิงพฤติกรรมการเรียนรู้
+4. ข้อเสนอแนะกิจกรรมซ่อมเสริมรายบุคคลสำหรับ วPA
+"""
+
+    # Check for LLM API key
+    api_key = settings.gemini_api_key
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Gemini API key is not configured. Set GEMINI_API_KEY in environment."
+        )
+
+    provider = get_provider("gemini", {
+        "api_key": api_key,
+        "model": settings.gemini_model,
+    })
+
+    logger.info(
+        "Generating AI narrative for student %s (%d performances)",
+        body.student_id,
+        len(performances),
+    )
+
+    try:
+        narrative_text = await provider.chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            timeout=60.0,
+            max_output_tokens=2048,
+            temperature=0.4,
+        )
+    except Exception as e:
+        logger.error("AI narrative generation failed: %s", str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail=f"AI narrative generation failed: {str(e)}")
+
+    # Anonymize and store via ai_narrative_dataset
+    def _anonymize(text: str) -> str:
+        text = _re.sub(r'\d{13}', '[REDACTED-ID]', text)
+        text = _re.sub(r'0\d{8,9}', '[REDACTED-PHONE]', text)
+        text = _re.sub(r'[\w\.-]+@[\w\.-]+\.\w+', '[REDACTED-EMAIL]', text)
+        return text
+
+    cleaned_text = _anonymize(narrative_text)
+
+    db_narrative = AINarrativeDataset(
+        composite_token=body.composite_token,
+        narrative_text=cleaned_text,
+        extra_metadata={
+            "student_id": body.student_id,
+            "teacher_id": str(teacher.id),
+            "performance_count": len(performances),
+            "avg_percentage": round(avg_pct, 1),
+            "model": settings.gemini_model,
+        },
+        anonymization_status="cleaned",
+    )
+    db.add(db_narrative)
+    await db.commit()
+
+    return {
+        "narrative_text": narrative_text,
+        "narrative_id": str(db_narrative.id),
+        "anonymized": True,
+        "usage_metadata": getattr(provider, "last_usage_metadata", {}),
+    }

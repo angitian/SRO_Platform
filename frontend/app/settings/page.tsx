@@ -39,7 +39,7 @@ export default function SettingsPage() {
   const loadPluginSettings = async () => {
     try {
       const response = await fetch("/api/v1/users/me/plugins", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("sro_access_token")}` },
+        credentials: "include",
       });
       if (response.ok) {
         const data = await response.json();
@@ -57,9 +57,9 @@ export default function SettingsPage() {
     try {
       const response = await fetch(`/api/v1/users/me/plugins/${pluginType}`, {
         method: "PUT",
-        headers: { 
+        credentials: "include",
+        headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("sro_access_token")}`,
         },
         body: JSON.stringify({
           ...updates,

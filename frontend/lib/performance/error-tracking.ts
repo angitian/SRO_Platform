@@ -1,4 +1,40 @@
 // Error tracking and logging
+//
+// Phase 3.1: integrates Sentry SDK when NEXT_PUBLIC_SENTRY_DSN is set.
+// Falls back to console + in-memory logs when Sentry is not configured or
+// the @sentry/react package is not installed.
+
+const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN;
+let sentryInitialized = false;
+
+function tryInitSentry(): boolean {
+  if (sentryInitialized || typeof window === "undefined") return false;
+  if (!SENTRY_DSN) return false;
+  try {
+    // Use eval to avoid a hard TypeScript dependency on @sentry/react.
+    // The package is optional — if not installed, we fall back to in-memory logs.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Sentry: any = (eval("require") as typeof require)("@sentry/react");
+    if (!Sentry?.init) return false;
+    Sentry.init({
+      dsn: SENTRY_DSN,
+      environment: process.env.NODE_ENV || "development",
+      tracesSampleRate: 0.1,
+      sendDefaultPii: false, // PDPA: never send PII
+    });
+    sentryInitialized = true;
+    (window as any).Sentry = Sentry;
+    return true;
+  } catch {
+    // @sentry/react not installed — fall back to in-memory logging.
+    return false;
+  }
+}
+
+// Attempt initialization on first import in the browser.
+if (typeof window !== "undefined") {
+  tryInitSentry();
+}
 
 export interface ErrorLog {
   message: string;

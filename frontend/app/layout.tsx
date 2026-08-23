@@ -9,6 +9,8 @@ import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { FontSizeProvider } from "@/lib/accessibility/font-size-provider";
 import { AppShell } from "@/components/layout/app-shell";
 import { GoogleAuthProvider } from "@/components/providers/google-auth-provider";
+import SessionTimeoutWarning from "@/components/SessionTimeoutWarning";
+import { SentryErrorBoundary } from "@/components/sentry-error-boundary";
 
 const prompt = Prompt({
   subsets: ["latin", "thai"],
@@ -43,17 +45,20 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-background font-sans antialiased">
-        <FocusVisibleProvider />
-        <SkipNavigation />
-        <LocaleProvider>
-          <FontSizeProvider>
-            <GoogleAuthProvider>
-              <AppShell>{children}</AppShell>
-            </GoogleAuthProvider>
-          </FontSizeProvider>
-        </LocaleProvider>
-        <WebVitalsReporter />
-        <ServiceWorkerRegister />
+        <SentryErrorBoundary>
+          <FocusVisibleProvider />
+          <SkipNavigation />
+          <LocaleProvider>
+            <FontSizeProvider>
+              <GoogleAuthProvider>
+                <AppShell>{children}</AppShell>
+              </GoogleAuthProvider>
+            </FontSizeProvider>
+          </LocaleProvider>
+          <WebVitalsReporter />
+          <ServiceWorkerRegister />
+          <SessionTimeoutWarning />
+        </SentryErrorBoundary>
       </body>
     </html>
   );

@@ -2,7 +2,7 @@
 User Model for SRO App V2
 """
 
-from sqlalchemy import Column, String, Boolean, DateTime, Index
+from sqlalchemy import Column, String, Boolean, DateTime, Index, Integer
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -80,6 +80,59 @@ class User(BaseModel):
         default='teacher',
         server_default='teacher',
         comment="User role: admin, school_admin, teacher, viewer"
+    )
+
+    # Email verification fields
+    email_verified = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+        server_default='0',
+        index=True,
+        comment="Whether the user has verified their email address"
+    )
+
+    email_verification_token = Column(
+        String(255),
+        nullable=True,
+        index=True,
+        comment="Single-use token for email verification"
+    )
+
+    email_verification_sent_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When the verification email was sent (for expiry)"
+    )
+
+    # Password reset fields
+    password_reset_token = Column(
+        String(255),
+        nullable=True,
+        index=True,
+        comment="Single-use token for password reset"
+    )
+
+    password_reset_sent_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="When the password reset email was sent (for expiry)"
+    )
+
+    # Account lockout fields (Phase 2.4)
+    failed_login_attempts = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default='0',
+        comment="Consecutive failed login attempts (reset on success)"
+    )
+
+    locked_until = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+        comment="If set, account is locked until this timestamp"
     )
 
     # Timestamps

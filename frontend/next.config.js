@@ -2,11 +2,14 @@ const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
   skipTrailingSlashRedirect: true,
+  // Phase 3.4: Re-enable ESLint and TypeScript checks in production builds.
+  // In development (next dev), these still run but don't block the dev server.
+  // In CI/production builds, errors will now fail the build.
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: false,
   },
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   async headers() {
     return [
@@ -16,6 +19,11 @@ const nextConfig = {
           { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, proxy-revalidate" },
           { key: "Pragma", value: "no-cache" },
           { key: "Expires", value: "0" },
+          // CSP — enforced mode (switched from Report-Only after verification)
+          // Google Identity Services (@react-oauth/google) loads from accounts.google.com
+          // and renders its button in an iframe — script-src, frame-src, and connect-src
+          // must all allow Google's domains or the Sign-In button silently fails.
+          { key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.kru-platform.com wss://*.kru-platform.com https://accounts.google.com https://oauth2.googleapis.com; img-src 'self' data: https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; report-uri /api/csp-report" },
         ],
       },
     ];

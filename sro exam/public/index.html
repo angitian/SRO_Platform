@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SRO Docx Exam Parser & Renderer POC</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="header-badge">SENIOR FRONTEND & DATA POC</div>
+      <h1>📄 SRO Exam Parser & Renderer</h1>
+      <p>ระบบสกัดข้อมูลข้อสอบจากไฟล์ .docx เป็น JSON Schema และเรนเดอร์จัดฟอร์แมตสะอาด</p>
+    </header>
+
+    <!-- Upload & Samples Section -->
+    <section class="control-section">
+      <!-- Drag & Drop Zone -->
+      <div class="upload-card" id="drop-zone">
+        <input type="file" id="file-input" accept=".docx" class="hidden-input" />
+        <div class="upload-icon">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+        </div>
+        <h3>ลากไฟล์ .docx มาวางที่นี่ หรือ <span class="browse-link">เลือกไฟล์</span></h3>
+        <p class="upload-hint">รองรับไฟล์ข้อสอบ Word (.docx) ที่มีตารางรูปภาพ ตัวเลือก a, b, c, d และ Tab ลอย</p>
+      </div>
+
+      <!-- Quick Samples -->
+      <div class="samples-wrapper">
+        <span class="samples-label">⚡ ทดสอบด้วยไฟล์ตัวอย่างในเครื่อง:</span>
+        <div class="samples-list" id="samples-container">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </section>
+
+    <!-- Loading State -->
+    <div class="loading-overlay hidden" id="loading">
+      <div class="spinner"></div>
+      <p id="loading-text">กำลังสกัดโครงสร้างข้อสอบและรูปภาพจาก .docx...</p>
+    </div>
+
+    <!-- Results Area -->
+    <section class="results-section hidden" id="results-area">
+      <!-- Result Bar & Export Actions -->
+      <div class="result-header">
+        <div class="result-meta">
+          <h2 id="exam-title">ชุดข้อสอบ</h2>
+          <p id="exam-instructions" class="instructions-text">คำชี้แจง: ...</p>
+          <div class="badges">
+            <span class="badge" id="badge-questions">0 ข้อ</span>
+            <span class="badge badge-purple" id="badge-images">0 รูปภาพ</span>
+            <span class="badge badge-green" id="badge-filename">filename.docx</span>
+          </div>
+        </div>
+        <div class="result-actions">
+          <button class="btn btn-primary" id="btn-download">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            ดาวน์โหลด .docx จัดสะอาด
+          </button>
+        </div>
+      </div>
+
+      <!-- Tabs Navigation -->
+      <div class="tabs-nav">
+        <button class="tab-btn active" data-tab="tab-preview">📝 ตัวอย่างข้อสอบ (Formatted Preview)</button>
+        <button class="tab-btn" data-tab="tab-json">💻 JSON Schema Structure</button>
+        <button class="tab-btn" data-tab="tab-html">🌐 Raw Extracted HTML</button>
+      </div>
+
+      <!-- Tab Content 1: Formatted Exam Preview -->
+      <div class="tab-content active" id="tab-preview">
+        <div class="questions-container" id="questions-list">
+          <!-- Rendered Question Cards -->
+        </div>
+      </div>
+
+      <!-- Tab Content 2: JSON Schema -->
+      <div class="tab-content" id="tab-json">
+        <div class="code-box-header">
+          <span>Standardized JSON Schema</span>
+          <button class="btn btn-sm" id="btn-copy-json">📋 คัดลอก JSON</button>
+        </div>
+        <pre><code id="json-code"></code></pre>
+      </div>
+
+      <!-- Tab Content 3: Raw HTML -->
+      <div class="tab-content" id="tab-html">
+        <div class="raw-html-preview" id="html-container">
+          <!-- Raw Mammoth Output -->
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
