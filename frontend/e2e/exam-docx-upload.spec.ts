@@ -126,6 +126,16 @@ test.describe("DOCX exam upload + HITL review", () => {
         body: JSON.stringify({ id: "doc-001" }),
       })
     );
+
+    // ProfileGuard calls /teacher-profile/me on every KRU page — mock a
+    // completed profile so the guard does not redirect to /profile.
+    await page.route("**/teacher-profile/me", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ is_profile_completed: true, school_id: "S-001" }),
+      })
+    );
     await page.route("**/kru/assessment-items/bulk", (route) =>
       route.fulfill({
         status: 200,

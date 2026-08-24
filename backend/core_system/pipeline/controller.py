@@ -18,7 +18,7 @@ import uuid
 
 from .message_bus import MessageBus
 from .state_manager import StateManager
-from ..plugins.base.plugin_manager import PluginManager
+from app.core.plugins.manager import PluginManager
 
 logger = logging.getLogger(__name__)
 

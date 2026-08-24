@@ -27,4 +27,5 @@ openpyxl>=3.1.0
 thefuzz>=0.20.0
 reportlab>=4.0.0
 google-auth>=2.20.0
+aiofiles>=23.2.0
 

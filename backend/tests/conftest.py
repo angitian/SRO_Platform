@@ -65,12 +65,16 @@ def event_loop() -> Generator:
 @pytest_asyncio.fixture(scope="function")
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
     """Create a fresh database session for each test."""
+    # Drop first to guarantee a clean slate even if a previous run left
+    # test_temp.db behind (e.g. teardown was interrupted). This makes the
+    # fixture idempotent and avoids "table already exists" errors.
     async with test_engine.begin() as conn:
+        await conn.run_sync(BaseModel.metadata.drop_all)
         await conn.run_sync(BaseModel.metadata.create_all)
-    
+
     async with TestSessionLocal() as session:
         yield session
-    
+
     async with test_engine.begin() as conn:
         await conn.run_sync(BaseModel.metadata.drop_all)
 
