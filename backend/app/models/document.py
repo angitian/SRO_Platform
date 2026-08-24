@@ -2,7 +2,7 @@
 Document Model for SRO App V2
 """
 
-from sqlalchemy import Column, String, Text, ForeignKey, BigInteger, Enum, Index, CheckConstraint, Float
+from sqlalchemy import Column, String, Text, ForeignKey, BigInteger, Enum, Index, CheckConstraint, Float, Boolean
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy import JSON
@@ -128,7 +128,23 @@ class Document(BaseModel):
         nullable=True,
         comment="Total word count in document"
     )
-    
+
+    # ── Fine-tuning dataset consent & provenance ─────────────────────────
+    # PDPA: consent is opt-in (default False). Only documents with
+    # consent_for_training=True are eligible for the training-dataset export.
+    consent_for_training = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        comment="Teacher consent to use this document for model fine-tuning (PDPA opt-in)"
+    )
+    source_type = Column(
+        String(20),
+        nullable=True,
+        comment="KRU source category: exam | lesson_plan"
+    )
+
     # Relationships
     project = relationship(
         "Project",

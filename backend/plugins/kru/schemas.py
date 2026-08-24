@@ -757,6 +757,9 @@ class ScanMetadataResponse(BaseModel):
     activities: List[str] = []
     resources_needed: List[str] = []
     duration_minutes: Optional[int] = None
+    # Fine-tuning dataset provenance (populated when project_id is passed)
+    document_id: Optional[str] = None
+    oversized_warning: bool = False
 
 
 class ScannedExamItem(BaseModel):

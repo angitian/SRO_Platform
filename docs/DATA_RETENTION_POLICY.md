@@ -21,6 +21,9 @@ Protection Act (PDPA) and the right to erasure.
 | Audit Logs | action, resource_type, user_id, timestamp | 2 years | Automatic purge |
 | Encryption Keys | AES-256 keys (client-side stored) | Until key rotation or account deletion | Wiped from browser storage on deletion |
 | Plugin Settings | API keys, plugin preferences | Same as user account | Cascade delete with user |
+| Raw Source Documents | uploaded DOCX/PDF in `uploads/`, `documents` table | Same as lesson plans (1 year after teacher departure) | Soft delete document, hard delete file after 90 days |
+| Extracted Image Assets | optimized WebP/PNG in `uploads/images/`, `document_assets` table | Same as parent document | Cascade delete with parent document |
+| Training Dataset Consents | `documents.consent_for_training`, `teacher_consents` log | Same as audit logs (2 years) | Automatic purge |
 
 ## 3. Deletion Procedures
 

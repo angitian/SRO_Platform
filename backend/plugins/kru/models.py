@@ -7,7 +7,7 @@ Reference: docs/API_DOCUMENTATION.md#authentication-endpoints
 Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
 
-from sqlalchemy import Column, String, Text, Integer, Float, DateTime, Boolean, ForeignKey, JSON, Enum as SQLEnum, UniqueConstraint, Numeric
+from sqlalchemy import Column, String, Text, Integer, Float, DateTime, Boolean, ForeignKey, JSON, Enum as SQLEnum, UniqueConstraint, Numeric, BigInteger, Index
 from sqlalchemy.orm import relationship, validates
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime, timezone
@@ -254,7 +254,13 @@ class LessonPlan(Base):
     processing_status = Column(String(20), default="pending")  # pending, processing, completed, failed
     extraction_confidence = Column(Float)
     sro_extracted_at = Column(DateTime(timezone=True))
-    
+
+    # ── Source document link (Decision: store raw DOCX/PDF for fine-tuning) ──
+    # Points to the documents row holding the original uploaded file so the
+    # raw source can be retrieved later for dataset assembly without
+    # re-extraction. Nullable for legacy rows created before this column.
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
+
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -771,6 +777,39 @@ class KeyMigrationLog(Base):
     migrated_by = Column(UUID(as_uuid=True), ForeignKey("users.id"))
     reason = Column(Text)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class DocumentAsset(Base):
+    """Optimized image extracted from a DOCX/PDF for fine-tuning dataset.
+
+    The original image bytes are resized/compressed by Pillow (see
+    ``plugins/kru/image_assets.py``) and written to ``uploads/images/``.
+    This table holds only metadata — the file lives on disk so the JSON
+    columns (``exam_batches.structured_json``, ``lesson_plans.sections``)
+    stay small (they reference the asset by path, not by base64 blob).
+    """
+    __tablename__ = "document_assets"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_type = Column(String(20), nullable=True)           # exam | lesson_plan
+    asset_type = Column(String(20), default="image", nullable=False)
+    file_path = Column(String(500), nullable=False)           # uploads/images/<uuid>.<ext>
+    mime_type = Column(String(100), nullable=True)
+    file_hash = Column(String(64), nullable=True, index=True) # SHA-256 (dedup)
+    file_size = Column(BigInteger, nullable=True)             # bytes after optimize
+    original_size = Column(BigInteger, nullable=True)         # bytes before optimize
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    position = Column(Integer, nullable=True)                 # order in document
+    context_ref = Column(String(200), nullable=True)          # e.g. "question_3"
+    extra_metadata = Column(JSON, nullable=True)              # {compression_ratio, animated, ...}
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_document_assets_doc", "document_id"),
+        Index("idx_document_assets_hash", "file_hash"),
+    )
 
 
 class Classroom(Base):

@@ -492,6 +492,68 @@ docs/
 | `backend/app/api/v1/endpoints/plugins.py` | 486 | P3 | duplicate |
 | `backend/app/api/v1/ai-narrative-dataset/__init__.py` | 155 | P3 | hyphen orphan |
 | `backend/app/api/v1/student-performances/__init__.py` | 125 | P3 | hyphen orphan |
+
+---
+
+## ภาคผนวก: P8 — Dataset Storage & Image Optimization (2026-08-26)
+
+### เป้าหมาย
+เก็บเอกสารดิบ (DOCX/PDF) และรูปภาพที่สกัดได้จากแผนการสอน/ข้อสอบอย่างถาวร
+เพื่อใช้เป็น Dataset สำหรับจูนโมเดล Extraction และสร้างแผนในอนาคต
+โดย**ป้องกัน DB/disk บวมจากรูปที่ user ไม่ย่อก่อนอัปโหลด**
+
+### สิ่งที่เปลี่ยนแปลง
+
+1. **`backend/plugins/kru/image_assets.py`** [ใหม่]
+   - Custom mammoth image handler (`build_optimized_image_handler`):
+     รับภาพจาก mammoth → Pillow resize ≤1600px (LANCZOS) → WebP q80
+     → เขียนไฟล์ `uploads/images/<uuid>.webp` → คืน `<img src="path">`
+     (ข้าม base64 ใน memory เลย → DB ไม่บวม)
+   - `probe_docx_media`: เปิด DOCX ด้วย zipfile ตรวจ `word/media/*` รวมขนาด
+     + warning ถ้า >10MB (ไม่แตะไฟล์ต้นฉบับ)
+   - `save_document_assets`: walk payload สร้าง `DocumentAsset` rows
+   - Fallback: ภาพที่ Pillow อ่านไม่ได้ (SVG/EMF) → data_uri เดิม ไม่พัง
+
+2. **`backend/plugins/kru/models.py`**
+   - `DocumentAsset` table: file_path, file_hash (SHA-256), mime, width/height,
+     original_size, position, context_ref
+   - `LessonPlan.document_id`: link ไปยัง raw source document
+
+3. **`backend/app/models/document.py`**
+   - `consent_for_training` (Boolean, default False, PDPA opt-in)
+   - `source_type` (exam | lesson_plan)
+
+4. **`backend/alembic/versions/add_document_assets_and_consent.py`** [ใหม่]
+   - สร้าง `document_assets` table + columns ใหม่ (idempotent)
+
+5. **`backend/plugins/kru/docx_payload.py`**
+   - `docx_to_html()` และ `docx_to_payload()` รับ `image_handler` parameter
+     (default = `mammoth.images.data_uri` เดิม — backward compatible)
+
+6. **`backend/app/api/v1/kru/_extraction_endpoints.py`**
+   - `scan-metadata`: รับ `project_id` (optional) → เก็บเอกสารดิบถาวร
+     + zipfile probe + ใช้ custom image handler สำหรับ DOCX
+   - `scan-assessment-wave2`: ใช้ custom image handler + สร้าง DocumentAsset rows
+
+7. **`backend/app/api/v1/documents.py`**
+   - `PUT /documents/{id}/consent`: set consent_for_training + log TeacherConsent
+
+8. **`backend/app/api/v1/kru/_training_dataset.py`** [ใหม่]
+   - `GET /kru/training-dataset/export`: export JSONL
+   - Dedup by file_hash (1 record/ไฟล์ + duplicate_count)
+   - Dedup ภาพ by file_hash
+   - Anonymization: ตัดเลขบัตร 13 หลัก, เบอร์โทร, email
+   - กรองเฉพาะ consent_for_training=True
+
+9. **`backend/plugins/kru/schemas.py`**
+   - `ScanMetadataResponse`: + `document_id`, `oversized_warning`
+
+### ผลการทดสอบ
+- KRU unit tests: **53 passed** (32 เดิม + 13 image_assets + 8 training_dataset)
+- Migration: ผ่าน (SQLite test.db)
+- ภาพ 4000x3000 → WebP ~1600px (compression_ratio บันทึกใน metadata)
+- `structured_json`/`sections` เก็บ path ไม่ใช่ base64 → DB ไม่บวม
+- Export: consent=false ไม่โผล่, dedup ทำงาน, anonymization ตัด PII
 | `backend/app/api/v1/teacher-consents/__init__.py` | 91 | P3 | hyphen orphan |
 | `backend/app/api/v1/kru/split_router_diagnostic.py` | 18 | P3 | diagnostic junk |
 

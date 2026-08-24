@@ -111,12 +111,15 @@ LESSON_PLAN_SECTION_PATTERNS: Dict[str, List[re.Pattern]] = {
 
 # ── 1. DOCX → HTML ──────────────────────────────────────────────────────────
 
-def docx_to_html(file_path: str) -> Tuple[str, str]:
-    """Convert a .docx file to (raw_html_with_base64_images, raw_text).
+def docx_to_html(file_path: str, image_handler: Optional[Any] = None) -> Tuple[str, str]:
+    """Convert a .docx file to (raw_html_with_image_srcs, raw_text).
 
-    Mirrors ``extractDocx`` in the POC. mammoth embeds images as
-    ``data:<mime>;base64,...`` URIs directly in the HTML so downstream parsers
-    see them inline.
+    Mirrors ``extractDocx`` in the POC. By default mammoth embeds images as
+    ``data:<mime>;base64,...`` URIs directly in the HTML. When
+    ``image_handler`` is provided (e.g. the Pillow-optimizing handler from
+    ``plugins.kru.image_assets.build_optimized_image_handler``), mammoth
+    instead writes optimized files to disk and embeds ``<img src="path">``
+    so downstream parsers store a path instead of a multi-MB base64 blob.
     """
     try:
         import mammoth  # type: ignore
@@ -127,11 +130,9 @@ def docx_to_html(file_path: str) -> Tuple[str, str]:
     if not path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    # mammoth's built-in ``data_uri`` image converter embeds each image as a
-    # ``data:<mime>;base64,...`` URI directly in the HTML — exactly what the
-    # POC did with mammoth JS + a custom image handler. No need to re-implement.
+    convert_image = image_handler if image_handler is not None else mammoth.images.data_uri
     with open(path, "rb") as fh:
-        html_result = mammoth.convert_to_html(fh, convert_image=mammoth.images.data_uri)
+        html_result = mammoth.convert_to_html(fh, convert_image=convert_image)
     # raw text — re-open because mammoth consumes the stream
     with open(path, "rb") as fh:
         text_result = mammoth.extract_raw_text(fh)
@@ -636,6 +637,7 @@ def _build_lesson_plan_prompt_text(sections: List[Dict[str, Any]]) -> Tuple[str,
 def docx_to_payload(
     file_path: str,
     mode: str = "exam",
+    image_handler: Optional[Any] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Convert a .docx file into the standard KRU payload contract.
 
@@ -646,9 +648,14 @@ def docx_to_payload(
     Extra keys (mode-dependent):
         - exam mode:        ``payload_to_llm["structured_json"]`` (Decision A1)
         - lesson_plan mode: ``payload_to_llm["sections"]`` (Decision B1)
+
+    When ``image_handler`` is provided (e.g. from
+    ``image_assets.build_optimized_image_handler``), images are written to
+    disk as optimized files and the payload references them by path
+    instead of embedding base64 blobs.
     """
     source_file = Path(file_path).name
-    raw_html, raw_text = docx_to_html(file_path)
+    raw_html, raw_text = docx_to_html(file_path, image_handler=image_handler)
 
     if mode == "exam":
         structured = parse_exam_structure(raw_html)

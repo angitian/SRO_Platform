@@ -28,6 +28,11 @@ from plugins.kru.document_processor import (
     extract_text_from_path, KRUDocumentProcessor,
 )
 from plugins.kru.docx_payload import docx_to_payload as _docx_to_payload, DOCX_PARSER_VERSION
+from plugins.kru.image_assets import (
+    build_optimized_image_handler,
+    probe_docx_media,
+    save_document_assets,
+)
 from plugins.kru.llm_verifier import verify_exam_with_gate, verify_lesson_plan_with_gate
 from plugins.kru.prompts import build_lesson_details_prompt
 from plugins.kru.schemas import (
@@ -68,17 +73,73 @@ router = APIRouter()
 @router.post("/scan-metadata", response_model=ScanMetadataResponse)
 async def scan_metadata(
     file: UploadFile = File(...),
+    project_id: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session),
 ) -> ScanMetadataResponse:
-    """Full lesson plan analysis: metadata + curriculum_alignment + objectives + assessments."""
-    logger.info("KRU: scan_metadata called filename=%s", file.filename)
+    """Full lesson plan analysis: metadata + curriculum_alignment + objectives + assessments.
+
+    When ``project_id`` is provided, the uploaded file is also persisted as a
+    ``documents`` row (via ``DocumentService.upload_document``) so the raw
+    source is retained for future fine-tuning dataset assembly. Without
+    ``project_id`` the legacy tempfile-only behaviour is preserved.
+    """
+    logger.info("KRU: scan_metadata called filename=%s project_id=%s", file.filename, project_id)
     content = await validate_upload_file(file)
 
     suffix = Path(file.filename).suffix.lower()
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
+
+    # Persist raw document for fine-tuning dataset (opt-in via project_id)
+    document_id: Optional[str] = None
+    doc_metadata_extra: Dict[str, Any] = {}
+    if project_id:
+        try:
+            from app.services.document_service import DocumentService
+            # DocumentService.upload_document expects an UploadFile-like object
+            # with .read(), .filename, .content_type, .size; build a minimal stand-in.
+            class _Reupload:
+                def __init__(self, fname, ctype, data):
+                    self.filename = fname
+                    self.content_type = ctype
+                    self.size = len(data)
+                    self._data = data
+                    self._read = False
+                async def read(self):
+                    if self._read:
+                        return b""
+                    self._read = True
+                    return self._data
+            doc_service = DocumentService(db)
+            doc_record = await doc_service.upload_document(
+                file=_Reupload(file.filename, file.content_type, content),
+                project_id=project_id,
+                user_id=str(current_user.id),
+                force_new=True,
+            )
+            document_id = doc_record.get("id")
+            # Tag the document as a lesson_plan source
+            from app.models.document import Document
+            doc_row = (await db.execute(
+                select(Document).where(Document.id == uuid.UUID(document_id))
+            )).scalar_one_or_none()
+            if doc_row:
+                doc_row.source_type = "lesson_plan"
+                # Probe DOCX media size for oversized-upload warning
+                if suffix == ".docx":
+                    probe = await asyncio.to_thread(probe_docx_media, tmp_path)
+                    if doc_row.doc_metadata is None:
+                        doc_row.doc_metadata = {}
+                    doc_row.doc_metadata["embedded_media_size_bytes"] = probe["embedded_media_size_bytes"]
+                    doc_row.doc_metadata["embedded_image_count"] = probe["embedded_image_count"]
+                    if probe["oversized_warning"]:
+                        doc_metadata_extra["oversized_warning"] = True
+                await db.flush()
+            logger.info("KRU: scan_metadata persisted document_id=%s", document_id)
+        except Exception as e:
+            logger.warning("KRU: scan_metadata document persistence failed (non-fatal): %s", e)
 
     try:
         processor = KRUDocumentProcessor()
@@ -106,6 +167,38 @@ async def scan_metadata(
                     full_text = spatial_graph_prompt_ready
             except Exception as e:
                 logger.warning("Spatial Graph layout parsing failed, fallback to standard text: %s", e)
+
+        if suffix == ".docx":
+            # DOCX lesson-plan path: use the Pillow-optimizing image handler so
+            # images are written to uploads/images/ and sections store paths
+            # instead of base64 blobs. The payload's `sections` are used for
+            # downstream LLM/HITL editing (Decision B1).
+            try:
+                image_handler = build_optimized_image_handler(
+                    asset_dir=os.path.join("uploads", "images"),
+                    document_id=document_id,
+                )
+                lp_payload, _ = await asyncio.to_thread(
+                    _docx_to_payload, tmp_path, "lesson_plan", image_handler
+                )
+                spatial_graph_prompt_ready = lp_payload.get("prompt_ready_text")
+                if spatial_graph_prompt_ready:
+                    full_text = spatial_graph_prompt_ready
+                # Persist extracted image assets (non-fatal)
+                if document_id:
+                    try:
+                        save_document_assets(
+                            db_session=db,
+                            document_id=document_id,
+                            payload=lp_payload,
+                            source_type="lesson_plan",
+                            uploads_root="uploads",
+                        )
+                        await db.flush()
+                    except Exception as e:
+                        logger.warning("KRU: scan_metadata save_document_assets failed (non-fatal): %s", e)
+            except Exception as e:
+                logger.warning("DOCX lesson_plan payload parsing failed, fallback to standard text: %s", e)
 
         if not full_text:
             if suffix in (".pdf", ".docx", ".doc"):
@@ -295,6 +388,8 @@ async def scan_metadata(
             activities=scan_activities,
             resources_needed=scan_resources,
             duration_minutes=scan_duration,
+            document_id=document_id,
+            oversized_warning=doc_metadata_extra.get("oversized_warning", False),
         )
 
     finally:
@@ -481,8 +576,15 @@ async def scan_assessment_wave2(
                 # DOCX path: deterministic mammoth-based parser (Decision A1/B1).
                 # Returns the same payload contract as process_pdf_to_payload so
                 # the downstream LLM / OBEC / save pipeline is unchanged.
+                # Use the Pillow-optimizing image handler so images are written
+                # to uploads/images/ and the structured_json stores paths
+                # instead of multi-MB base64 blobs.
+                image_handler = build_optimized_image_handler(
+                    asset_dir=os.path.join("uploads", "images"),
+                    document_id=document_id,
+                )
                 payload_to_llm, filtered_telemetry = await asyncio.to_thread(
-                    _docx_to_payload, tmp_path, "exam"
+                    _docx_to_payload, tmp_path, "exam", image_handler
                 )
             else:
                 payload_to_llm, filtered_telemetry = await asyncio.to_thread(
@@ -491,6 +593,20 @@ async def scan_assessment_wave2(
         except Exception as e:
             logger.error("KRU: wave2 extraction failed (suffix=%s): %s", suffix, e)
             raise HTTPException(status_code=500, detail=f"Document parsing failed: {e}")
+
+        # Persist extracted image assets (non-fatal on failure)
+        if document_id:
+            try:
+                save_document_assets(
+                    db_session=db,
+                    document_id=document_id,
+                    payload=payload_to_llm,
+                    source_type="exam",
+                    uploads_root="uploads",
+                )
+                await db.flush()
+            except Exception as e:
+                logger.warning("KRU: wave2 save_document_assets failed (non-fatal): %s", e)
 
         # Diagnostic: Log spatial graph extraction results
         prompt_ready_text = payload_to_llm.get("prompt_ready_text", "")

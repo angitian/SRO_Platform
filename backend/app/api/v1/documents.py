@@ -4,7 +4,7 @@ Document management endpoints for SRO App V2
 
 import logging
 
-from fastapi import APIRouter, Depends, Query, status, UploadFile, File, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, Query, status, UploadFile, File, Form, BackgroundTasks, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Dict, Any, Optional, List
 
@@ -147,6 +147,73 @@ async def delete_document(
         document_id=document_id,
         user_id=current_user.id
     )
+
+
+@router.put("/{document_id}/consent")
+async def set_document_consent(
+    document_id: str,
+    consent: bool = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Set teacher consent for using this document in model fine-tuning.
+
+    PDPA opt-in: the document is only eligible for the training-dataset
+    export when ``consent_for_training=True``. The consent decision is
+    logged in ``teacher_consents`` for audit.
+    """
+    from sqlalchemy import select
+    from app.models.document import Document
+    from app.models.project import Project
+    from plugins.kru.models import TeacherConsent
+    from datetime import datetime, timezone
+    import uuid as _uuid
+
+    try:
+        doc_uuid = _uuid.UUID(document_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid document ID format")
+
+    # RBAC: owner of the project that owns the document, or superuser
+    user_row = (await db.execute(
+        select(User).where(User.id == current_user.id)
+    )).scalar_one_or_none()
+    is_superuser = bool(user_row and user_row.is_superuser)
+
+    stmt = select(Document).join(Project).where(
+        Document.id == doc_uuid,
+        Document.is_deleted == False,
+        Project.is_deleted == False,
+    )
+    if not is_superuser:
+        stmt = stmt.where(Project.owner_id == current_user.id)
+    doc_row = (await db.execute(stmt)).scalar_one_or_none()
+    if not doc_row:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    doc_row.consent_for_training = consent
+
+    # Audit log (PDPA rule 6)
+    consent_log = TeacherConsent(
+        teacher_id=current_user.id,
+        action_type="CONSENT_FOR_MODEL_TRAINING",
+        classroom_token=None,
+        academic_year=None,
+    )
+    db.add(consent_log)
+    await db.commit()
+    await db.refresh(doc_row)
+
+    logger.info(
+        "Document consent set: document_id=%s consent=%s by user=%s",
+        document_id, consent, current_user.id,
+    )
+
+    return {
+        "id": str(doc_row.id),
+        "consent_for_training": doc_row.consent_for_training,
+        "message": "Consent updated" if consent else "Consent withdrawn",
+    }
 
 
 @router.get("/{document_id}/chunks")
