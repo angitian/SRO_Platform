@@ -37,6 +37,10 @@ from app.models.project import Project, ProjectStatus, PluginType
 from app.models.user_plugin_setting import UserPluginSetting, ProviderType
 from app.core.security import hash_password
 from app.utils.encryption import encrypt_api_key
+from app.services.encryption import EncryptionService
+
+# Import encryption key models for PDPA-compliant student seeding
+from plugins.kru.models import TeacherEncryptionKey
 
 
 # Mock data constants
@@ -239,6 +243,7 @@ async def seed_database(db: AsyncSession, reset: bool = False):
         print("Clearing existing KRU data...")
         await db.execute(delete(StudentPerformance))
         await db.execute(delete(Student))
+        await db.execute(delete(TeacherEncryptionKey))
         await db.execute(delete(KRUSRORelationship))
         await db.execute(delete(AssessmentItem))
         await db.execute(delete(LearningObjective))
@@ -366,23 +371,59 @@ async def seed_database(db: AsyncSession, reset: bool = False):
     await db.flush()
     print(f"Created {len(assessments)} assessment items")
 
-    # 7. Create students
-    print("Creating students...")
+    # 7. Create students (PDPA-compliant: encrypted, no plaintext PII)
+    print("Creating teacher encryption keys for PDPA-compliant student seeding...")
+    enc_service = EncryptionService()
+    teacher_keys: dict[str, bytes] = {}  # teacher_id str -> raw key bytes
+    for teacher in teachers:
+        raw_key = enc_service.generate_key()
+        key_hash = enc_service.hash_key(raw_key)
+        tek = TeacherEncryptionKey(
+            teacher_id=teacher.id,
+            key_hash=key_hash,
+            key_version=1,
+            is_active=True,
+            created_by=user.id,
+        )
+        db.add(tek)
+        teacher_keys[str(teacher.id)] = raw_key
+    await db.flush()
+    print(f"Created {len(teacher_keys)} teacher encryption keys")
+
+    print("Creating students (PDPA-compliant: encrypted names, no plaintext)...")
     students = []
     for i, name in enumerate(STUDENT_NAMES):
+        teacher = teachers[i % len(teachers)]
+        raw_key = teacher_keys[str(teacher.id)]
+        raw_student_id = f"STD{2024:04d}{i+1:03d}"
+
+        # Generate deterministic anonymized_id from the raw student id
+        anonymized_id = enc_service.generate_anonymized_id(raw_student_id, raw_key)
+
+        # Encrypt name and student_id with AES-256-GCM (versioned format)
+        aad = EncryptionService.build_aad(1, anonymized_id)
+        encrypted_name = enc_service.encrypt_versioned(name, raw_key, aad)
+        encrypted_student_id = enc_service.encrypt_versioned(raw_student_id, raw_key, aad)
+
         student = Student(
             school_id=schools[0].id,
-            teacher_id=teachers[i % len(teachers)].id,
-            first_name=name.split()[1] if len(name.split()) > 1 else name,
-            last_name=name.split()[2] if len(name.split()) > 2 else "",
-            student_id=f"STD{2024:04d}{i+1:03d}",
+            teacher_id=teacher.id,
+            # PDPA: plaintext columns MUST be NULL
+            first_name=None,
+            last_name=None,
+            student_id=None,
+            # Encrypted / anonymized fields
+            anonymized_id=anonymized_id,
+            encrypted_name=encrypted_name,
+            encrypted_student_id=encrypted_student_id,
+            encryption_key_version=1,
             grade_level=contexts[i % len(contexts)].grade_level,
-            is_active=True
+            is_active=True,
         )
         db.add(student)
         students.append(student)
     await db.flush()
-    print(f"Created {len(students)} students")
+    print(f"Created {len(students)} students (all encrypted, zero plaintext PII)")
 
     # 8. Create student performances
     print("Creating student performances...")
@@ -402,7 +443,7 @@ async def seed_database(db: AsyncSession, reset: bool = False):
                 strengths=["การมีส่วนร่วม", "ความขยัน"],
                 weaknesses=["ความละเอียด"] if i % 3 == 0 else None,
                 feedback="ดีมาก ควรพัฒนาต่อไป",
-                composite_token=f"STD-{student.student_id}-G{student.grade_level}-C1-Y2024-MATH",
+                composite_token=f"STD-{student.anonymized_id}-G{student.grade_level}-C1-Y2024-MATH",
                 grade_level=student.grade_level,
                 classroom_token="C1",
                 academic_year="2024",

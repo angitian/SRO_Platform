@@ -8,7 +8,7 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
 
 from sqlalchemy import Column, String, Text, Integer, Float, DateTime, Boolean, ForeignKey, JSON, Enum as SQLEnum, UniqueConstraint, Numeric
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime, timezone
 from enum import Enum
@@ -459,6 +459,29 @@ class Student(Base):
     school = relationship("School")
     teacher = relationship("Teacher")
     performances = relationship("StudentPerformance", back_populates="student")
+
+    # ── PDPA Zero-Knowledge guards ────────────────────────────────────────
+    # The plaintext columns first_name / last_name / student_id must never
+    # hold a non-null value. They exist only for legacy schema compatibility
+    # and are kept nullable so old migrations can run. Any attempt to write
+    # a truthy value is rejected at the ORM layer so regressions fail fast.
+    @validates("first_name", "last_name")
+    def _reject_plaintext_name(self, _key, value):
+        if value:
+            raise ValueError(
+                f"Student.{_key} must be NULL — PDPA Zero-Knowledge rule. "
+                "Use encrypted_name / anonymized_id instead."
+            )
+        return None
+
+    @validates("student_id")
+    def _reject_plaintext_student_id(self, _key, value):
+        if value:
+            raise ValueError(
+                "Student.student_id must be NULL — PDPA Zero-Knowledge rule. "
+                "Use encrypted_student_id / anonymized_id instead."
+            )
+        return None
 
 
 class StudentPerformance(Base):
