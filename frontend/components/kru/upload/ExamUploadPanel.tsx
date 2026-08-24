@@ -4,6 +4,7 @@ import React from "react";
 import { Upload, FileText, Loader2, X, AlertTriangle } from "lucide-react";
 import { type AssessmentScanResponse } from "@/lib/kru-api";
 import { OBEC_CANONICAL_SUBJECT_LIST } from "@/lib/constants/obec";
+import { ExamItemReviewEditor } from "@/components/kru/upload/ExamItemReviewEditor";
 
 interface ExamUploadPanelProps {
   examFileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -38,6 +39,12 @@ interface ExamUploadPanelProps {
   handleExamUpload: () => void;
   lessonPlans: { id: string; title: string }[];
   course: any;
+  // HITL review (P4)
+  editedItemsSaving?: boolean;
+  editedItemsError?: string | null;
+  editedItemsSuccess?: string | null;
+  handleSaveEditedItems?: (items: any[]) => Promise<void>;
+  handleFinalizeReview?: () => Promise<void>;
 }
 
 export const ExamUploadPanel: React.FC<ExamUploadPanelProps> = ({
@@ -73,6 +80,11 @@ export const ExamUploadPanel: React.FC<ExamUploadPanelProps> = ({
   handleExamUpload,
   lessonPlans,
   course,
+  editedItemsSaving,
+  editedItemsError,
+  editedItemsSuccess,
+  handleSaveEditedItems,
+  handleFinalizeReview,
 }) => {
   const SUBJECT_OPTIONS = OBEC_CANONICAL_SUBJECT_LIST;
   const GRADE_OPTIONS = ["ป.1", "ป.2", "ป.3", "ป.4", "ป.5", "ป.6", "ม.1", "ม.2", "ม.3", "ม.4", "ม.5", "ม.6"];
@@ -292,10 +304,33 @@ export const ExamUploadPanel: React.FC<ExamUploadPanelProps> = ({
       )}
 
       {wave2Result && !wave2Loading && wave2Result.exam_items !== undefined && (
-        <div className="text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2 space-y-1 mb-3">
-          <div>
-            ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ
+        <div className="space-y-3 mb-3">
+          <div className="text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+            ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ — ตรวจทาน/แก้ไขได้ตามกล่องด้านล่างก่อนบันทึก
           </div>
+
+          {editedItemsError && (
+            <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
+              ⚠️ {editedItemsError}
+            </div>
+          )}
+          {editedItemsSuccess && (
+            <div className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+              ✅ {editedItemsSuccess}
+            </div>
+          )}
+
+          <ExamItemReviewEditor
+            items={wave2Result.exam_items}
+            batchInfo={{
+              title: editedScanFields.exam_title || "",
+              instructions: "",
+              parts: [],
+            }}
+            saving={!!editedItemsSaving}
+            onSaveItems={handleSaveEditedItems || (async () => {})}
+            onFinalize={handleFinalizeReview || (async () => {})}
+          />
         </div>
       )}
 

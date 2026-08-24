@@ -894,6 +894,7 @@ class LessonPlanUpdateRequest(BaseModel):
     obec_strand_name: Optional[str] = None
     obec_standard_codes: Optional[List[str]] = None
     obec_indicator_ids: Optional[List[str]] = None
+    sections: Optional[List[Dict[str, Any]]] = None  # Decision B1 structured sections
     objectives: Optional[List[ObjectiveUpdate]] = None
     assessments: Optional[List[AssessmentUpdate]] = None
 
@@ -916,6 +917,33 @@ class AttachImageRequest(BaseModel):
     parent_image_b64: Optional[str] = Field(None, description="Base64-encoded image data")
     parent_image_url: Optional[str] = Field(None, description="URL path to the image")
     parent_context_type: Optional[str] = Field("image", description="Context type: image, mixed")
+
+
+class AssessmentItemUpdateRequest(BaseModel):
+    """HITL per-item edit (PATCH /assessment-items/{item_id})."""
+
+    question_no: Optional[int] = None
+    question_body: Optional[str] = None
+    question_type_v2: Optional[str] = None
+    choices: Optional[List[str]] = None
+    choices_reference: Optional[str] = None
+    correct_answer: Optional[str] = None
+    correct_answer_explain: Optional[str] = None
+    bloom_level: Optional[str] = None
+    difficulty_label: Optional[str] = None
+    obec_indicator_code: Optional[str] = None
+    parent_context_markdown: Optional[str] = None
+
+
+class FinalizeReviewRequest(BaseModel):
+    """HITL review status transition.
+
+    status: "verified" | "needs_review" | "pending_review"
+    Only "verified" records verified_at/reviewed_by (audit trail).
+    """
+
+    status: str = Field("verified", description="Target review_status")
+    note: Optional[str] = Field(None, description="Optional reviewer note")
 
 
 class AnalyzeTaxonomyRequest(BaseModel):

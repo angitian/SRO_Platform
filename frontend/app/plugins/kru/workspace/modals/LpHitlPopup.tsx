@@ -5,6 +5,7 @@ import { FileText, X, Loader2, Plus, Trash2 } from "lucide-react";
 import { TextRenderer } from "@/components/kru/viewers/TextRenderer";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
 import { kruApi } from "@/lib/kru-api";
+import { LessonPlanSectionEditor } from "@/components/kru/modals/LessonPlanSectionEditor";
 
 export interface LpHitlPopupProps {
   lpPopupId: string | null;
@@ -79,6 +80,8 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
   const [editData, setEditData] = useState<any>({});
   const [editObjectives, setEditObjectives] = useState<any[]>([]);
   const [editAssessments, setEditAssessments] = useState<any[]>([]);
+  const [editSections, setEditSections] = useState<any[]>([]);
+  const [finalizing, setFinalizing] = useState(false);
   const [newTagInput, setNewTagInput] = useState<Record<string, string>>({});
 
   const handleStartEdit = () => {
@@ -118,6 +121,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
         max_points: a.max_points ?? 1.0,
       }))
     );
+    setEditSections(Array.isArray(lpPopupData.sections) ? lpPopupData.sections : []);
     setNewTagInput({});
     setIsEditing(true);
   };
@@ -127,7 +131,30 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     setEditData({});
     setEditObjectives([]);
     setEditAssessments([]);
+    setEditSections([]);
     setNewTagInput({});
+  };
+
+  const handleSaveSections = async (sections: any[]) => {
+    if (!lpPopupId) return;
+    await kruApi.updateLessonPlan(lpPopupId, { sections });
+    setEditSections(sections);
+    if (onLessonPlanUpdated) onLessonPlanUpdated();
+  };
+
+  const handleFinalizeReview = async () => {
+    if (!lpPopupId) return;
+    setFinalizing(true);
+    try {
+      await kruApi.finalizeLessonPlan(lpPopupId, "verified");
+      if (onLessonPlanUpdated) onLessonPlanUpdated();
+      setIsEditing(false);
+    } catch (err: any) {
+      console.error("Failed to finalize lesson plan review:", err);
+      alert(err?.response?.data?.detail || "ยืนยันการตรวจสอบไม่สำเร็จ");
+    } finally {
+      setFinalizing(false);
+    }
   };
 
   const handleSave = async () => {
@@ -138,11 +165,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
         ...editData,
         objectives: editObjectives,
         assessments: editAssessments,
+        sections: editSections,
       });
       setIsEditing(false);
       setEditData({});
       setEditObjectives([]);
       setEditAssessments([]);
+      setEditSections([]);
       setNewTagInput({});
       // Trigger parent refresh
       if (onLessonPlanUpdated) {
@@ -235,7 +264,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
           </div>
 
           {/* Status badge */}
-          <div className="mb-4">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
             <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border ${
               lpPopupData.processing_status === "verified"
                 ? "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
@@ -248,6 +277,18 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 ? "🔍 รอยืนยัน"
                 : "⏳ รอสกัดข้อมูล"}
             </span>
+            {/* HITL review_status (Decision C1) */}
+            {lpPopupData.review_status && lpPopupData.review_status !== "pending_review" && (
+              <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border ${
+                lpPopupData.review_status === "verified"
+                  ? "bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800"
+                  : "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+              }`}>
+                {lpPopupData.review_status === "verified"
+                  ? "🔖 ผ่านการตรวจสอบแล้ว"
+                  : "⚠️ ต้องตรวจทานซ้ำ"}
+              </span>
+            )}
           </div>
 
           {/* Tab Bar */}
@@ -497,6 +538,18 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   className={inputCls + " resize-none"} rows={3} placeholder="รายละเอียดการบ้าน"
                 />
               </div>
+
+              {/* HITL: structured sections (Decision B1) */}
+              {editSections.length > 0 && (
+                <div className="mb-4">
+                  <LessonPlanSectionEditor
+                    sections={editSections}
+                    saving={saving}
+                    onSaveSections={handleSaveSections}
+                    onFinalize={handleFinalizeReview}
+                  />
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -756,6 +809,15 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
                 >
                   {lpVerifying ? "⏳ กำลังบันทึก..." : "✅ ยืนยันข้อมูล"}
+                </button>
+              )}
+              {lpPopupData.processing_status !== "pending" && (
+                <button
+                  onClick={handleFinalizeReview}
+                  disabled={finalizing}
+                  className="flex-1 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
+                >
+                  {finalizing ? "⏳ กำลังยืนยัน..." : "🔖 ผ่านการตรวจสอบ (Verified)"}
                 </button>
               )}
               {lpPopupData.processing_status !== "pending" &&

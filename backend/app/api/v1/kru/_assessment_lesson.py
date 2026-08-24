@@ -16,7 +16,7 @@ from plugins.kru.models import (
     LessonPlan, AssessmentItem, LearningObjective, KRUSRORelationship,
     Student, AcademicContext,
 )
-from plugins.kru.schemas import VerifyLessonPlanRequest, LessonPlanUpdateRequest
+from plugins.kru.schemas import VerifyLessonPlanRequest, LessonPlanUpdateRequest, FinalizeReviewRequest
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
 from plugins.kru.document_processor import extract_text_from_bytes
 
@@ -261,6 +261,56 @@ async def update_lesson_plan(
         "processing_status": lp.processing_status,
         "updated_at": lp.updated_at.isoformat() if lp.updated_at else None,
         "message": "Lesson plan updated successfully",
+    }
+
+
+@router.post("/lesson-plans/{lesson_plan_id}/finalize-review")
+async def finalize_lesson_plan_review(
+    lesson_plan_id: str,
+    payload: FinalizeReviewRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """HITL: transition a lesson plan's review_status (Decision C1).
+
+    Mirrors AssessmentItem.finalize-review; "verified" records verified_at and
+    reviewed_by for the audit trail.
+    """
+    try:
+        lp_uuid = uuid.UUID(lesson_plan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+
+    if payload.status not in ("verified", "needs_review", "pending_review"):
+        raise HTTPException(status_code=422, detail="status must be verified|needs_review|pending_review")
+
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    res = await db.execute(
+        select(LessonPlan).where(
+            and_(
+                LessonPlan.id == lp_uuid,
+                LessonPlan.is_active == True,
+                LessonPlan.teacher_id == teacher.id,
+            )
+        )
+    )
+    lp = res.scalar_one_or_none()
+    if not lp:
+        raise HTTPException(status_code=404, detail="Lesson plan not found")
+
+    lp.review_status = payload.status
+    lp.updated_at = datetime.now(timezone.utc)
+    if payload.status == "verified":
+        lp.verified_at = datetime.now(timezone.utc)
+        lp.reviewed_by = current_user.id
+    await db.commit()
+    await db.refresh(lp)
+
+    return {
+        "id": str(lp.id),
+        "review_status": lp.review_status,
+        "verified_at": lp.verified_at.isoformat() if lp.verified_at else None,
+        "reviewed_by": str(lp.reviewed_by) if lp.reviewed_by else None,
     }
 
 

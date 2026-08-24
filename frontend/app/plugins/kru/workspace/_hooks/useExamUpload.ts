@@ -135,13 +135,11 @@ export function useExamUpload(
     setWave2Error(null);
     setWave2Result(null);
     try {
-      const res = await kruApi.scanAssessmentWave2(
-        examFile,
-        editedScanFields.subject_area || undefined,
-        editedScanFields.grade_label || undefined,
-        editedScanFields.total_items || undefined,
-        linkedPlanId || undefined
-      );
+      const fd = new FormData();
+      fd.append("file", examFile);
+      if (editedScanFields.subject_area) fd.append("subject", editedScanFields.subject_area);
+      if (editedScanFields.grade_label) fd.append("grade", editedScanFields.grade_label);
+      const res = await kruApi.scanAssessmentWave2(fd, undefined, linkedPlanId || undefined);
       setWave2Result(res.data);
     } catch (err: any) {
       setWave2Error(err?.response?.data?.detail || "ระบบคลาวด์วิเคราะห์ข้อสอบล้มเหลว กรุณาลองใหม่อีกครั้ง");
@@ -160,16 +158,12 @@ export function useExamUpload(
     setExamUploadSuccess(null);
     try {
       // 1. Upload Doc
-      const docRes = await kruApi.uploadDocument(course.projectId, examFile, {
-        is_exam: true,
-        exam_name: editedScanFields.exam_title || examFile.name.replace(/\.[^/.]+$/, ""),
-        total_items: editedScanFields.total_items || finalItems.length,
-        linked_plan_id: linkedPlanId || undefined,
-        subject_area: editedScanFields.subject_area || undefined,
-        grade_label: editedScanFields.grade_label || undefined,
-        academic_year: editedScanFields.academic_year || undefined,
-        semester: editedScanFields.semester || undefined,
-      });
+      const fd = new FormData();
+      fd.append("file", examFile);
+      fd.append("project_id", course.projectId);
+      if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
+      if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
+      const docRes = await kruApi.uploadDocument(fd);
       const docId = docRes.data?.id || docRes.data?.document?.id;
       if (!docId) throw new Error("Document ID missing");
 
@@ -182,24 +176,23 @@ export function useExamUpload(
       };
       const subjectEn = SUBJECT_THAI_TO_KEY[subjectTh] || subjectTh;
 
-      const payload = finalItems.map((it: any, idx: number) => {
-        const optionsDict: Record<string, string> = {};
-        if (it.choices) {
-          Object.entries(it.choices).forEach(([k, v]) => {
-            optionsDict[k] = String(v || "");
-          });
-        }
-        return {
-          question_number: String(it.question_no || it.question_number || (idx + 1)),
-          question_text: it.question_body || it.question_text || "",
-          choices: optionsDict,
-          correct_answer: it.correct_answer || null,
-          bloom_level: it.bloom_level || "understand",
-          difficulty_level: it.difficulty_level || "medium",
-          language_skills: it.language_skills || [],
-          curriculum_standards: it.curriculum_standards || [],
-        };
-      });
+      const payload = finalItems.map((it: any, idx: number) => ({
+        title: it.title || `Question ${idx + 1}`,
+        question_text: it.question_body || it.question_text || "",
+        options: Array.isArray(it.choices)
+          ? it.choices
+          : it.choices && typeof it.choices === "object"
+            ? Object.values(it.choices).map((v) => String(v || ""))
+            : [],
+        correct_answer: it.correct_answer || "",
+        assessment_type: it.assessment_type || "summative",
+        max_points: it.max_points ?? 1.0,
+        bloom_level: it.bloom_level || "understand",
+        difficulty_level: it.difficulty_label || it.difficulty_level || "medium",
+        assessed_skills: it.assessed_skills || it.language_skills || [],
+        curriculum_standards: it.curriculum_standards || [],
+        position_in_lesson: idx + 1,
+      }));
 
       await kruApi.bulkCreateAssessmentItems({
         lesson_plan_id: linkedPlanId || "",
@@ -219,6 +212,84 @@ export function useExamUpload(
       setExamUploadError(err?.response?.data?.detail || "บันทึกข้อสอบไม่สำเร็จ");
     } finally {
       setExamUploading(false);
+    }
+  };
+
+  // ── HITL: save edited items + finalize review (P4) ──
+  const [editedItemsSaving, setEditedItemsSaving] = useState(false);
+  const [editedItemsError, setEditedItemsError] = useState<string | null>(null);
+  const [editedItemsSuccess, setEditedItemsSuccess] = useState<string | null>(null);
+
+  const handleSaveEditedItems = async (editedItems: any[]) => {
+    if (!examFile) {
+      setEditedItemsError("กรุณาเลือกไฟล์ข้อสอบ");
+      return;
+    }
+    setEditedItemsSaving(true);
+    setEditedItemsError(null);
+    setEditedItemsSuccess(null);
+    try {
+      // If wave-2 did not auto-save (missing lesson_plan_id), persist via the
+      // same upload → bulk flow used by handleExamUpload.
+      const alreadySaved = (wave2Result?.saved_to_db ?? 0) > 0;
+      if (!alreadySaved) {
+        const fd = new FormData();
+        fd.append("file", examFile);
+        fd.append("project_id", course.projectId);
+        if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
+        if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
+        const docRes = await kruApi.uploadDocument(fd);
+        const docId = docRes.data?.id || docRes.data?.document?.id;
+        if (!docId) throw new Error("Document ID missing");
+
+        const payload = editedItems.map((it: any, idx: number) => ({
+          title: it.title || `Question ${idx + 1}`,
+          question_text: it.question_body || it.question_text || "",
+          options: Array.isArray(it.choices)
+            ? it.choices
+            : it.choices && typeof it.choices === "object"
+              ? Object.values(it.choices).map((v) => String(v || ""))
+              : [],
+          correct_answer: it.correct_answer || "",
+          assessment_type: it.assessment_type || "summative",
+          max_points: it.max_points ?? 1.0,
+          bloom_level: it.bloom_level || "understand",
+          difficulty_level: it.difficulty_label || it.difficulty_level || "medium",
+          position_in_lesson: idx + 1,
+        }));
+        await kruApi.bulkCreateAssessmentItems({
+          lesson_plan_id: linkedPlanId || "",
+          document_id: docId,
+          source_type: "exam",
+          items: payload,
+        });
+      }
+      setEditedItemsSuccess("บันทึกการแก้ไขข้อสอบสำเร็จ");
+    } catch (err: any) {
+      setEditedItemsError(err?.response?.data?.detail || "บันทึกการแก้ไขไม่สำเร็จ");
+    } finally {
+      setEditedItemsSaving(false);
+    }
+  };
+
+  const handleFinalizeReview = async () => {
+    const items: any[] = wave2Result?.exam_items || [];
+    const ids = items
+      .map((it: any) => it.id)
+      .filter((id: any) => typeof id === "string" && id.length > 0);
+    if (ids.length === 0) {
+      setEditedItemsError("ยังไม่มี id ของข้อสอบที่บันทึกไว้ — กรุณาบันทึกการแก้ไขก่อน");
+      return;
+    }
+    setEditedItemsSaving(true);
+    setEditedItemsError(null);
+    try {
+      await kruApi.batchFinalizeAssessmentItems(ids);
+      setEditedItemsSuccess("ข้อสอบผ่านการตรวจสอบแล้ว (Verified)");
+    } catch (err: any) {
+      setEditedItemsError(err?.response?.data?.detail || "ยืนยันการตรวจสอบไม่สำเร็จ");
+    } finally {
+      setEditedItemsSaving(false);
     }
   };
 
@@ -283,5 +354,10 @@ export function useExamUpload(
     handleWave2,
     handleExamUpload,
     handleSelectPlan,
+    editedItemsSaving,
+    editedItemsError,
+    editedItemsSuccess,
+    handleSaveEditedItems,
+    handleFinalizeReview,
   };
 }

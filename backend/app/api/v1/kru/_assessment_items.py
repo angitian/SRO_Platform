@@ -4,7 +4,8 @@
 import logging
 import uuid
 import hashlib
-from typing import Dict, Any, Optional
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,8 @@ from plugins.kru.models import (
     Student, StudentPerformance, AssessmentType,
 )
 from app.api.dependencies.rbac import _inject_user_context
+
+from plugins.kru.schemas import AssessmentItemUpdateRequest, FinalizeReviewRequest
 
 from ._shared import _get_or_create_school_teacher, _enum_val
 
@@ -450,6 +453,149 @@ async def get_assessments(
     except Exception as e:
         logger.warning("KRU: assessments query failed: %s", e)
         return {"items": [], "total": 0}
+
+
+# ── HITL: per-item edit + review finalize (P4) ───────────────────────────────
+
+@router.patch("/assessment-items/{item_id}")
+async def update_assessment_item(
+    item_id: str,
+    payload: AssessmentItemUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Human-in-the-loop: edit a single extracted assessment item.
+
+    Only the fields provided in the payload are updated. The item must belong
+    to the current teacher's scope (is_active + teacher ownership).
+    """
+    try:
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid assessment item id")
+
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    res = await db.execute(
+        select(AssessmentItem).where(
+            and_(
+                AssessmentItem.id == item_uuid,
+                AssessmentItem.is_active == True,
+                AssessmentItem.teacher_id == teacher.id,
+            )
+        )
+    )
+    item = res.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Assessment item not found")
+
+    updates = payload.model_dump(exclude_none=True)
+    for field, value in updates.items():
+        if hasattr(item, field):
+            setattr(item, field, value)
+    item.updated_at = datetime.now(timezone.utc)
+    # edited content → back to pending_review unless it was already verified
+    if item.review_status == "needs_review":
+        item.review_status = "pending_review"
+    await db.commit()
+    await db.refresh(item)
+
+    return {
+        "id": str(item.id),
+        "question_no": item.question_no,
+        "question_body": item.question_body,
+        "question_type_v2": item.question_type_v2,
+        "choices": item.choices,
+        "bloom_level": item.bloom_level,
+        "difficulty_label": item.difficulty_label,
+        "review_status": item.review_status,
+        "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+    }
+
+
+@router.post("/assessment-items/{item_id}/finalize-review")
+async def finalize_assessment_item_review(
+    item_id: str,
+    payload: FinalizeReviewRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Transition a single item's review_status (pending_review → verified etc.)."""
+    try:
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid assessment item id")
+
+    status = payload.status
+    if status not in ("verified", "needs_review", "pending_review"):
+        raise HTTPException(status_code=422, detail="status must be verified|needs_review|pending_review")
+
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    res = await db.execute(
+        select(AssessmentItem).where(
+            and_(
+                AssessmentItem.id == item_uuid,
+                AssessmentItem.is_active == True,
+                AssessmentItem.teacher_id == teacher.id,
+            )
+        )
+    )
+    item = res.scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Assessment item not found")
+
+    item.review_status = status
+    item.updated_at = datetime.now(timezone.utc)
+    if status == "verified":
+        item.verified_at = datetime.now(timezone.utc)
+        item.reviewed_by = current_user.id
+    await db.commit()
+    await db.refresh(item)
+
+    return {
+        "id": str(item.id),
+        "review_status": item.review_status,
+        "verified_at": item.verified_at.isoformat() if item.verified_at else None,
+        "reviewed_by": str(item.reviewed_by) if item.reviewed_by else None,
+    }
+
+
+@router.post("/assessment-items/batch-finalize-review")
+async def batch_finalize_assessment_review(
+    item_ids: List[str],
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Bulk transition: mark all item ids as verified (single review pass)."""
+    if not item_ids:
+        raise HTTPException(status_code=422, detail="item_ids is required")
+
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    uuids = []
+    for raw in item_ids:
+        try:
+            uuids.append(uuid.UUID(raw))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid item id: {raw}")
+
+    res = await db.execute(
+        select(AssessmentItem).where(
+            and_(
+                AssessmentItem.id.in_(uuids),
+                AssessmentItem.is_active == True,
+                AssessmentItem.teacher_id == teacher.id,
+            )
+        )
+    )
+    items = res.scalars().all()
+    now = datetime.now(timezone.utc)
+    for item in items:
+        item.review_status = "verified"
+        item.verified_at = now
+        item.reviewed_by = current_user.id
+        item.updated_at = now
+    await db.commit()
+
+    return {"updated": len(items), "requested": len(uuids)}
 
 
 # ── Student Performance endpoints ─────────────────────────────────────────────

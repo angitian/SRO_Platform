@@ -1,10 +1,11 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
 import { FileText, Loader2, X } from "lucide-react";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
 import { normalizeSubjectName } from "@/lib/constants/obec";
+import { LessonPlanSectionEditor } from "@/components/kru/modals/LessonPlanSectionEditor";
 
 const BLOOM_LEVELS: Record<string, string> = {
   remember: "Remember (จดจำ)",
@@ -65,6 +66,10 @@ interface LessonPlanDetailModalProps {
   reExtracting: boolean;
   onVerify: () => void;
   onReExtract: () => void;
+  // HITL section editing (P4.3)
+  sectionSaving?: boolean;
+  onSaveSections?: (sections: any[]) => Promise<void>;
+  onFinalizeReview?: () => Promise<void>;
 }
 
 export const LessonPlanDetailModal: React.FC<LessonPlanDetailModalProps> = ({
@@ -79,8 +84,12 @@ export const LessonPlanDetailModal: React.FC<LessonPlanDetailModalProps> = ({
   reExtracting,
   onVerify,
   onReExtract,
+  sectionSaving,
+  onSaveSections,
+  onFinalizeReview,
 }) => {
   const { contentScaleValue } = useFontSize();
+  const [showSectionEditor, setShowSectionEditor] = useState(false);
 
   if (!isOpen || !planData) return null;
 
@@ -273,6 +282,25 @@ export const LessonPlanDetailModal: React.FC<LessonPlanDetailModalProps> = ({
                   <p className="text-sm text-foreground">{planData.duration_minutes} นาที</p>
                 </div>
               )}
+
+              {/* HITL: structured section editing (P4.3) */}
+              <div>
+                {!showSectionEditor ? (
+                  <button
+                    onClick={() => setShowSectionEditor(true)}
+                    className="w-full border border-dashed border-purple-300 dark:border-purple-700 hover:border-purple-400 hover:bg-purple-50/40 dark:hover:bg-purple-950/20 rounded-xl px-4 py-2.5 text-xs font-semibold text-purple-600 dark:text-purple-400 transition-all"
+                  >
+                    🧱 แก้ไขแผนทีละส่วน (sections) {planData.sections ? "" : "(ยังไม่มี sections — สกัดใหม่ก่อน)"}
+                  </button>
+                ) : (
+                  <LessonPlanSectionEditor
+                    sections={planData.sections || []}
+                    saving={!!sectionSaving}
+                    onSaveSections={onSaveSections || (async () => {})}
+                    onFinalize={onFinalizeReview || (async () => {})}
+                  />
+                )}
+              </div>
             </>
           )}
         </div>

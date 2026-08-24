@@ -382,6 +382,19 @@ export const kruApi = {
     });
   },
 
+  // ── HITL: item edit + review finalize (P4) ──
+  updateAssessmentItem: (itemId: string, payload: Record<string, unknown>) =>
+    postgresApi.patch(`kru/assessment-items/${itemId}`, payload),
+
+  finalizeAssessmentItem: (itemId: string, status: string) =>
+    postgresApi.post(`kru/assessment-items/${itemId}/finalize-review`, { status }),
+
+  batchFinalizeAssessmentItems: (itemIds: string[]) =>
+    postgresApi.post('kru/assessment-items/batch-finalize-review', itemIds),
+
+  finalizeLessonPlan: (lessonPlanId: string, status: string) =>
+    postgresApi.post(`kru/lesson-plans/${lessonPlanId}/finalize-review`, { status }),
+
   // ── Lesson plan extraction ──
   extractLessonPlan: (payload: {
     document_id: string;
@@ -600,6 +613,13 @@ export const kruApi = {
     obec_strand_name?: string;
     obec_standard_codes?: string[];
     obec_indicator_ids?: string[];
+    sections?: Array<{
+      section_key: string;
+      section_type?: string;
+      title?: string;
+      content_markdown: string;
+      order?: number;
+    }>;
     objectives?: Array<{
       id?: string;
       title: string;
