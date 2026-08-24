@@ -946,6 +946,13 @@ class FinalizeReviewRequest(BaseModel):
     note: Optional[str] = Field(None, description="Optional reviewer note")
 
 
+class VerifyExtractionRequest(BaseModel):
+    """Layer-2 LLM verifier input (P5)."""
+
+    source_type: str = Field("exam", description="exam | lesson_plan")
+    force_llm: bool = Field(False, description="Skip the deterministic gate and always call LLM")
+
+
 class AnalyzeTaxonomyRequest(BaseModel):
     force_refresh: bool = Field(False, description="Force LLM re-analysis even if cache exists")
 

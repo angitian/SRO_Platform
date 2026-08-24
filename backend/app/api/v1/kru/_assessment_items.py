@@ -4,9 +4,10 @@
 import logging
 import uuid
 import hashlib
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, File
 from sqlalchemy import select, and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,12 +15,13 @@ from app.api.deps import get_current_user, get_database_session
 from app.models.user import User
 from app.models.document import Document
 from plugins.kru.models import (
-    LessonPlan, AssessmentItem,
+    LessonPlan, AssessmentItem, ExamBatch,
     Student, StudentPerformance, AssessmentType,
 )
 from app.api.dependencies.rbac import _inject_user_context
 
 from plugins.kru.schemas import AssessmentItemUpdateRequest, FinalizeReviewRequest
+from plugins.kru.docx_exporter import export_exam_docx
 
 from ._shared import _get_or_create_school_teacher, _enum_val
 
@@ -596,6 +598,227 @@ async def batch_finalize_assessment_review(
     await db.commit()
 
     return {"updated": len(items), "requested": len(uuids)}
+
+
+# ── Export: clean .docx + round-trip re-import (P5) ─────────────────────────
+
+@router.post("/exam-items/export-docx")
+async def export_exam_items_docx(
+    batch_id: Optional[str] = Form(None),
+    document_id: Optional[str] = Form(None),
+    lesson_plan_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+):
+    """Export extracted assessment items as a clean .docx (renderToDocx port).
+
+    Filters by extraction_batch_id (preferred) or document_id/lesson_plan_id.
+    Questions render with body + borderless 2-column options; instructions and
+    parts come from the batch structured_json when available (Decision A1).
+    """
+    from fastapi.responses import Response
+
+    school, teacher = await _get_or_create_school_teacher(db, current_user)
+    q = select(AssessmentItem).where(
+        and_(
+            AssessmentItem.is_active == True,
+            AssessmentItem.teacher_id == teacher.id,
+        )
+    )
+    if batch_id:
+        try:
+            q = q.where(AssessmentItem.extraction_batch_id == uuid.UUID(batch_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid batch_id")
+    elif document_id:
+        q = q.where(AssessmentItem.document_id.in_([document_id, uuid.UUID(document_id).hex]))
+    elif lesson_plan_id:
+        try:
+            q = q.where(AssessmentItem.lesson_plan_id == uuid.UUID(lesson_plan_id))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
+    else:
+        raise HTTPException(status_code=422, detail="batch_id, document_id, or lesson_plan_id required")
+
+    q = q.order_by(AssessmentItem.question_no, AssessmentItem.position_in_lesson)
+    res = await db.execute(q)
+    items = res.scalars().all()
+
+    if not items:
+        raise HTTPException(status_code=404, detail="No assessment items found")
+
+    title = "ชุดข้อสอบ"
+    instructions = ""
+    parts = None
+    if batch_id:
+        try:
+            batch_res = await db.execute(
+                select(ExamBatch).where(ExamBatch.id == uuid.UUID(batch_id))
+            )
+            batch = batch_res.scalar_one_or_none()
+            if batch:
+                structured = batch.structured_json or {}
+                title = structured.get("title") or batch.source_filename or title
+                instructions = structured.get("instructions") or ""
+                parts = structured.get("parts")
+        except Exception as e:
+            logger.warning("Export: could not load batch structured_json: %s", e)
+
+    questions = [
+        {
+            "no": it.question_no or (idx + 1),
+            "question_body": it.question_body or it.question_text,
+            "choices": (it.choices if isinstance(it.choices, list) else []) or (it.options or []),
+            "images": [it.parent_image_b64] if it.parent_image_b64 else [],
+        }
+        for idx, it in enumerate(items)
+    ]
+
+    content = export_exam_docx(
+        title=title,
+        instructions=instructions,
+        parts=parts,
+        questions=questions if not parts else None,
+    )
+    filename = f"exam_export_{batch_id or document_id or lesson_plan_id}.docx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/reimport-docx")
+async def reimport_edited_docx(
+    file: UploadFile = File(...),
+    document_id: Optional[str] = Form(None),
+    batch_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Docx round-trip (Layer 4): teacher edits the exported .docx in Word,
+    re-uploads it, and we diff/merge against the saved items by
+    question_body_hash — changed questions update in place (same id),
+    identical questions stay untouched, new questions are created, and removed
+    questions are reported (not deleted) for the reviewer to confirm.
+    """
+    from plugins.kru.docx_payload import docx_to_payload as _docx_to_payload
+    from plugins.kru.document_processor import extract_text_from_path
+    import tempfile, os, asyncio
+
+    content = await validate_upload_file(file)
+    suffix = Path(file.filename).suffix.lower()
+    if suffix != ".docx":
+        raise HTTPException(status_code=422, detail="reimport supports .docx only")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".docx") as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        payload, _ = await asyncio.to_thread(_docx_to_payload, tmp_path, "exam")
+        structured = payload.get("structured_json") or {}
+        incoming = structured.get("questions") or []
+
+        school, teacher = await _get_or_create_school_teacher(db, current_user)
+        q = select(AssessmentItem).where(
+            and_(
+                AssessmentItem.is_active == True,
+                AssessmentItem.teacher_id == teacher.id,
+            )
+        )
+        if batch_id:
+            try:
+                q = q.where(AssessmentItem.extraction_batch_id == uuid.UUID(batch_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid batch_id")
+        elif document_id:
+            q = q.where(AssessmentItem.document_id.in_([document_id, uuid.UUID(document_id).hex]))
+        else:
+            raise HTTPException(status_code=422, detail="batch_id or document_id required")
+
+        res = await db.execute(q)
+        existing = res.scalars().all()
+        existing_by_hash: Dict[str, AssessmentItem] = {}
+        for it in existing:
+            if it.question_body_hash:
+                existing_by_hash[it.question_body_hash] = it
+
+        updated = []
+        created = []
+        unchanged = 0
+        for idx, qs in enumerate(incoming):
+            body = (qs.get("question") or "").strip()
+            if not body:
+                continue
+            q_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            choices = qs.get("options") or []
+            match = existing_by_hash.get(q_hash)
+            if match:
+                # In-place update of edited fields (id preserved)
+                changes = []
+                if (match.question_body or "").strip() != body:
+                    match.question_body = body
+                    changes.append("question_body")
+                new_choices = [str(c) for c in choices]
+                old_choices = match.choices if isinstance(match.choices, list) else []
+                if [str(c) for c in old_choices] != new_choices:
+                    match.choices = new_choices
+                    changes.append("choices")
+                if changes:
+                    match.updated_at = datetime.now(timezone.utc)
+                    if match.review_status == "verified":
+                        match.review_status = "pending_review"
+                    updated.append({"id": str(match.id), "question_no": match.question_no or idx + 1,
+                                    "changes": changes})
+                else:
+                    unchanged += 1
+            else:
+                new_item = AssessmentItem(
+                    teacher_id=teacher.id,
+                    title=f"Question {idx + 1}",
+                    question_text=body,
+                    question_body=body,
+                    question_no=qs.get("part_q_no") or idx + 1,
+                    choices=[str(c) for c in choices],
+                    question_type_v2="MULTIPLE_CHOICE",
+                    source_type="exam",
+                    assessment_type=AssessmentType.SUMMATIVE,
+                    question_body_hash=q_hash,
+                    review_status="pending_review",
+                    extraction_batch_id=uuid.UUID(batch_id) if batch_id else None,
+                )
+                db.add(new_item)
+                await db.flush()
+                created.append({"id": str(new_item.id), "question_no": new_item.question_no})
+
+        await db.commit()
+
+        existing_hashes = {it.question_body_hash for it in existing if it.question_body_hash}
+        incoming_hashes = set()
+        for qs in incoming:
+            body = (qs.get("question") or "").strip()
+            if body:
+                incoming_hashes.add(hashlib.sha256(body.encode("utf-8")).hexdigest())
+        removed_candidates = [
+            {"id": str(it.id), "question_no": it.question_no, "question_body": (it.question_body or "")[:80]}
+            for it in existing
+            if it.question_body_hash and it.question_body_hash not in incoming_hashes
+        ]
+
+        return {
+            "incoming_questions": len(incoming),
+            "unchanged": unchanged,
+            "updated": updated,
+            "created": created,
+            "removed_candidates": removed_candidates,
+            "message": "นำเข้าไฟล์ที่แก้ไขแล้ว — ตรวจสอบ removed_candidates ก่อนยืนยันการลบ",
+        }
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
 
 
 # ── Student Performance endpoints ─────────────────────────────────────────────

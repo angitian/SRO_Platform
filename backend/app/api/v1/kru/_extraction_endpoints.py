@@ -28,6 +28,7 @@ from plugins.kru.document_processor import (
     extract_text_from_path, KRUDocumentProcessor,
 )
 from plugins.kru.docx_payload import docx_to_payload as _docx_to_payload, DOCX_PARSER_VERSION
+from plugins.kru.llm_verifier import verify_exam_with_gate, verify_lesson_plan_with_gate
 from plugins.kru.prompts import build_lesson_details_prompt
 from plugins.kru.schemas import (
     ScannedObjective,
@@ -859,3 +860,79 @@ async def analyze_taxonomy(
         estimated_cost_usd=round(total_cost_usd, 6),
         estimated_cost_thb=round(total_cost_thb, 4),
     )
+
+
+# ── Layer-2 LLM verifier (P5) ───────────────────────────────────────────────
+
+@router.post("/verify-extraction")
+async def verify_extraction_endpoint(
+    file: UploadFile = File(...),
+    source_type: str = Form("exam"),
+    force_llm: bool = Form(False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """HITL Layer-2 verification: deterministic gate, then LLM verifier.
+
+    Returns {verifier, verified, score, issues, checks}. Corrections are
+    returned for human review — never auto-applied.
+    """
+    logger.info("KRU: verify-extraction called filename=%s source_type=%s force_llm=%s",
+                file.filename, source_type, force_llm)
+    content = await validate_upload_file(file)
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in (".docx", ".pdf"):
+        raise HTTPException(status_code=422, detail="Only .docx and .pdf are supported")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(content)
+        tmp_path = tmp.name
+
+    try:
+        if suffix == ".docx":
+            payload, filtered = await asyncio.to_thread(_docx_to_payload, tmp_path, source_type)
+            raw_text = filtered.get("raw_text") or ""
+            structured = payload.get("structured_json") or payload.get("sections")
+        else:
+            # PDF: reuse spatial-graph payload; structured_json not available
+            # deterministically → treat prompt_ready_text as the reference and
+            # skip to LLM verifier with the raw stream as both.
+            payload, filtered = await asyncio.to_thread(process_pdf_to_payload, tmp_path)
+            raw_text = payload.get("prompt_ready_text") or ""
+            structured = {"source_file": payload.get("source_file"),
+                          "layout_type": payload.get("layout_type"),
+                          "stream": payload.get("document_stream")}
+
+        try:
+            from app.services.llm.factory import get_provider
+            provider, model, api_key_encrypted, base_url = await _resolve_extraction_run_config(
+                db, current_user.id
+            )
+            provider_name = _enum_val(provider)
+            llm = get_provider(
+                provider_name,
+                _build_provider_config(provider_name, model, api_key_encrypted, base_url),
+            )
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
+
+        if source_type == "lesson_plan":
+            report = await verify_lesson_plan_with_gate(llm, structured, {}, raw_text)
+        else:
+            report = await verify_exam_with_gate(llm, structured, raw_text)
+
+        return {
+            "source_type": source_type,
+            "verifier": report.get("verifier"),
+            "verified": report.get("verified"),
+            "score": report.get("score"),
+            "issues": report.get("issues", []),
+            "checks": report.get("checks", []),
+            "message": "เนื้อหาครบถ้วน ใช้ได้เลย" if report.get("verified")
+                       else "พบข้อที่ควรตรวจทาน — รายละเอียดใน issues",
+        }
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
