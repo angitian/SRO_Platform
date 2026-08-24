@@ -1,0 +1,19 @@
+chore: remove orphaned code and clarify plugin framework roles (P3)
+
+- Deleted orphan API packages with broken imports (never mounted): hyphen
+  student-performances/, teacher-consents/, ai-narrative-dataset/ and
+  endpoints/plugins.py (user_plugins.py is the canonical plugin router).
+- Deleted router_backup.py (4000+ lines) and split_router_diagnostic.py.
+- Documented the two plugin layers as distinct SSOTs: app/core/plugins/
+  (management layer, used by plugin_service) vs plugins/base/ (interface
+  framework implemented by KRU/Paper/Research) — prevents future cross-import.
+- Removed junk files (_login.json, temp_b64.txt, query, pytest_collect_error.log).
+- .gitignore: + ~$*, *.tmp, test-results/, playwright-report/, .pytest_cache/,
+  test_backup_*.db.
+
+Verified: app.main imports cleanly; test failures in test_plugins/kru unit
+are pre-existing (confirmed via stash) — none caused by this change.
+
+Generated with [Devin](https://devin.ai)
+
+Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.com>

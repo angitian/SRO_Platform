@@ -71,6 +71,16 @@ venv/
 tmp/
 temp/
 
+# Word lock / office temp files
+~$*
+*.tmp
+
+# Test artifacts
+test-results/
+playwright-report/
+.pytest_cache/
+test_backup_*.db
+
 # Sensitive project files
 ข้อมูลทดสอบ/
 backend_logs.txt

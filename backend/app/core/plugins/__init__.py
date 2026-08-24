@@ -1,5 +1,17 @@
 """
-Plugin System for SRO App V2
+Plugin System for SRO App V2 — PLUGIN MANAGEMENT LAYER (SSOT).
+
+This package is the user-facing plugin *management* service: lifecycle
+(load/enable/disable), registry, and execution plumbing consumed by
+``app.services.plugin_service``. It is NOT the interface that domain plugins
+implement.
+
+Domain plugins (KRU/Paper/Research) implement ``plugins.base.BasePlugin``
+(plugin *interface* framework, which declares PluginCapability incl.
+FILE_PROCESSING). Keep the two layers distinct:
+
+    app/core/plugins/  ← management layer (this package)
+    plugins/base/      ← interface framework for domain plugins
 
 Reference: docs/API_DOCUMENTATION.md#authentication-endpoints
 Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
