@@ -18,7 +18,13 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _is_postgresql() -> bool:
+    return op.get_bind().dialect.name == "postgresql"
+
+
 def upgrade() -> None:
+    if not _is_postgresql():
+        return  # RLS is PostgreSQL-only; dev SQLite skips
     # Drop existing RLS policy from Phase 0
     op.execute("DROP POLICY IF EXISTS students_teacher_policy ON student_performances")
     
@@ -134,6 +140,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if not _is_postgresql():
+        return  # RLS is PostgreSQL-only; dev SQLite skips
     # Drop lesson_plans policies
     op.execute("DROP POLICY IF EXISTS admin_lessons ON lesson_plans")
     op.execute("DROP POLICY IF EXISTS school_admin_lessons ON lesson_plans")

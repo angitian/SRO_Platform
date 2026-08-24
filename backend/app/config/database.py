@@ -2,6 +2,9 @@
 Database Configuration for PostgreSQL
 """
 
+import asyncio
+from pathlib import Path
+
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
 from sqlalchemy import text, event
@@ -106,27 +109,78 @@ async def _ensure_column(conn, table_name: str, column_name: str, column_def: st
         logger.warning("ensure_column(%s.%s) skipped: %s", table_name, column_name, exc)
 
 
+def _alembic_config() -> "object":
+    """Build an Alembic Config pointing at backend/alembic.ini."""
+    from alembic.config import Config as AlembicConfig
+
+    alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
+    cfg = AlembicConfig(str(alembic_ini))
+    cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    return cfg
+
+
+def _run_alembic_upgrade():
+    """Run ``alembic upgrade head`` (blocking, worker-thread safe)."""
+    from alembic import command
+
+    command.upgrade(_alembic_config(), "head")
+    logger.info("Alembic migrations applied up to head")
+
+
+def _run_alembic_stamp_head():
+    """Stamp the DB as already at head (used for fresh SQLite baselines)."""
+    from alembic import command
+
+    command.stamp(_alembic_config(), "head")
+    logger.info("Alembic stamped at head (fresh baseline from models)")
+
+
 async def create_tables():
-    """Create all database tables (skip existing ones)"""
+    """Apply schema on startup.
+
+    Strategy (user-approved):
+    - SQLite dev, fresh database (no tables): build schema directly from the
+      models (the legacy 40+ migration history is PostgreSQL-flavoured and
+      cannot replay cleanly on SQLite) then stamp Alembic at head so future
+      migrations apply normally.
+    - SQLite dev, existing database: run ``alembic upgrade head`` — every
+      migration guards against missing tables/columns, so only new columns
+      are applied.
+    - PostgreSQL (prod): always run ``alembic upgrade head`` — RLS policies
+      and functions live in migrations, so the full history must replay.
+    """
     try:
-        async with engine.begin() as conn:
-            if "sqlite" in settings.database_url.lower():
+        is_sqlite = "sqlite" in settings.database_url.lower()
+        if is_sqlite:
+            async with engine.begin() as conn:
                 await conn.execute(text("PRAGMA journal_mode=WAL"))
                 await conn.execute(text("PRAGMA synchronous=NORMAL"))
                 await conn.execute(text("PRAGMA busy_timeout=3000"))
-                logger.info("SQLite WAL mode enabled")
-            await conn.run_sync(Base.metadata.create_all, checkfirst=True)
+            logger.info("SQLite WAL mode enabled")
 
-            # Idempotent column additions (no Alembic needed for dev DB)
-            await _ensure_column(conn, "documents", "extracted_text", "TEXT")
-            await _ensure_column(conn, "documents", "token_in", "BIGINT")
-            await _ensure_column(conn, "documents", "token_out", "BIGINT")
-            await _ensure_column(conn, "documents", "cost_thb", "FLOAT")
-            await _ensure_column(conn, "teachers", "teacher_code", "VARCHAR(50)")
-            await _ensure_column(conn, "teachers", "academic_rank", "VARCHAR(100)")
-        logger.info("Database tables created/verified successfully")
+        if is_sqlite:
+            # Detect fresh database
+            async with engine.begin() as conn:
+                result = await conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table'")
+                )
+                existing = {r[0] for r in result.fetchall()}
+            if not existing:
+                # Ensure every model is registered on Base.metadata before the
+                # baseline create_all (mirrors alembic/env.py imports).
+                import app.models  # noqa: F401
+                import plugins.kru.models  # noqa: F401
+
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                logger.info("Fresh SQLite database initialized from models")
+                await asyncio.to_thread(_run_alembic_stamp_head)
+                return
+
+        await asyncio.to_thread(_run_alembic_upgrade)
+        logger.info("Database schema verified via Alembic (head)")
     except Exception as e:
-        logger.error(f"Failed to create database tables: {e}")
+        logger.error(f"Failed to apply database schema: {e}")
         raise
 
 

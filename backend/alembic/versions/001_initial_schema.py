@@ -20,10 +20,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Create initial database schema with PostgreSQL-specific features"""
-    
-    # Enable PostgreSQL extensions
-    op.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
-    op.execute('CREATE EXTENSION IF NOT EXISTS "pg_trgm"')
+
+    # Enable PostgreSQL extensions (PostgreSQL only — SQLite dev DB must skip)
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        op.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
+        op.execute('CREATE EXTENSION IF NOT EXISTS "pg_trgm"')
     
     # Create users table
     op.create_table('users',

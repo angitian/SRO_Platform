@@ -18,7 +18,13 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _is_postgresql() -> bool:
+    return op.get_bind().dialect.name == "postgresql"
+
+
 def upgrade() -> None:
+    if not _is_postgresql():
+        return  # RLS is PostgreSQL-only; dev SQLite skips
     # Create function to get current user ID from session variable
     op.execute("""
         CREATE OR REPLACE FUNCTION current_app_user_id() RETURNS UUID AS $$
@@ -49,6 +55,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if not _is_postgresql():
+        return  # RLS is PostgreSQL-only; dev SQLite skips
     # Drop the policy
     op.execute("""
         DROP POLICY IF EXISTS students_teacher_policy ON student_performances;

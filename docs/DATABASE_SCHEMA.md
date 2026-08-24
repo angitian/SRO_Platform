@@ -133,6 +133,14 @@ This document serves as the authoritative blueprint for the database schema, ent
 | `title` | VARCHAR(500) | NOT NULL | Plan title |
 | `subject_area` | VARCHAR(100) | NOT NULL | Subject area |
 | `grade_level` | INTEGER | NOT NULL | Grade level |
+| `unit_number` / `unit_title` | INTEGER / VARCHAR(255) | Nullable | Unit (บทที่) mapping — term-backbone anchor (Decision B3) |
+| `obec_strand_name` / `obec_standard_codes` / `obec_indicator_ids` / `obec_curriculum_year` | VARCHAR / JSON / JSON / INTEGER | Nullable | OBEC curriculum binding |
+| `sections` | JSON | Nullable | Structured sections `[{section_key, section_type, title, content_markdown, order}]` — enables section-level HITL editing & regeneration (Decision B1) |
+| `version` | INTEGER | Default=1, NOT NULL | Plan version for revision history (Decision B2) |
+| `derived_from_plan_id` | UUID | FK -> `lesson_plans.id`, Nullable | Lineage to the source plan (Decision B2) |
+| `review_status` | VARCHAR(20) | Default='pending_review', Index | `pending_review` / `needs_review` / `verified` (Decision C1) |
+| `verified_at` | DATETIME | Nullable | When the teacher verified the plan (Decision C1) |
+| `reviewed_by` | UUID | Nullable | User.id who verified (audit, Decision C1) |
 | `is_active` | BOOLEAN | Default=True | Status flag |
 
 #### `assessment_items` (Exam Questions)
@@ -140,17 +148,63 @@ This document serves as the authoritative blueprint for the database schema, ent
 | :--- | :--- | :--- | :--- |
 | `id` | UUID | PK, default=uuid4 | Unique question ID |
 | `teacher_id` | UUID | FK -> `teachers.id`, Index | Creator teacher |
-| `question_body` | TEXT | NOT NULL | Question text |
+| `lesson_plan_id` / `document_id` | UUID / VARCHAR(36) | FK/Nullable | Source lineage (document_id is String(36) for SQLite UUID compat) |
+| `extraction_batch_id` | UUID | FK -> `exam_batches.id` | Which extraction batch produced this item |
+| `source_type` | VARCHAR(30) | Default='manual', Index | `lesson_plan` / `exam` / `manual` |
+| `question_no` / `question_body` | INTEGER / TEXT | Nullable | Atomic question (schema v1.2) |
 | `question_type_v2` | VARCHAR(30) | Default='multiple_choice' | Type |
 | `choices` | JSON | Nullable | Options JSON |
+| `choices_reference` / `common_choices` | VARCHAR / JSON | Nullable | Grouped-choices reference (matching) |
 | `correct_answer` | TEXT | Nullable | Correct answer key |
 | `bloom_level` | VARCHAR(30) | Index | Bloom's taxonomy level |
+| `difficulty_label` | VARCHAR(20) | Index | `easy` / `medium` / `hard` |
 | `obec_indicators` | JSON | Nullable | OBEC indicator codes |
+| `parent_context_type` / `parent_context_markdown` / `parent_image_b64` | VARCHAR / TEXT / TEXT | Nullable | Flattened passage/table/image context |
+| `review_status` | VARCHAR(20) | Default='pending_review', Index | `pending_review` / `needs_review` / `verified` |
+| `verification_report` | JSON | Nullable | Deterministic/LLM verifier result `{score, passed, checks}` (Decision C2) |
+| `question_body_hash` | VARCHAR(64) | Index | Dedup + round-trip merge key |
 | `is_active` | BOOLEAN | Default=True | Status flag |
+
+#### `exam_batches` (Extraction Batch Tracking)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK | Batch ID |
+| `source_filename` | VARCHAR(500) | NOT NULL | Uploaded file name |
+| `document_id` / `lesson_plan_id` | UUID | Nullable | Lineage |
+| `teacher_id` | UUID | Index | User.id (not Teacher.id) |
+| `status` | VARCHAR(30) | Default='pending', Index | processing/completed/failed |
+| `pipeline_version` | VARCHAR(30) | Default='spatial-graph-v1.0.0' | Actual parser version (`docx-parser-v1.0.0` for DOCX, Decision A2) |
+| `layout_type` | VARCHAR(30) | Nullable | Detected layout |
+| `structured_json` | JSON | Nullable | Deterministic structured exam JSON — parts/passages/context tables independent of LLM output (Decision A1) |
+| `raw_llm_response` | JSON | Nullable | Raw LLM output |
+| `filtered_telemetry` | JSON | Nullable | Diagnostics |
+| `total_items_extracted` | INTEGER | Nullable | Question count |
 
 ---
 
-## 🔄 Foreign Key Matrix & Dependency Flow
+## � Migration Strategy (2026-08-24)
+
+**Alembic is the ONLY path for schema changes (AGENTS rule 6).**
+
+- **Startup** (`app.config.database.create_tables`) now runs Alembic instead of
+  `create_all` + `_ensure_column`:
+  - SQLite fresh DB (no tables): built from models as baseline, then stamped
+    at head. Legacy migrations are PostgreSQL-flavoured and cannot replay on
+    SQLite; the baseline is created directly from the models.
+  - SQLite existing DB: `alembic upgrade head` (every migration guards against
+    missing tables/columns).
+  - PostgreSQL (prod): full `alembic upgrade head` history (RLS policies and
+    `current_app_user_id()` live in migrations).
+- **SQLite compatibility in migrations**: `alembic/env.py` teaches the SQLite
+  compiler to render `JSONB`/`ARRAY` as `JSON`; RLS migrations are guarded to
+  PostgreSQL only.
+- New columns added by `add_docx_future_ready_columns`: `exam_batches.structured_json`,
+  `lesson_plans.sections/version/derived_from_plan_id/review_status/verified_at/reviewed_by`,
+  `assessment_items.verification_report`.
+
+---
+
+## �🔄 Foreign Key Matrix & Dependency Flow
 
 ```mermaid
 erDiagram

@@ -519,13 +519,9 @@ async def scan_assessment_wave2(
         # future item-bank migrations can tell which parser produced the items.
         parser_version = payload_to_llm.get("parser_version", "spatial-graph-v1.0.0")
 
-        # Decision A1 (temporary): the deterministic structured exam JSON is
-        # stashed inside filtered_telemetry until the dedicated
-        # `exam_batches.structured_json` column lands in the P2 migration.
+        # Decision A1: persist the deterministic structured exam JSON on the
+        # dedicated ExamBatch.structured_json column (added in P2 migration).
         structured_json = payload_to_llm.get("structured_json")
-        if structured_json is not None:
-            filtered_telemetry = dict(filtered_telemetry or {})
-            filtered_telemetry["structured_json"] = structured_json
 
         batch = ExamBatch(
             source_filename=file.filename,
@@ -536,6 +532,7 @@ async def scan_assessment_wave2(
             pipeline_version=parser_version,
             layout_type=payload_to_llm.get("layout_type", "MIXED"),
             filtered_telemetry=filtered_telemetry,
+            structured_json=structured_json,
             started_at=datetime.now(timezone.utc),
         )
         db.add(batch)

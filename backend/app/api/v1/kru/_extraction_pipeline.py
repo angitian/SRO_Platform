@@ -292,16 +292,14 @@ async def _kru_phase1_read_setup(
             if not doc_text:
                 raise ValueError("Could not extract text from document")
 
-            # Persist extracted sections (temporary home: doc_metadata JSON until
-            # the dedicated lesson_plans.sections column is added in P2).
+            # Decision B1: persist structured sections on lesson_plans.sections
+            # (column added in P2 migration) for section-level HITL editing.
             if docx_sections:
                 try:
-                    meta = dict(document.doc_metadata or {})
-                    meta["docx_sections"] = docx_sections
-                    document.doc_metadata = meta
+                    lesson_plan.sections = docx_sections
                     await db.commit()
                 except Exception as e:
-                    logger.warning("Failed to stash docx sections in doc_metadata: %s", e)
+                    logger.warning("Failed to persist docx sections on lesson_plan: %s", e)
 
             run_settings = run.settings or {}
             return {

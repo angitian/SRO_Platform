@@ -232,7 +232,23 @@ class LessonPlan(Base):
     obec_standard_codes = Column(JSON)             # e.g. ["ค1.1", "ค1.2"]
     obec_indicator_ids = Column(JSON)              # e.g. ["ม1_ค1.1_G01"]
     obec_curriculum_year = Column(Integer)         # e.g. 2560
-    
+
+    # ── Structured sections (Decision B1, plan-92aded7d932311d8) ──────────
+    # [{section_key, section_type, title, content_markdown, order}] — enables
+    # section-level regeneration / HITL editing without re-extraction.
+    sections = Column(JSON, nullable=True)
+
+    # ── Plan versioning (Decision B2) ─────────────────────────────────────
+    version = Column(Integer, default=1, nullable=False)
+    derived_from_plan_id = Column(
+        UUID(as_uuid=True), ForeignKey("lesson_plans.id", ondelete="SET NULL"), nullable=True
+    )
+
+    # ── Human-in-the-loop review (Decision C1) ────────────────────────────
+    review_status = Column(String(20), default="pending_review", index=True, nullable=False)
+    verified_at = Column(DateTime(timezone=True), nullable=True)
+    reviewed_by = Column(UUID(as_uuid=True), nullable=True)  # stores User.id
+
     # Processing metadata
     content_hash = Column(String(64))  # For duplicate detection
     processing_status = Column(String(20), default="pending")  # pending, processing, completed, failed
@@ -375,6 +391,11 @@ class AssessmentItem(Base):
     bloom_level = Column(String(30), nullable=True, index=True)
     obec_indicators = Column(JSON, nullable=True)
     associated_objects = Column(JSON, nullable=True)
+
+    # ── Deterministic/LLM verification report (Decision C2) ───────────────
+    # {score, passed, checks: [...], verifier: "deterministic"|"llm"} from
+    # extraction_validator / verify-extraction endpoint.
+    verification_report = Column(JSON, nullable=True)
 
     # ── Pipeline Audit Fields ─────────────────────────────────────
     parser_pipeline_version = Column(String(30), default="atomic-v1.0.0", nullable=True)
@@ -780,6 +801,10 @@ class ExamBatch(Base):
     total_items_extracted = Column(Integer, nullable=True)
     raw_llm_response = Column(JSON, nullable=True)
     filtered_telemetry = Column(JSON, nullable=True)
+    # Deterministic structured exam JSON (Decision A1) — parts/passages/
+    # context tables from the DOCX parser, kept independent of LLM output so
+    # future exam-assembly features do not need to re-extract.
+    structured_json = Column(JSON, nullable=True)
     error_message = Column(Text, nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)

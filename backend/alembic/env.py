@@ -17,6 +17,22 @@ sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from app.config.database import Base
 from app.config.settings import settings
 
+# ── SQLite compatibility ─────────────────────────────────────────────────────
+# Legacy migrations use postgresql.JSONB / UUID defaults that SQLite cannot
+# compile. On SQLite we teach the compiler to render JSONB as plain JSON so a
+# fresh dev database can replay the full migration history.
+if "sqlite" in settings.database_url.lower():
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.dialects.postgresql import JSONB, ARRAY
+
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(type_, compiler, **kw):
+        return "JSON"
+
+    @compiles(ARRAY, "sqlite")
+    def _compile_array_sqlite(type_, compiler, **kw):
+        return "JSON"
+
 # Import all models for autogenerate support
 # These imports are required for SQLAlchemy metadata to be available
 from app.models.user import User  # noqa: F401
@@ -112,8 +128,40 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode."""
-    asyncio.run(run_async_migrations())
+    """Run migrations in 'online' mode.
+
+    Supports both CLI usage (no running loop → asyncio.run) and in-process
+    startup via ``app.config.database.create_tables`` (called from inside a
+    running event loop → run Alembic on a fresh loop in a worker thread to
+    avoid "asyncio.run() cannot be called from a running event loop").
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(run_async_migrations())
+        return
+
+    # Called from inside a running event loop — migrate on a worker thread.
+    import threading
+
+    outcome: dict = {}
+
+    def _worker() -> None:
+        new_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(new_loop)
+        try:
+            new_loop.run_until_complete(run_async_migrations())
+            outcome["ok"] = True
+        except Exception as exc:  # pragma: no cover - propagated below
+            outcome["err"] = exc
+        finally:
+            new_loop.close()
+
+    worker = threading.Thread(target=_worker)
+    worker.start()
+    worker.join()
+    if "err" in outcome:
+        raise outcome["err"]
 
 
 def include_object(object, name, type_, reflected, compare_to):
