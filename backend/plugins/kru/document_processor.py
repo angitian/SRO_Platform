@@ -49,6 +49,34 @@ def format_extracted_document_text(raw_text: str) -> str:
     return '\n'.join(formatted_lines).strip()
 
 
+def _docx_text_with_tables(doc) -> str:
+    """Extract document-ordered text (paragraphs + tables → markdown) from a
+    python-docx Document. Tables are rendered as Markdown rows so lesson-plan
+    content inside tables is no longer lost (previously paragraph-only)."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    def _iter_block_items(parent):
+        for child in parent.element.body.iterchildren():
+            if child.tag.endswith("}p"):
+                yield Paragraph(child, parent)
+            elif child.tag.endswith("}tbl"):
+                yield Table(child, parent)
+
+    lines = []
+    for block in _iter_block_items(doc):
+        if isinstance(block, Paragraph):
+            text = block.text.strip()
+            if text:
+                lines.append(text)
+        elif isinstance(block, Table):
+            for row in block.rows:
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                if any(cells):
+                    lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 def extract_text_from_bytes(content: bytes, filename: str) -> str:
     """Synchronous text extraction from file bytes (PDF/DOCX/TXT)."""
     fname = (filename or "").lower()
@@ -71,7 +99,7 @@ def extract_text_from_bytes(content: bytes, filename: str) -> str:
         try:
             from docx import Document
             doc = Document(io.BytesIO(content))
-            return "\n".join(p.text for p in doc.paragraphs)
+            return _docx_text_with_tables(doc)
         except ImportError:
             logger.warning("python-docx not installed; cannot read DOCX")
             return ""
@@ -448,15 +476,15 @@ class KRUDocumentProcessor:
             return "", {"error": str(e)}
     
     async def _process_docx(self, file_path: Union[str, Path]) -> Tuple[str, Dict[str, Any]]:
-        """Process DOCX file using python-docx."""
+        """Process DOCX file using python-docx (paragraphs + tables → markdown)."""
         try:
             from docx import Document
             doc = Document(str(file_path))
-            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-            content = "\n".join(paragraphs)
+            content = _docx_text_with_tables(doc)
             metadata = {
                 "file_type": "docx",
-                "paragraphs": len(paragraphs),
+                "paragraphs": sum(1 for p in doc.paragraphs if p.text.strip()),
+                "tables": len(doc.tables),
                 "extracted_at": datetime.now(timezone.utc).isoformat()
             }
             return content, metadata

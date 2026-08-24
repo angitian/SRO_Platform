@@ -256,6 +256,7 @@ async def _kru_phase1_read_setup(
             )
 
             doc_text = ""
+            docx_sections = None  # Decision B1 (temporary, until P2 column exists)
             if document.file_path and os.path.exists(document.file_path):
                 suffix = Path(document.file_path).suffix.lower()
                 if suffix == ".pdf":
@@ -269,6 +270,20 @@ async def _kru_phase1_read_setup(
                             doc_text = spatial_graph_prompt_ready
                     except Exception as e:
                         logger.warning("Spatial Graph background parsing failed, fallback to standard: %s", e)
+                elif suffix == ".docx":
+                    # DOCX: deterministic mammoth parser → keeps tables/images and
+                    # produces structured sections (Decision B1).
+                    try:
+                        from plugins.kru.docx_payload import docx_to_payload
+                        payload_to_llm, _ = await asyncio.to_thread(
+                            docx_to_payload, document.file_path, "lesson_plan"
+                        )
+                        docx_prompt_ready = payload_to_llm.get("prompt_ready_text")
+                        if docx_prompt_ready:
+                            doc_text = docx_prompt_ready
+                        docx_sections = payload_to_llm.get("sections")
+                    except Exception as e:
+                        logger.warning("DOCX structured parsing failed, fallback to standard: %s", e)
                 if not doc_text:
                     doc_text = await asyncio.to_thread(extract_text_from_path, document.file_path)
             if not doc_text and document.file_content:
@@ -277,12 +292,24 @@ async def _kru_phase1_read_setup(
             if not doc_text:
                 raise ValueError("Could not extract text from document")
 
+            # Persist extracted sections (temporary home: doc_metadata JSON until
+            # the dedicated lesson_plans.sections column is added in P2).
+            if docx_sections:
+                try:
+                    meta = dict(document.doc_metadata or {})
+                    meta["docx_sections"] = docx_sections
+                    document.doc_metadata = meta
+                    await db.commit()
+                except Exception as e:
+                    logger.warning("Failed to stash docx sections in doc_metadata: %s", e)
+
             run_settings = run.settings or {}
             return {
                 "doc_text": doc_text,
                 "provider_name": _enum_val(provider_name),
                 "provider_config": provider_config,
                 "lesson_plan": lesson_plan,
+                "docx_sections": docx_sections,
                 "pre_scanned_objectives": run_settings.get("pre_scanned_objectives") or [],
                 "pre_scanned_assessments": run_settings.get("pre_scanned_assessments") or [],
                 "pre_scanned_teaching_methods": run_settings.get("pre_scanned_teaching_methods") or [],

@@ -27,6 +27,7 @@ from app.services.spatial_graph import (
 from plugins.kru.document_processor import (
     extract_text_from_path, KRUDocumentProcessor,
 )
+from plugins.kru.docx_payload import docx_to_payload as _docx_to_payload, DOCX_PARSER_VERSION
 from plugins.kru.prompts import build_lesson_details_prompt
 from plugins.kru.schemas import (
     ScannedObjective,
@@ -475,12 +476,20 @@ async def scan_assessment_wave2(
 
     try:
         try:
-            payload_to_llm, filtered_telemetry = await asyncio.to_thread(
-                process_pdf_to_payload, tmp_path
-            )
+            if suffix == ".docx":
+                # DOCX path: deterministic mammoth-based parser (Decision A1/B1).
+                # Returns the same payload contract as process_pdf_to_payload so
+                # the downstream LLM / OBEC / save pipeline is unchanged.
+                payload_to_llm, filtered_telemetry = await asyncio.to_thread(
+                    _docx_to_payload, tmp_path, "exam"
+                )
+            else:
+                payload_to_llm, filtered_telemetry = await asyncio.to_thread(
+                    process_pdf_to_payload, tmp_path
+                )
         except Exception as e:
-            logger.error("KRU: wave2 spatial graph extraction failed: %s", e)
-            raise HTTPException(status_code=500, detail=f"PDF parsing failed: {e}")
+            logger.error("KRU: wave2 extraction failed (suffix=%s): %s", suffix, e)
+            raise HTTPException(status_code=500, detail=f"Document parsing failed: {e}")
 
         # Diagnostic: Log spatial graph extraction results
         prompt_ready_text = payload_to_llm.get("prompt_ready_text", "")
@@ -505,13 +514,26 @@ async def scan_assessment_wave2(
         except Exception as e:
             raise HTTPException(status_code=503, detail=f"LLM provider not available: {e}")
 
+        # Decision A2: record the actual parser version (docx-parser-v1.0.0 for
+        # DOCX, spatial-graph-v1.0.0 for PDF) instead of a hardcoded value so
+        # future item-bank migrations can tell which parser produced the items.
+        parser_version = payload_to_llm.get("parser_version", "spatial-graph-v1.0.0")
+
+        # Decision A1 (temporary): the deterministic structured exam JSON is
+        # stashed inside filtered_telemetry until the dedicated
+        # `exam_batches.structured_json` column lands in the P2 migration.
+        structured_json = payload_to_llm.get("structured_json")
+        if structured_json is not None:
+            filtered_telemetry = dict(filtered_telemetry or {})
+            filtered_telemetry["structured_json"] = structured_json
+
         batch = ExamBatch(
             source_filename=file.filename,
             document_id=uuid.UUID(document_id) if document_id else None,
             lesson_plan_id=uuid.UUID(lesson_plan_id) if lesson_plan_id else None,
             teacher_id=current_user.id,
             status="processing",
-            pipeline_version="spatial-graph-v1.0.0",
+            pipeline_version=parser_version,
             layout_type=payload_to_llm.get("layout_type", "MIXED"),
             filtered_telemetry=filtered_telemetry,
             started_at=datetime.now(timezone.utc),
