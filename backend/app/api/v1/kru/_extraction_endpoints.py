@@ -783,6 +783,7 @@ async def scan_assessment_wave2(
             "total_items_extracted": len(exam_items),
             "saved_to_db": saved_to_db,
             "batch_id": batch_id,
+            "document_id": document_id,  # P9: frontend reuses this to avoid duplicate uploads
             "llm_usage": {
                 "prompt_tokens": prompt_tokens,
                 "output_tokens": output_tokens,

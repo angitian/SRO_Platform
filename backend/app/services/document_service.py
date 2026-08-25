@@ -123,6 +123,10 @@ class DocumentService:
                     "file_hash": doc.file_hash,
                     "processing_status": doc.processing_status,
                     "metadata": doc.doc_metadata,
+                    # P9: expose consent + source_type so frontend can render
+                    # the dataset consent toggle without an extra round-trip.
+                    "consent_for_training": bool(doc.consent_for_training) if hasattr(doc, "consent_for_training") else False,
+                    "source_type": doc.source_type if hasattr(doc, "source_type") else None,
                     "created_at": doc.created_at,
                     "updated_at": doc.updated_at
                 }

@@ -215,7 +215,11 @@ async def extract_kru(
             unit_title=request.unit_title,
             unit_number=request.unit_number,
             lesson_number=request.lesson_number,
+            document_id=document.id,  # P9: link back to raw source document
         )
+        # Tag the source document as a lesson_plan (idempotent — don't overwrite exam)
+        if not document.source_type:
+            document.source_type = "lesson_plan"
         # ── Store pre-scanned Wave 1 data on LessonPlan immediately ──
         # This allows the HITAL popup to show objectives, teaching methods,
         # activities, and resources right away without waiting for Wave 2.

@@ -31,6 +31,14 @@ export function useLessonPlanUpload(
     indicatorIds: [],
   });
 
+  // P9: dataset consent (PDPA opt-in) — sent to backend after we have a
+  // document_id, either from scan-metadata (preferred) or from uploadDocument
+  // (fallback). Default false; user must explicitly opt in.
+  const [datasetConsent, setDatasetConsent] = useState(false);
+  // Track the document_id returned by scan-metadata so handleUpload can
+  // reuse it instead of creating a duplicate upload.
+  const [scannedDocumentId, setScannedDocumentId] = useState<string | null>(null);
+
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
     setSelectedFile(file);
@@ -49,16 +57,20 @@ export function useLessonPlanUpload(
     setScanning(true);
     setScanError(null);
     try {
-      const res = await kruApi.scanMetadata(file);
+      // P9: pass projectId so the backend persists the raw document during
+      // scan and returns document_id — handleUpload can then reuse it
+      // instead of uploading a duplicate.
+      const res = await kruApi.scanMetadata(file, course?.projectId);
       const meta: FullScanMetadata = res.data;
       setScannedMeta(meta);
       setShowPreview(true);
-      
+      setScannedDocumentId(meta?.document_id || null);
+
       const autoName = meta?.lesson_title || meta?.unit_title || (meta?.unit_number
         ? `แผนการสอน หน่วยที่ ${meta.unit_number}${meta.lesson_number ? ` แผนที่ ${meta.lesson_number}` : ""}`
         : "");
       if (autoName) setPlanName(autoName);
-      
+
       if (meta.curriculum_alignment?.strand) {
         setObecSelection({
           strandName: meta.curriculum_alignment.strand,
@@ -70,6 +82,7 @@ export function useLessonPlanUpload(
     } catch (err: any) {
       setScanError(err?.response?.data?.detail || "สแกนไฟล์ไม่สำเร็จ กรุณากรอกข้อมูลเอง");
       setShowPreview(true);
+      setScannedDocumentId(null);
     } finally {
       setScanning(false);
     }
@@ -91,14 +104,31 @@ export function useLessonPlanUpload(
     setUploadSuccess(null);
 
     try {
-      // 1. Upload File
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      formData.append("project_id", course.projectId);
-      const uploadRes = await kruApi.uploadDocument(formData);
-      const documentId = uploadRes.data?.id || uploadRes.data?.document?.id;
+      // P9: reuse the document_id from scan-metadata if present (avoids
+      // creating a duplicate upload). Fallback to uploadDocument when scan
+      // did not persist one (e.g. scan failed or project_id was missing).
+      let documentId = scannedDocumentId;
+      if (!documentId) {
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+        formData.append("project_id", course.projectId);
+        const uploadRes = await kruApi.uploadDocument(formData);
+        documentId = uploadRes.data?.id || uploadRes.data?.document?.id;
+      }
       if (!documentId) {
         throw new Error("Upload succeeded but no document ID returned");
+      }
+
+      // P9: send dataset consent (opt-in) now that we have a document_id.
+      // Non-fatal — if it fails, the document is still usable; consent just
+      // stays false and the document won't appear in training-dataset export.
+      if (datasetConsent) {
+        try {
+          await kruApi.setDocumentConsent(documentId, true);
+        } catch (e) {
+          // best-effort; log but don't fail the upload
+          console.warn("[KRU] setDocumentConsent failed (non-fatal):", e);
+        }
       }
 
       // 2. Trigger Extraction
@@ -154,6 +184,8 @@ export function useLessonPlanUpload(
       setObecSelection({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
       setShowPreview(false);
       setScannedMeta(null);
+      setScannedDocumentId(null);
+      setDatasetConsent(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       onSuccess();
     } catch (err: any) {
@@ -182,6 +214,9 @@ export function useLessonPlanUpload(
     setPreviewFields,
     obecSelection,
     setObecSelection,
+    datasetConsent,
+    setDatasetConsent,
+    scannedDocumentId,
     handleFileSelect,
     handleScan,
     handleUpload,

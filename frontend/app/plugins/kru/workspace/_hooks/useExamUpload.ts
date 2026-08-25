@@ -52,6 +52,12 @@ export function useExamUpload(
   const [planSortMode, setPlanSortMode] = useState<"date" | "name">("date");
   const [modalSelectedPlan, setModalSelectedPlan] = useState<string | null>(null);
 
+  // P9: dataset consent + document_id reuse. wave2 now uploads the doc
+  // first (so images/assets are persisted) and returns document_id, which
+  // handleExamUpload reuses instead of uploading a duplicate.
+  const [datasetConsent, setDatasetConsent] = useState(false);
+  const [wave2DocumentId, setWave2DocumentId] = useState<string | null>(null);
+
   const examPreviewUrlRef = useRef<string | null>(null);
 
   // Keep examFile URL for PDF preview
@@ -135,12 +141,41 @@ export function useExamUpload(
     setWave2Error(null);
     setWave2Result(null);
     try {
+      // P9: upload the document FIRST so the backend can persist the raw
+      // file + run the Pillow image handler during wave2 extraction. The
+      // returned document_id is reused by handleExamUpload to avoid a
+      // duplicate upload.
+      let docId: string | undefined;
+      try {
+        const upFd = new FormData();
+        upFd.append("file", examFile);
+        upFd.append("project_id", course.projectId);
+        if (editedScanFields.exam_title) upFd.append("exam_name", editedScanFields.exam_title);
+        if (linkedPlanId) upFd.append("linked_plan_id", linkedPlanId);
+        const docRes = await kruApi.uploadDocument(upFd);
+        docId = docRes.data?.id || docRes.data?.document?.id;
+      } catch (e) {
+        // Non-fatal: wave2 can still run without a persisted document,
+        // but images won't be optimized/saved. Continue with undefined.
+        console.warn("[KRU] pre-wave2 document upload failed (non-fatal):", e);
+      }
+      setWave2DocumentId(docId || null);
+
+      // P9: send consent if user opted in (non-fatal).
+      if (docId && datasetConsent) {
+        try { await kruApi.setDocumentConsent(docId, true); }
+        catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
+      }
+
       const fd = new FormData();
       fd.append("file", examFile);
       if (editedScanFields.subject_area) fd.append("subject", editedScanFields.subject_area);
       if (editedScanFields.grade_label) fd.append("grade", editedScanFields.grade_label);
-      const res = await kruApi.scanAssessmentWave2(fd, undefined, linkedPlanId || undefined);
+      const res = await kruApi.scanAssessmentWave2(fd, docId, linkedPlanId || undefined);
       setWave2Result(res.data);
+      // Backend may also return document_id in the wave2 response — prefer
+      // that if present (it's authoritative).
+      if (res.data?.document_id) setWave2DocumentId(res.data.document_id);
     } catch (err: any) {
       setWave2Error(err?.response?.data?.detail || "ระบบคลาวด์วิเคราะห์ข้อสอบล้มเหลว กรุณาลองใหม่อีกครั้ง");
     } finally {
@@ -157,15 +192,26 @@ export function useExamUpload(
     setExamUploadError(null);
     setExamUploadSuccess(null);
     try {
-      // 1. Upload Doc
-      const fd = new FormData();
-      fd.append("file", examFile);
-      fd.append("project_id", course.projectId);
-      if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
-      if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
-      const docRes = await kruApi.uploadDocument(fd);
-      const docId = docRes.data?.id || docRes.data?.document?.id;
+      // P9: reuse the document uploaded during wave2 if available (avoids
+      // creating a duplicate). Fallback to a fresh upload when wave2 didn't
+      // run or didn't persist a document.
+      let docId = wave2DocumentId;
+      if (!docId) {
+        const fd = new FormData();
+        fd.append("file", examFile);
+        fd.append("project_id", course.projectId);
+        if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
+        if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
+        const docRes = await kruApi.uploadDocument(fd);
+        docId = docRes.data?.id || docRes.data?.document?.id;
+      }
       if (!docId) throw new Error("Document ID missing");
+
+      // P9: send consent if user opted in (non-fatal).
+      if (datasetConsent) {
+        try { await kruApi.setDocumentConsent(docId, true); }
+        catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
+      }
 
       // 2. Save items in bulk
       const subjectTh = editedScanFields.subject_area || course.subject;
@@ -205,7 +251,9 @@ export function useExamUpload(
       setExamFile(null);
       setExamScanResult(null);
       setWave2Result(null);
+      setWave2DocumentId(null);
       setLinkedPlanId(null);
+      setDatasetConsent(false);
       if (examFileInputRef.current) examFileInputRef.current.value = "";
       onSuccess();
     } catch (err: any) {
@@ -233,13 +281,17 @@ export function useExamUpload(
       // same upload → bulk flow used by handleExamUpload.
       const alreadySaved = (wave2Result?.saved_to_db ?? 0) > 0;
       if (!alreadySaved) {
-        const fd = new FormData();
-        fd.append("file", examFile);
-        fd.append("project_id", course.projectId);
-        if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
-        if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
-        const docRes = await kruApi.uploadDocument(fd);
-        const docId = docRes.data?.id || docRes.data?.document?.id;
+        // P9: reuse wave2 document if available; fallback to fresh upload.
+        let docId = wave2DocumentId;
+        if (!docId) {
+          const fd = new FormData();
+          fd.append("file", examFile);
+          fd.append("project_id", course.projectId);
+          if (editedScanFields.exam_title) fd.append("exam_name", editedScanFields.exam_title);
+          if (linkedPlanId) fd.append("linked_plan_id", linkedPlanId);
+          const docRes = await kruApi.uploadDocument(fd);
+          docId = docRes.data?.id || docRes.data?.document?.id;
+        }
         if (!docId) throw new Error("Document ID missing");
 
         const payload = editedItems.map((it: any, idx: number) => ({
@@ -348,6 +400,9 @@ export function useExamUpload(
     setPlanSortMode,
     modalSelectedPlan,
     setModalSelectedPlan,
+    datasetConsent,
+    setDatasetConsent,
+    wave2DocumentId,
     examPreviewUrlRef,
     handleExamFileSelect,
     handleExamScan,

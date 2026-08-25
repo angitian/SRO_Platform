@@ -111,6 +111,9 @@ async def get_lesson_plans(
             "obec_indicator_ids": _ensure_list(p.obec_indicator_ids),
             "obec_curriculum_year": p.obec_curriculum_year,
             "created_at": p.created_at.isoformat() if p.created_at else None,
+            # P9: expose document_id so the frontend consent toggle can target
+            # the underlying raw source document.
+            "document_id": str(p.document_id) if p.document_id else None,
         })
 
     return {"items": items, "total": total, "page": page, "size": size}

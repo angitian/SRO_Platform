@@ -4,6 +4,7 @@ import React, { useRef } from "react";
 import { Upload, FileText, Loader2, Trash2 } from "lucide-react";
 import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
 import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
+import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
 import type { FullScanMetadata } from "@/lib/kru-api";
 
 interface Course {
@@ -23,6 +24,7 @@ interface LessonPlan {
   title: string;
   objectives: string;
   status: "pending" | "processing" | "completed" | "extracted" | "verified";
+  document_id?: string | null; // P9: link to raw source document
 }
 
 interface UploadedFile {
@@ -55,6 +57,10 @@ export interface TabUploadLessonProps {
   documents: UploadedFile[];
   openLpPopup: (id: string) => void;
   handleDeleteLessonPlan: (e: React.MouseEvent, id: string, title: string) => void;
+  // P9: dataset consent
+  onToggleConsent?: (docId: string, next: boolean) => void;
+  datasetConsent?: boolean;
+  setDatasetConsent?: (v: boolean) => void;
 }
 
 export function TabUploadLesson(props: TabUploadLessonProps) {
@@ -81,6 +87,9 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
     documents,
     openLpPopup,
     handleDeleteLessonPlan,
+    onToggleConsent,
+    datasetConsent = false,
+    setDatasetConsent,
   } = props;
 
   return (
@@ -192,6 +201,15 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
               {uploadSuccess}
             </div>
           )}
+          {/* P9: dataset consent opt-in (PDPA). Default off; sent after upload. */}
+          {setDatasetConsent && (
+            <div className="border border-purple-200 dark:border-purple-900/50 rounded-lg px-3 py-2 bg-purple-50/50 dark:bg-purple-950/30">
+              <DatasetConsentToggle
+                checked={datasetConsent}
+                onChange={setDatasetConsent}
+              />
+            </div>
+          )}
           <button
             onClick={handleUpload}
             disabled={uploading || !selectedFile}
@@ -212,8 +230,9 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
         </p>
         <div className="space-y-2">
           {lessonPlans.map((plan) => (
-            <div key={plan.id}
-              className="flex items-center justify-between p-3 rounded-xl border border-border hover:border-purple-300 dark:hover:border-purple-600 hover:bg-purple-50/30 dark:hover:bg-purple-950/30 transition-all cursor-pointer"
+            <div key={plan.id} className="rounded-xl border border-border hover:border-purple-300 dark:hover:border-purple-600 hover:bg-purple-50/30 dark:hover:bg-purple-950/30 transition-all overflow-hidden">
+            <div
+              className="flex items-center justify-between p-3 cursor-pointer"
               onClick={() => openLpPopup(plan.id)}>
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
@@ -251,6 +270,21 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
+            </div>
+            {/* P9: per-document dataset consent toggle (only for plans linked
+                to a raw document — older plans without document_id are hidden). */}
+            {plan.document_id && onToggleConsent && (
+              <div
+                className="px-3 pb-2 -mt-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <DatasetConsentToggle
+                  checked={!!documents.find(d => d.id === plan.document_id)?.consent_for_training}
+                  onChange={(next) => plan.document_id && onToggleConsent(plan.document_id, next)}
+                  compact
+                />
+              </div>
+            )}
             </div>
           ))}
           {lessonPlans.length === 0 && (

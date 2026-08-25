@@ -142,6 +142,9 @@ export interface FullScanMetadata {
   activities: string[];
   resources_needed: string[];
   duration_minutes: number | null;
+  // P9: dataset provenance (populated when project_id is passed to scan-metadata)
+  document_id?: string | null;
+  oversized_warning?: boolean;
 }
 
 export interface AssociatedObject {
@@ -426,9 +429,13 @@ export const kruApi = {
     }),
 
   // ── Smart metadata scan (2-Wave Adaptive Chunking) ──
-  scanMetadata: (file: File) => {
+  // P9: projectId optional — when provided, the backend persists the raw
+  // document and returns document_id so the caller can reuse it (avoids
+  // creating a duplicate upload in the subsequent extract step).
+  scanMetadata: (file: File, projectId?: string) => {
     const fd = new FormData();
     fd.append("file", file);
+    if (projectId) fd.append("project_id", projectId);
     return postgresApi.post('kru/scan-metadata', fd, {
       timeout: 60000,
       headers: { 'Content-Type': 'multipart/form-data' },
@@ -593,6 +600,16 @@ export const kruApi = {
 
   updateDocument: (id: string, payload: { status?: string; [key: string]: any }) =>
     postgresApi.put(`documents/${id}`, payload),
+
+  // P9: PDPA opt-in for using a document in model fine-tuning.
+  // Backend logs to teacher_consents for audit.
+  setDocumentConsent: (id: string, consent: boolean) => {
+    const fd = new FormData();
+    fd.append("consent", String(consent));
+    return postgresApi.put(`documents/${id}/consent`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
 
   verifyLessonPlan: (id: string) =>
     postgresApi.put(`kru/lesson-plans/${id}/verify`, {}),

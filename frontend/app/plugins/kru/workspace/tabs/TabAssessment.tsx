@@ -4,6 +4,7 @@ import React, { useRef } from "react";
 import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2 } from "lucide-react";
 import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
 import { EXAM_TYPES, getExamTitle } from "@/lib/constants/exam-types";
+import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
 
 interface Course {
   id: string;
@@ -94,6 +95,10 @@ export interface TabAssessmentProps {
   setPreviewQuestions: React.Dispatch<React.SetStateAction<any[]>>;
   setEditedMetadata: React.Dispatch<React.SetStateAction<any>>;
   setIsPreviewOpen: (v: boolean) => void;
+  // P9: dataset consent
+  onToggleConsent?: (docId: string, next: boolean) => void;
+  examDatasetConsent?: boolean;
+  setExamDatasetConsent?: (v: boolean) => void;
 }
 
 export function TabAssessment(props: TabAssessmentProps) {
@@ -145,6 +150,9 @@ export function TabAssessment(props: TabAssessmentProps) {
     setPreviewQuestions,
     setEditedMetadata,
     setIsPreviewOpen,
+    onToggleConsent,
+    examDatasetConsent = false,
+    setExamDatasetConsent,
   } = props;
 
   return (
@@ -416,6 +424,16 @@ export function TabAssessment(props: TabAssessmentProps) {
             </button>
           )}
 
+          {/* P9: dataset consent opt-in (PDPA) for exam documents */}
+          {setExamDatasetConsent && (
+            <div className="border border-blue-200 dark:border-blue-900/50 rounded-lg px-3 py-2 bg-blue-50/50 dark:bg-blue-950/30">
+              <DatasetConsentToggle
+                checked={examDatasetConsent}
+                onChange={setExamDatasetConsent}
+              />
+            </div>
+          )}
+
           {/* Upload button */}
           <button
             onClick={handleExamUpload}
@@ -456,6 +474,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                   <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground">ชื่อชุดข้อสอบ</th>
                   <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground whitespace-nowrap">วันที่บันทึก</th>
                   <th className="text-center py-2 px-3 text-xs font-bold text-muted-foreground">สถานะ</th>
+                  <th className="text-center py-2 px-3 text-xs font-bold text-muted-foreground whitespace-nowrap">AI Dataset</th>
                   <th className="text-right py-2 px-3 text-xs font-bold text-muted-foreground">การจัดการ</th>
                 </tr>
               </thead>
@@ -484,6 +503,18 @@ export function TabAssessment(props: TabAssessmentProps) {
                       </td>
                       <td className="py-3 px-3 text-xs text-muted-foreground whitespace-nowrap">{item.uploadTime}</td>
                       <td className="text-center py-3 px-3">{getStatusBadge(item.status)}</td>
+                      <td className="text-center py-3 px-3">
+                        {/* P9: per-exam dataset consent toggle */}
+                        {onToggleConsent ? (
+                          <DatasetConsentToggle
+                            checked={!!item.consent_for_training}
+                            onChange={(next) => onToggleConsent(item.id, next)}
+                            compact
+                          />
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center justify-end gap-1.5">
                           <button

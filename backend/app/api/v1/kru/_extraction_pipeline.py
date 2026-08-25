@@ -273,10 +273,23 @@ async def _kru_phase1_read_setup(
                 elif suffix == ".docx":
                     # DOCX: deterministic mammoth parser → keeps tables/images and
                     # produces structured sections (Decision B1).
+                    # Use the Pillow-optimizing image handler so images are
+                    # written to uploads/images/ and sections store paths
+                    # instead of multi-MB base64 blobs (P9: this was the root
+                    # cause of lesson_plans.sections bloat — P8 only fixed
+                    # scan-metadata/wave2 but missed this background pipeline).
                     try:
                         from plugins.kru.docx_payload import docx_to_payload
+                        from plugins.kru.image_assets import (
+                            build_optimized_image_handler,
+                            save_document_assets,
+                        )
+                        image_handler = build_optimized_image_handler(
+                            asset_dir=os.path.join("uploads", "images"),
+                            document_id=str(document.id),
+                        )
                         payload_to_llm, _ = await asyncio.to_thread(
-                            docx_to_payload, document.file_path, "lesson_plan"
+                            docx_to_payload, document.file_path, "lesson_plan", image_handler
                         )
                         docx_prompt_ready = payload_to_llm.get("prompt_ready_text")
                         if docx_prompt_ready:
@@ -300,6 +313,22 @@ async def _kru_phase1_read_setup(
                     await db.commit()
                 except Exception as e:
                     logger.warning("Failed to persist docx sections on lesson_plan: %s", e)
+
+            # P9: persist extracted image assets (non-fatal). Without this,
+            # the optimized image files on disk have no DocumentAsset rows and
+            # the training-dataset export cannot reference them.
+            if docx_sections and document.id:
+                try:
+                    save_document_assets(
+                        db_session=db,
+                        document_id=str(document.id),
+                        payload=payload_to_llm,
+                        source_type="lesson_plan",
+                        uploads_root="uploads",
+                    )
+                    await db.commit()
+                except Exception as e:
+                    logger.warning("Failed to persist document assets for lesson_plan: %s", e)
 
             run_settings = run.settings or {}
             return {

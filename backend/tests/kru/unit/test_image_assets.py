@@ -70,6 +70,54 @@ def test_optimize_fallback_on_unreadable_bytes():
     assert w is None and h is None
 
 
+# ── P9: animated GIF → static + metadata ───────────────────────────────
+
+def _make_animated_gif_bytes() -> bytes:
+    """Build a 2-frame animated GIF."""
+    frames = [
+        Image.new("RGB", (10, 10), (255, 0, 0)),
+        Image.new("RGB", (10, 10), (0, 0, 255)),
+    ]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    return buf.getvalue()
+
+
+def test_optimize_animated_gif_flattens_to_static():
+    raw = _make_animated_gif_bytes()
+    optimized, ext, mime, w, h, meta = _optimize_image_bytes(raw, "anim.gif", return_meta=True)
+    assert ext == "webp"
+    assert meta["animated"] is True
+    assert meta["n_frames"] == 2
+    assert meta["original_format"] == "GIF"
+    assert meta["original_size"] == len(raw)
+    # Result is a single static frame (not animated)
+    result = Image.open(io.BytesIO(optimized))
+    assert getattr(result, "is_animated", False) is False
+    assert getattr(result, "n_frames", 1) == 1
+
+
+def test_optimize_returns_meta_only_when_requested():
+    raw = _make_png_bytes(200, 150)
+    # Default (return_meta=False) → 5-tuple
+    result_default = _optimize_image_bytes(raw, "small.png")
+    assert len(result_default) == 5
+    # return_meta=True → 6-tuple
+    result_meta = _optimize_image_bytes(raw, "small.png", return_meta=True)
+    assert len(result_meta) == 6
+    assert result_meta[5]["original_format"] == "PNG"
+    assert result_meta[5]["animated"] is False
+    assert result_meta[5]["compression_ratio"] >= 1.0  # PNG → WebP usually similar/smaller
+
+
+def test_optimize_meta_compression_ratio_for_large_image():
+    raw = _make_png_bytes(4000, 3000)
+    _opt, _ext, _mime, _w, _h, meta = _optimize_image_bytes(raw, "big.png", return_meta=True)
+    # Large PNG resized + WebP should compress significantly
+    assert meta["compression_ratio"] > 1.0
+    assert meta["original_size"] == len(raw)
+
+
 # ── build_optimized_image_handler ──────────────────────────────────────
 
 class _FakeMammothImage:

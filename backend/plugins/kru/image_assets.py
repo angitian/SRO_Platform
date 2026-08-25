@@ -72,11 +72,22 @@ def _ensure_asset_dir(asset_dir: str) -> None:
     os.makedirs(asset_dir, exist_ok=True)
 
 
-def _optimize_image_bytes(raw: bytes, original_name: str = "") -> Tuple[bytes, str, str, Optional[int], Optional[int]]:
+def _optimize_image_bytes(
+    raw: bytes,
+    original_name: str = "",
+    return_meta: bool = False,
+):
     """Optimize raw image bytes with Pillow.
 
-    Returns ``(optimized_bytes, extension, mime, width, height)``.
+    Returns ``(optimized_bytes, extension, mime, width, height)`` by default.
+    When ``return_meta=True``, returns a 6-tuple with an extra ``meta`` dict
+    containing ``original_format``, ``animated``, ``n_frames``,
+    ``original_size`` (bytes), and ``compression_ratio``.
+
     Falls back to writing the raw bytes unchanged if Pillow cannot read it.
+    Animated GIFs are flattened to a single static frame (``seek(0)``) before
+    re-encoding to WebP — the resulting file is not animated, and
+    ``meta["animated"]`` reflects the source.
     """
     try:
         from PIL import Image
@@ -84,7 +95,9 @@ def _optimize_image_bytes(raw: bytes, original_name: str = "") -> Tuple[bytes, s
         logger.warning("Pillow not installed; storing image %r unchanged", original_name)
         ext = Path(original_name).suffix.lower() or ".bin"
         mime = _FALLBACK_EXT.get(ext, "application/octet-stream")
-        return raw, ext.lstrip("."), mime, None, None
+        meta = {"original_format": None, "animated": False, "n_frames": 1,
+                "original_size": len(raw), "compression_ratio": 1.0}
+        return (raw, ext.lstrip("."), mime, None, None, meta) if return_meta else (raw, ext.lstrip("."), mime, None, None)
 
     try:
         img = Image.open(io.BytesIO(raw))
@@ -93,10 +106,24 @@ def _optimize_image_bytes(raw: bytes, original_name: str = "") -> Tuple[bytes, s
         logger.warning("Pillow could not read %r (%s); storing unchanged", original_name, e)
         ext = Path(original_name).suffix.lower() or ".bin"
         mime = _FALLBACK_EXT.get(ext, "application/octet-stream")
-        return raw, ext.lstrip("."), mime, None, None
+        meta = {"original_format": None, "animated": False, "n_frames": 1,
+                "original_size": len(raw), "compression_ratio": 1.0}
+        return (raw, ext.lstrip("."), mime, None, None, meta) if return_meta else (raw, ext.lstrip("."), mime, None, None)
 
     fmt = (img.format or "").upper()
     original_w, original_h = img.size
+
+    # Animated GIF/APNG: flatten to first frame (static). WebP animated export
+    # is out of scope for the dataset pipeline — we want a single deterministic
+    # thumbnail per image. Record the original animation state in metadata.
+    is_animated = bool(getattr(img, "is_animated", False))
+    n_frames = int(getattr(img, "n_frames", 1) or 1)
+    if is_animated:
+        try:
+            img.seek(0)
+            img.load()
+        except Exception:
+            pass  # best-effort; continue with whatever frame is active
 
     # Resize if exceeds MAX_IMAGE_DIM (preserve aspect ratio)
     if original_w > MAX_IMAGE_DIM or original_h > MAX_IMAGE_DIM:
@@ -124,6 +151,16 @@ def _optimize_image_bytes(raw: bytes, original_name: str = "") -> Tuple[bytes, s
         ext, mime = "png", "image/png"
 
     optimized = buf.getvalue()
+    compression_ratio = round(len(raw) / len(optimized), 3) if len(optimized) > 0 else 0.0
+    meta = {
+        "original_format": fmt or None,
+        "animated": is_animated,
+        "n_frames": n_frames,
+        "original_size": len(raw),
+        "compression_ratio": compression_ratio,
+    }
+    if return_meta:
+        return optimized, ext, mime, img.size[0], img.size[1], meta
     return optimized, ext, mime, img.size[0], img.size[1]
 
 
@@ -161,7 +198,7 @@ def build_optimized_image_handler(asset_dir: str, document_id: Optional[str] = N
             return _data_uri_fallback(image)
 
         original_name = getattr(image, "alt_text", "") or ""
-        optimized, ext, mime, w, h = _optimize_image_bytes(raw, original_name)
+        optimized, ext, mime, w, h, meta = _optimize_image_bytes(raw, original_name, return_meta=True)
         file_hash = hashlib.sha256(optimized).hexdigest()
         filename = f"{prefix}-{file_hash[:12]}.{ext}"
         file_path = os.path.join(asset_dir, filename)
@@ -189,6 +226,11 @@ def build_optimized_image_handler(asset_dir: str, document_id: Optional[str] = N
             attributes["data-asset-width"] = str(w)
         if h:
             attributes["data-asset-height"] = str(h)
+        # P9: provenance for animated originals + compression accounting
+        attributes["data-asset-animated"] = "true" if meta.get("animated") else "false"
+        attributes["data-asset-original-format"] = str(meta.get("original_format") or "")
+        attributes["data-asset-original-size"] = str(meta.get("original_size") or len(raw))
+        attributes["data-asset-compression-ratio"] = str(meta.get("compression_ratio") or 1.0)
 
         return [mammoth_html.element("img", attributes)]
 
@@ -237,16 +279,18 @@ def probe_docx_media(file_path: str) -> Dict[str, Any]:
 
 # ── Asset persistence (walk payload, create DocumentAsset rows) ────────
 
-def _iter_image_srcs(node: Any) -> List[Dict[str, str]]:
-    """Recursively yield ``{"src": ..., "alt": ...}`` dicts from a parsed payload.
+def _iter_image_srcs(node: Any) -> List[Dict[str, Any]]:
+    """Recursively yield ``{"src": ..., "alt": ..., "attrs": ...}`` dicts from a parsed payload.
 
     Handles both exam ``structured_json`` (questions with ``images`` /
     ``image_base64`` / Markdown ``![alt](src)``) and lesson-plan ``sections``
-    (``content_markdown`` with ``![alt](src)``).
+    (``content_markdown`` with ``![alt](src)``). When the parser preserves
+    ``data-asset-*`` attributes on an img dict, they are captured in
+    ``attrs`` so ``save_document_assets`` can populate provenance metadata.
     """
     import re
 
-    srcs: List[Dict[str, str]] = []
+    srcs: List[Dict[str, Any]] = []
     md_img_re = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 
     def _visit(obj: Any) -> None:
@@ -256,22 +300,22 @@ def _iter_image_srcs(node: Any) -> List[Dict[str, str]]:
                 v = obj.get(key)
                 if isinstance(v, str):
                     for m in md_img_re.finditer(v):
-                        srcs.append({"src": m.group(2), "alt": m.group(1)})
+                        srcs.append({"src": m.group(2), "alt": m.group(1), "attrs": {}})
             # Direct image fields
             for key in ("image_base64", "src", "image_src"):
                 v = obj.get(key)
                 if isinstance(v, str) and v.startswith("uploads/images/"):
-                    srcs.append({"src": v, "alt": obj.get("alt_text", "")})
+                    srcs.append({"src": v, "alt": obj.get("alt_text", ""), "attrs": obj})
             # images: [str|dict]
             imgs = obj.get("images")
             if isinstance(imgs, list):
                 for im in imgs:
                     if isinstance(im, str) and im.startswith("uploads/images/"):
-                        srcs.append({"src": im, "alt": ""})
+                        srcs.append({"src": im, "alt": "", "attrs": {}})
                     elif isinstance(im, dict):
                         s = im.get("src") or im.get("image_base64")
                         if isinstance(s, str) and s.startswith("uploads/images/"):
-                            srcs.append({"src": s, "alt": im.get("alt_text", "")})
+                            srcs.append({"src": s, "alt": im.get("alt_text", ""), "attrs": im})
             # Recurse
             for v in obj.values():
                 _visit(v)
@@ -343,6 +387,23 @@ def save_document_assets(
         ext = Path(abs_path).suffix.lower().lstrip(".")
         mime = "image/webp" if ext == "webp" else f"image/{ext}"
 
+        # P9: recover provenance metadata stashed on the img element by the
+        # custom mammoth handler (data-asset-* attrs). These survive into the
+        # structured payload when the parser keeps the img tag attributes.
+        attrs = s.get("attrs") or {}
+        original_size = _safe_int(attrs.get("data-asset-original-size"))
+        animated = attrs.get("data-asset-animated") == "true"
+        original_format = attrs.get("data-asset-original-format") or None
+        compression_ratio = _safe_float(attrs.get("data-asset-compression-ratio"))
+        if compression_ratio is None and original_size and file_size:
+            compression_ratio = round(original_size / file_size, 3) if file_size > 0 else 0.0
+
+        extra_metadata = {
+            "original_format": original_format,
+            "animated": animated,
+            "compression_ratio": compression_ratio,
+        } if (original_format or animated or compression_ratio is not None) else None
+
         asset = DocumentAsset(
             document_id=uuid.UUID(document_id) if isinstance(document_id, str) else document_id,
             source_type=source_type,
@@ -351,16 +412,35 @@ def save_document_assets(
             mime_type=mime,
             file_hash=file_hash,
             file_size=file_size,
+            original_size=original_size,
             position=idx,
             context_ref=s.get("alt") or f"image_{idx}",
+            extra_metadata=extra_metadata,
         )
         db_session.add(asset)
         assets.append({
             "file_path": rel,
             "file_hash": file_hash,
             "file_size": file_size,
+            "original_size": original_size,
             "mime": mime,
             "alt": s.get("alt", ""),
+            "animated": animated,
+            "compression_ratio": compression_ratio,
         })
 
     return assets
+
+
+def _safe_int(v: Any) -> Optional[int]:
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_float(v: Any) -> Optional[float]:
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None

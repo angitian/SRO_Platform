@@ -96,6 +96,8 @@ interface LessonPlan {
   title: string;
   objectives: string;
   status: "pending" | "processing" | "completed" | "extracted" | "verified";
+  // P9: link to raw source document (for dataset consent toggle)
+  document_id?: string | null;
 }
 
 interface UploadedFile {
@@ -122,6 +124,10 @@ interface UploadedFile {
   obec_coverage?: any;
   metadata?: any;
   doc_metadata?: any;
+  // P9: dataset consent + provenance
+  consent_for_training?: boolean;
+  source_type?: string | null;
+  document_id?: string; // for lesson plans (linked raw document)
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -155,6 +161,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [wave2Loading, setWave2Loading] = useState(false);
   const [wave2Result, setWave2Result] = useState<{ exam_items: any[]; obec_coverage: any; saved_to_db?: number; total_items_extracted?: number } | null>(null);
   const [wave2Error, setWave2Error] = useState<string | null>(null);
+  // P9: dataset consent + document_id reuse (exam upload flow)
+  const [wave2DocumentId, setWave2DocumentId] = useState<string | null>(null);
+  const [examDatasetConsent, setExamDatasetConsent] = useState(false);
 
   // ── Exam detail modal ──
   const [examDetailId, setExamDetailId] = useState<string | null>(null);
@@ -666,6 +675,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             title: lp.title || lp.unit_title || "ไม่มีชื่อ",
             objectives: lp.description || "",
             status: (lp.processing_status as LessonPlan["status"]) || "pending",
+            document_id: lp.document_id ?? null,
           })));
         }
         // Documents are fetched by refreshDocuments after course.projectId is loaded
@@ -725,6 +735,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         title: lp.title || lp.unit_title || "ไม่มีชื่อ",
         objectives: lp.description || "",
         status: (lp.processing_status as LessonPlan["status"]) || "pending",
+        document_id: lp.document_id ?? null, // P9: from backend _assessment_lesson.py
       })));
 
       // Auto-refresh objectives for currently open popup modal only when status changes
@@ -788,6 +799,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         semester: doc.metadata?.semester || doc.doc_metadata?.semester || "",
         obec_coverage: doc.metadata?.obec_coverage || doc.doc_metadata?.obec_coverage || null,
         metadata: doc.metadata || doc.doc_metadata || {},
+        // P9: dataset consent + source_type from backend
+        consent_for_training: !!doc.consent_for_training,
+        source_type: doc.source_type ?? null,
       }));
       setDocuments(initialDocs);
       // Fetch real assessment item counts in parallel and update UI
@@ -816,6 +830,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       refreshDocuments();
     }
   }, [course.projectId, refreshDocuments]);
+
+  // P9: toggle dataset consent for a document (PDPA opt-in/revoke).
+  // Optimistic update — rollback on error. Backend logs to teacher_consents.
+  const handleToggleDocumentConsent = useCallback(async (docId: string, next: boolean) => {
+    setDocuments(prev => prev.map(d => d.id === docId ? { ...d, consent_for_training: next } : d));
+    try {
+      await kruApi.setDocumentConsent(docId, next);
+    } catch (err) {
+      console.error("[KRU] setDocumentConsent failed, rolling back:", err);
+      setDocuments(prev => prev.map(d => d.id === docId ? { ...d, consent_for_training: !next } : d));
+    }
+  }, []);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([refreshLessonPlans(), refreshDocuments()]);
@@ -970,6 +996,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [scanError, setScanError] = useState<string | null>(null);
   const [scannedMeta, setScannedMeta] = useState<FullScanMetadata | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  // P9: dataset consent + document_id reuse (lesson upload flow)
+  const [datasetConsent, setDatasetConsent] = useState(false);
+  const [scannedDocumentId, setScannedDocumentId] = useState<string | null>(null);
   // Preview fields managed by SmartPreviewPanel component
   const [previewFields, setPreviewFields] = useState<PreviewFields | null>(null);
 
@@ -1008,9 +1037,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setScanning(true);
     setScanError(null);
     try {
-      const res = await kruApi.scanMetadata(file);
+      // P9: pass projectId so backend persists raw doc + returns document_id
+      const res = await kruApi.scanMetadata(file, course?.projectId);
       const meta: FullScanMetadata = res.data;
       setScannedMeta(meta);
+      setScannedDocumentId(meta?.document_id || null);
       setShowPreview(true);
       // Auto-fill plan name if lesson_title, unit_title, or unit_number available
       const autoName = meta?.lesson_title || meta?.unit_title || (meta?.unit_number
@@ -1029,6 +1060,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     } catch (err: any) {
       setScanError(err?.response?.data?.detail || "สแกนไฟล์ไม่สำเร็จ กรุณากรอกข้อมูลเอง");
       setShowPreview(true);
+      setScannedDocumentId(null);
     } finally {
       setScanning(false);
     }
@@ -1078,14 +1110,25 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
 
-      // 3. Upload document
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      formData.append("project_id", projectId);
-      const docRes = await kruApi.uploadDocument(formData);
-      console.log("[ID-VALIDATION] upload lesson plan response documentId=", docRes.data?.id);
-      const documentId = docRes.data?.id;
+      // 3. Upload document — P9: reuse scannedDocumentId if scan-metadata
+      //    already persisted the doc (avoids duplicate upload). Fallback
+      //    to uploadDocument when scan didn't return a document_id.
+      let documentId = scannedDocumentId;
+      if (!documentId) {
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+        formData.append("project_id", projectId);
+        const docRes = await kruApi.uploadDocument(formData);
+        console.log("[ID-VALIDATION] upload lesson plan response documentId=", docRes.data?.id);
+        documentId = docRes.data?.id;
+      }
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
+
+      // P9: send dataset consent if user opted in (non-fatal).
+      if (datasetConsent) {
+        try { await kruApi.setDocumentConsent(documentId, true); }
+        catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
+      }
 
       // 4. Trigger KRU extraction (Wave 2)
       //    Content extraction (objectives, assessments, methods, activities, resources)
@@ -1119,6 +1162,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setSelectedFile(null);
       setShowPreview(false);
       setScannedMeta(null);
+      setScannedDocumentId(null);
+      setDatasetConsent(false);
       setObecSelection({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
       if (fileInputRef.current) fileInputRef.current.value = "";
       // Refresh lesson plans and documents immediately
@@ -1243,14 +1288,25 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
 
-      const formData = new FormData();
-      formData.append("file", examFile);
-      formData.append("project_id", projectId);
-      formData.append("force_new", "true");
-      const docRes = await kruApi.uploadDocument(formData);
-      const documentId = docRes.data?.id;
-      console.log("[ID-VALIDATION] upload exam response documentId=", documentId);
+      // P9: reuse wave2DocumentId if wave2 already uploaded the doc (avoids
+      // duplicate). Fallback to fresh upload when wave2 didn't persist one.
+      let documentId = wave2DocumentId;
+      if (!documentId) {
+        const formData = new FormData();
+        formData.append("file", examFile);
+        formData.append("project_id", projectId);
+        formData.append("force_new", "true");
+        const docRes = await kruApi.uploadDocument(formData);
+        documentId = docRes.data?.id;
+        console.log("[ID-VALIDATION] upload exam response documentId=", documentId);
+      }
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
+
+      // P9: send dataset consent if user opted in (non-fatal).
+      if (examDatasetConsent) {
+        try { await kruApi.setDocumentConsent(documentId, true); }
+        catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
+      }
 
       // Save custom exam name and type to the database
       try {
@@ -1303,6 +1359,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setExamFile(null);
       setExamScanResult(null);
       setExamScanError(null);
+      setWave2DocumentId(null);
+      setExamDatasetConsent(false);
       // Note: Do NOT clear wave2Result here — Wave 2 runs async in background
       setEditedScanFields({});
       setFieldSources({});
@@ -1569,17 +1627,21 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         documentId,
         planRaw?.id
       );
-      const data = res.data as { exam_items: any[]; obec_coverage: any; total_items_extracted: number; saved_to_db?: number; wave_used?: number };
-      
+      const data = res.data as { exam_items: any[]; obec_coverage: any; total_items_extracted: number; saved_to_db?: number; wave_used?: number; document_id?: string };
+
+      // P9: capture document_id from wave2 response for reuse in handleExamUpload
+      if (data.document_id) setWave2DocumentId(data.document_id);
+
       // Diagnostic: Log Wave 2 response
       console.log("[KRU] Wave 2 response received:", {
         exam_items_count: data.exam_items?.length || 0,
         obec_coverage: data.obec_coverage,
         total_items_extracted: data.total_items_extracted,
         saved_to_db: data.saved_to_db,
+        document_id: data.document_id,
         sample_item: data.exam_items?.[0] || null
       });
-      
+
       setWave2Result(data);
       // Update examScanResult with exam_items for the detail modal
       if (examScanResult) {
@@ -1786,6 +1848,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             documents={documents}
             openLpPopup={openLpPopup}
             handleDeleteLessonPlan={handleDeleteLessonPlan}
+            onToggleConsent={handleToggleDocumentConsent}
+            datasetConsent={datasetConsent}
+            setDatasetConsent={setDatasetConsent}
           />
         )}
 
@@ -1843,6 +1908,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             setPreviewQuestions={setPreviewQuestions}
             setEditedMetadata={setEditedMetadata}
             setIsPreviewOpen={setIsPreviewOpen}
+            onToggleConsent={handleToggleDocumentConsent}
+            examDatasetConsent={examDatasetConsent}
+            setExamDatasetConsent={setExamDatasetConsent}
           />
         )}
 
