@@ -269,3 +269,44 @@ async def migrate_to_school_mode(
         "students_migrated": students_migrated,
         "message": "All teachers must import the new school key to continue accessing student data."
     }
+
+
+# ========== KEY MIGRATION LOGS (read-only audit) ==========
+
+@router.get("/key-migration-logs")
+async def list_key_migration_logs(
+    limit: int = 50,
+    current_user: User = Depends(require_role(['admin', 'school_admin'])),
+    db: AsyncSession = Depends(get_db)
+):
+    """List key migration logs for audit purposes (admin/school_admin only).
+
+    Returns the most recent migration logs ordered by created_at DESC.
+    Each entry records: migration type, from/to key type, students migrated,
+    the admin who performed it, and the reason.
+    """
+    # Clamp limit to a safe range
+    limit = max(1, min(limit, 200))
+    result = await db.execute(
+        select(KeyMigrationLog)
+        .order_by(KeyMigrationLog.created_at.desc())
+        .limit(limit)
+    )
+    logs = result.scalars().all()
+    return {
+        "items": [
+            {
+                "id": str(log.id),
+                "school_id": str(log.school_id),
+                "migration_type": log.migration_type,
+                "from_key_type": log.from_key_type,
+                "to_key_type": log.to_key_type,
+                "students_migrated": log.students_migrated,
+                "migrated_by": str(log.migrated_by) if log.migrated_by else None,
+                "reason": log.reason,
+                "created_at": log.created_at.isoformat() if log.created_at else None,
+            }
+            for log in logs
+        ],
+        "total": len(logs),
+    }

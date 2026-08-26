@@ -5,6 +5,7 @@ import { UserTable } from "@/components/UserTable";
 import { TeacherClassroomAssignmentForm } from "@/components/TeacherClassroomAssignmentForm";
 import { SchoolModeSettings } from "@/components/SchoolModeSettings";
 import { postgresApi } from "@/lib/api";
+import { toast } from "@/lib/store/toast-store";
 
 interface User {
   id: string;
@@ -44,7 +45,7 @@ export default function RBACManagementPage() {
       await fetchUsers();
     } catch (err) {
       console.error("Failed to update role:", err);
-      alert("ไม่สามารถเปลี่ยน role ได้");
+      toast.error("เปลี่ยนบทบาทไม่สำเร็จ", "ไม่สามารถเปลี่ยน role ได้");
     }
   };
 

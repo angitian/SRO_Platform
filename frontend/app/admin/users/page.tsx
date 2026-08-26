@@ -15,6 +15,7 @@ import {
   ModalClose,
 } from "@/components/ui/modal";
 import { Plus, Pencil, Trash2, AlertCircle, Users, Eye, EyeOff } from "lucide-react";
+import { toast } from "@/lib/store/toast-store";
 
 interface User {
   id: string;
@@ -35,10 +36,10 @@ interface UserFormData {
 }
 
 const ROLE_LABELS: Record<string, string> = {
-  admin: "Admin",
-  school_admin: "School Admin",
-  teacher: "Teacher",
-  viewer: "Viewer",
+  admin: "ผู้ดูแลระบบ",
+  school_admin: "ผู้ดูแลโรงเรียน",
+  teacher: "ครู",
+  viewer: "ผู้ชม",
 };
 
 const EMPTY_FORM: UserFormData = {
@@ -203,7 +204,7 @@ export default function UsersManagementPage() {
       await fetchUsers();
     } catch (err: any) {
       console.error("Failed to delete user:", err);
-      alert(err.response?.data?.error || err.response?.data?.detail || "ไม่สามารถลบผู้ใช้ได้");
+      toast.error("ลบผู้ใช้ไม่สำเร็จ", err.response?.data?.error || err.response?.data?.detail || "ไม่สามารถลบผู้ใช้ได้");
     }
   };
 
@@ -216,7 +217,7 @@ export default function UsersManagementPage() {
         </div>
         <Button onClick={handleOpenAdd} className="bg-indigo-600 hover:bg-indigo-700">
           <Plus className="w-4 h-4 mr-2" />
-          เพิ่ม User
+          เพิ่มผู้ใช้
         </Button>
       </div>
 
@@ -232,11 +233,11 @@ export default function UsersManagementPage() {
             <thead>
               <tr className="bg-muted/50 border-b border-border">
                 <th className="text-left p-4 font-medium text-muted-foreground">ชื่อ</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Username</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Email</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Role</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">ชื่อผู้ใช้</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">อีเมล</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">บทบาท</th>
                 <th className="text-left p-4 font-medium text-muted-foreground">สถานะ</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">Actions</th>
+                <th className="text-left p-4 font-medium text-muted-foreground">การจัดการ</th>
               </tr>
             </thead>
             <tbody>
@@ -275,7 +276,7 @@ export default function UsersManagementPage() {
                       <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
                         user.is_active ? 'bg-green-100 text-green-700 dark:bg-green-950/60 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                       }`}>
-                        {user.is_active ? 'Active' : 'Inactive'}
+                        {user.is_active ? 'ใช้งาน' : 'ปิดใช้งาน'}
                       </span>
                     </td>
                     <td className="p-4">
@@ -307,7 +308,7 @@ export default function UsersManagementPage() {
       <Modal open={modalOpen} onOpenChange={setModalOpen}>
         <ModalContent>
           <ModalHeader>
-            <ModalTitle>{editingUser ? "แก้ไข User" : "เพิ่ม User"}</ModalTitle>
+            <ModalTitle>{editingUser ? "แก้ไขผู้ใช้" : "เพิ่มผู้ใช้"}</ModalTitle>
             <ModalDescription>
               {editingUser ? "แก้ไขข้อมูลผู้ใช้" : "สร้างผู้ใช้ใหม่"}
             </ModalDescription>
@@ -372,16 +373,16 @@ export default function UsersManagementPage() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-foreground">Role</label>
+              <label className="text-sm font-medium text-foreground">บทบาท</label>
               <select
                 value={formData.role}
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
                 className="w-full h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <option value="admin">Admin</option>
-                <option value="school_admin">School Admin</option>
-                <option value="teacher">Teacher</option>
-                <option value="viewer">Viewer</option>
+                <option value="admin">ผู้ดูแลระบบ</option>
+                <option value="school_admin">ผู้ดูแลโรงเรียน</option>
+                <option value="teacher">ครู</option>
+                <option value="viewer">ผู้ชม</option>
               </select>
             </div>
 

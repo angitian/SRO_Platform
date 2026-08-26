@@ -45,6 +45,18 @@ interface ConsentLog {
   created_at: string;
 }
 
+interface KeyMigrationLog {
+  id: string;
+  school_id: string;
+  migration_type: string | null;
+  from_key_type: string | null;
+  to_key_type: string | null;
+  students_migrated: number | null;
+  migrated_by: string | null;
+  reason: string | null;
+  created_at: string | null;
+}
+
 // ── Component ────────────────────────────────────────────────────────────────
 export default function UsageAuditPage() {
   const userRole = useAuthStore((state) => state.user?.role);
@@ -52,6 +64,7 @@ export default function UsageAuditPage() {
 
   const [llmSummary, setLlmSummary] = useState<LLMUsageSummary | null>(null);
   const [consentLogs, setConsentLogs] = useState<ConsentLog[]>([]);
+  const [keyMigrationLogs, setKeyMigrationLogs] = useState<KeyMigrationLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [days, setDays] = useState(30);
@@ -60,9 +73,10 @@ export default function UsageAuditPage() {
     setLoading(true);
     setError(null);
     try {
-      const [llmRes, consentRes] = await Promise.allSettled([
+      const [llmRes, consentRes, keyMigRes] = await Promise.allSettled([
         postgresApi.get("/kru/llm-usage-summary", { params: { days } }),
         postgresApi.get("/teacher-consents", { params: { limit: 50 } }),
+        postgresApi.get("/encryption/key-migration-logs", { params: { limit: 50 } }),
       ]);
 
       if (llmRes.status === "fulfilled") {
@@ -72,17 +86,21 @@ export default function UsageAuditPage() {
         const items = (consentRes.value as any)?.data?.items || (consentRes.value as any)?.data || [];
         setConsentLogs(items);
       }
+      if (keyMigRes.status === "fulfilled") {
+        const items = (keyMigRes.value as any)?.data?.items || [];
+        setKeyMigrationLogs(items);
+      }
 
       // Surface rejected promises — allSettled doesn't throw
-      const rejected = [llmRes, consentRes].filter(
+      const rejected = [llmRes, consentRes, keyMigRes].filter(
         (r) => r.status === "rejected"
       ) as Array<{ status: "rejected"; reason: any }>;
-      if (rejected.length === 2) {
-        const err = rejected[0].reason;
+      if (rejected.length === 3) {
+        const err = rejected[0]?.reason;
         setError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
         showApiErrorToast(err);
       } else if (rejected.length > 0) {
-        showApiErrorToast(rejected[0].reason);
+        showApiErrorToast(rejected[0]?.reason);
       }
     } catch (err: any) {
       setError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
@@ -320,15 +338,45 @@ export default function UsageAuditPage() {
               )}
             </section>
 
-            {/* Key Migration Logs placeholder */}
+            {/* Key Migration Logs */}
             <section className="mb-8">
-              <h2 className="text-lg font-bold text-foreground mb-3">Key Migration Logs</h2>
-              <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-6 text-center">
-                <p className="text-sm text-amber-700 dark:text-amber-300">
-                  � ประวัติการเปลี่ยนแปลงกุญแจเข้ารหัสจะแสดงที่นี่ —
-                  ต้องมี API endpoint สำหรับดึง key_migration_logs
-                </p>
-              </div>
+              <h2 className="text-lg font-bold text-foreground mb-3">ประวัติการเปลี่ยนแปลงกุญแจเข้ารหัส</h2>
+              {keyMigrationLogs.length === 0 ? (
+                <div className="bg-muted/30 border border-border rounded-xl p-6 text-center text-sm text-muted-foreground">
+                  ยังไม่มีประวัติการ migrate กุญแจเข้ารหัส
+                </div>
+              ) : (
+                <div className="bg-card border border-border rounded-xl overflow-hidden">
+                  <table className="w-full text-sm" role="table">
+                    <thead className="bg-muted/50">
+                      <tr>
+                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เวลา</th>
+                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">ประเภท</th>
+                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">จาก → ไป</th>
+                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">นักเรียนที่ migrate</th>
+                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เหตุผล</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {keyMigrationLogs.slice(0, 30).map((log) => (
+                        <tr key={log.id} className="border-t border-border">
+                          <td className="p-3 text-muted-foreground">
+                            {log.created_at ? new Date(log.created_at).toLocaleString('th-TH') : '—'}
+                          </td>
+                          <td className="p-3 font-medium text-foreground">{log.migration_type || "—"}</td>
+                          <td className="p-3 text-foreground">
+                            {log.from_key_type || "—"} → {log.to_key_type || "—"}
+                          </td>
+                          <td className="p-3 text-right text-foreground">
+                            {log.students_migrated?.toLocaleString() ?? "—"}
+                          </td>
+                          <td className="p-3 text-muted-foreground">{log.reason || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           </>
         )}
