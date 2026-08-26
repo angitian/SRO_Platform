@@ -62,7 +62,7 @@ const config: Config = {
       },
       fontSize: {
         "3xs": "calc(0.5625rem * var(--text-scale, 1))",
-        xxs: "calc(0.625rem * var(--text-scale, 1))",
+        xxs: "calc(0.6875rem * var(--text-scale, 1))",
         "xs-minus": "calc(0.6875rem * var(--text-scale, 1))",
         xs: "calc(0.75rem * var(--text-scale, 1))",
         "sm-minus": "calc(0.8125rem * var(--text-scale, 1))",

@@ -94,15 +94,21 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
   if (!examDetailId) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => { setExamDetailId(null); setExamDetailData(null); }}>
+    <div
+      className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+      onClick={() => { setExamDetailId(null); setExamDetailData(null); }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="exam-detail-title"
+    >
       <div className="bg-card rounded-2xl shadow-2xl w-full max-w-5xl mx-4 max-h-[90vh] overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
         <div className="p-6 pb-0 shrink-0">
           <div className="flex items-center justify-between mb-5">
-            <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-              <FileText className="w-5 h-5 text-muted-foreground" />
+            <h2 id="exam-detail-title" className="text-base font-bold text-foreground flex items-center gap-2">
+              <FileText className="w-5 h-5 text-muted-foreground" aria-hidden />
               ตรวจสอบ/แก้ไขข้อสอบ
             </h2>
-            <button onClick={() => { setExamDetailId(null); setExamDetailData(null); }} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" /></button>
+            <button onClick={() => { setExamDetailId(null); setExamDetailData(null); }} className="text-muted-foreground hover:text-foreground" aria-label="ปิดหน้าต่าง"><X className="w-5 h-5" /></button>
           </div>
         </div>
 

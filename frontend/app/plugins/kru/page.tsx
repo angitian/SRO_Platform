@@ -9,6 +9,7 @@ import { OBECTools } from "@/components/kru/obec-tools";
 import { TelemetryCounters } from "@/components/kru/telemetry-counters";
 import { ActionCards } from "@/components/kru/action-cards";
 import { NewCourseModal } from "@/components/kru/new-course-modal";
+import { PendingTasks } from "@/components/kru/pending-tasks";
 
 interface Course {
   id: string;
@@ -79,6 +80,9 @@ export default function KRUPage() {
 
         {/* 1. Stat Summary Cards */}
         <TelemetryCounters courses={courses} loading={coursesLoading} />
+
+        {/* 1.5. Pending Tasks — "งานค้างของฉัน" (R3) */}
+        <PendingTasks />
 
         {/* Error Banner */}
         {coursesError && (

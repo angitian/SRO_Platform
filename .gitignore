@@ -103,6 +103,9 @@ backend/test_output.txt
 # OBEC backups
 obec/backup/
 
+# Backend runtime state (snapshots, backups, states.json)
+backend/data/state/
+
 # Test files and directories
 #tests/
 __tests__/

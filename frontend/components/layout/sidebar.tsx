@@ -32,8 +32,15 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
+import { useAuthStore } from "@/lib/store/auth-store";
 import { kruApi } from "@/lib/kru-api";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
+
+// Roles permitted to access admin surfaces (user/key/curriculum/RBAC management
+// + executive dashboard). Teachers and viewers never see these nav items.
+const ADMIN_ROLES = new Set(["admin", "school_admin"]);
+const isAdminRole = (role: string | undefined | null): boolean =>
+  !!role && ADMIN_ROLES.has(role);
 
 const DEFAULT_NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -41,9 +48,16 @@ const DEFAULT_NAV = [
   { href: "/documents", label: "Documents", icon: FolderOpen },
   { href: "/analysis", label: "Analysis", icon: FileText },
   { href: "/agents", label: "Agents", icon: Users },
-  { href: "/admin/key-management", label: "Key Management", icon: Shield },
-  { href: "/admin/users", label: "User Management", icon: User },
   { href: "/settings", label: "Settings", icon: Settings },
+];
+
+// Admin-only nav items shown on the home/workspace-selector screen.
+// Gate by role so teachers/viewers never see user/key/curriculum management.
+const ADMIN_NAV = [
+  { href: "/admin/users", label: "User Management", icon: User },
+  { href: "/admin/key-management", label: "Key Management", icon: Shield },
+  { href: "/admin/curriculum-import", label: "Curriculum Import", icon: BookOpen },
+  { href: "/admin/rbac-management", label: "RBAC Management", icon: Shield },
 ];
 
 const PAPER_NAV = [
@@ -166,6 +180,11 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
   const { systemScale } = useFontSize();
   const parentSize = { normal: "text-xs", large: "text-sm", extra: "text-base" }[systemScale];
   const subSize = { normal: "text-xs-minus", large: "text-sm-minus", extra: "text-sm" }[systemScale];
+
+  // Role-based gating for admin surfaces (Key/User/Curriculum/RBAC management +
+  // Executive dashboard). Falls back to false when the user is not yet loaded.
+  const userRole = useAuthStore((state) => state.user?.role);
+  const canAdmin = isAdminRole(userRole);
 
   const [collapsed, setCollapsed] = useState(false);
   const [sroHubOpen, setSroHubOpen] = useState(false);
@@ -707,31 +726,105 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                   )}
                 </div>
 
-                {/* ── Security: Key Management ── */}
-                {!collapsed && (
+                {/* ── Security: Key Management (admin/school_admin only) ── */}
+                {!collapsed && canAdmin && (
                   <div className="border-t border-border/50 mt-2 pt-2" />
                 )}
-                <Link
-                  href="/admin/key-management"
-                  title={collapsed ? "จัดการ Encryption Keys" : undefined}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                    collapsed ? "justify-center" : "",
-                    pathname === "/admin/key-management"
-                      ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
-                      : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  <Shield className="h-4 w-4 flex-shrink-0" />
-                  {!collapsed && (
-                    <span className="leading-tight text-left">
-                      🔐 จัดการ Encryption Keys
-                      <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
-                        Security
-                      </span>
-                    </span>
-                  )}
-                </Link>
+                {canAdmin && (
+                  <>
+                    {/* Executive dashboard — school-wide aggregate view for B2B */}
+                    <Link
+                      href="/plugins/kru/executive"
+                      title={collapsed ? "ภาพรวมโรงเรียน" : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                        collapsed ? "justify-center" : "",
+                        pathname === "/plugins/kru/executive"
+                          ? "bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border-l-[3px] border-violet-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <BarChart2 className="h-4 w-4 flex-shrink-0" />
+                      {!collapsed && (
+                        <span className="leading-tight text-left">
+                          🏛️ ภาพรวมโรงเรียน
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                            Executive Dashboard
+                          </span>
+                        </span>
+                      )}
+                    </Link>
+
+                    {/* Usage & audit logs — admin monitoring of LLM cost / consent / activity */}
+                    <Link
+                      href="/admin/usage"
+                      title={collapsed ? "การใช้งานและ Log" : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                        collapsed ? "justify-center" : "",
+                        pathname === "/admin/usage"
+                          ? "bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-l-[3px] border-sky-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <Database className="h-4 w-4 flex-shrink-0" />
+                      {!collapsed && (
+                        <span className="leading-tight text-left">
+                          📈 การใช้งานและ Log
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                            Usage &amp; Audit
+                          </span>
+                        </span>
+                      )}
+                    </Link>
+
+                    {/* User management — admin only */}
+                    <Link
+                      href="/admin/users"
+                      title={collapsed ? "จัดการผู้ใช้" : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                        collapsed ? "justify-center" : "",
+                        pathname === "/admin/users"
+                          ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-l-[3px] border-emerald-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <UserRound className="h-4 w-4 flex-shrink-0" />
+                      {!collapsed && (
+                        <span className="leading-tight text-left">
+                          👤 จัดการผู้ใช้
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                            User Management
+                          </span>
+                        </span>
+                      )}
+                    </Link>
+
+                    {/* Encryption key management — admin/school_admin */}
+                    <Link
+                      href="/admin/key-management"
+                      title={collapsed ? "จัดการ Encryption Keys" : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                        collapsed ? "justify-center" : "",
+                        pathname === "/admin/key-management"
+                          ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <Shield className="h-4 w-4 flex-shrink-0" />
+                      {!collapsed && (
+                        <span className="leading-tight text-left">
+                          🔐 จัดการ Encryption Keys
+                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                            Security
+                          </span>
+                        </span>
+                      )}
+                    </Link>
+                  </>
+                )}
               </>
             ) : activePlugin === "paper" ? (
               /* PAPER Plugin Navigation */
@@ -873,6 +966,40 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                 </Link>
               );
             })}
+
+            {/* Admin section — role-gated (admin/school_admin only).
+                Teachers and viewers never see user/key/curriculum management. */}
+            {canAdmin && (
+              <>
+                {!collapsed && (
+                  <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
+                    Administration
+                  </p>
+                )}
+                {ADMIN_NAV.map((item) => {
+                  const Icon = item.icon;
+                  const isActive =
+                    pathname === item.href || pathname.startsWith(item.href + "/");
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      title={collapsed ? item.label : undefined}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                        collapsed ? "justify-center" : "",
+                        isActive
+                          ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
+                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <Icon className="h-4.5 w-4.5 flex-shrink-0" />
+                      {!collapsed && <span>{item.label}</span>}
+                    </Link>
+                  );
+                })}
+              </>
+            )}
           </>
         )}
       </nav>

@@ -10,10 +10,17 @@ interface WorkspaceTabsProps {
 export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
   return (
     <div className="bg-card rounded-xl border border-border shadow-sm p-2 mb-4">
-      <div className="flex gap-2">
+      {/* Horizontal scroll on mobile, flex on desktop */}
+      <div
+        className="flex gap-2 overflow-x-auto md:overflow-visible scrollbar-thin"
+        role="tablist"
+        aria-label="เครื่องมือพื้นที่ทำงาน"
+      >
         <button
           onClick={() => onTabChange('upload_lesson')}
-          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+          role="tab"
+          aria-selected={activeTab === 'upload_lesson'}
+          className={`flex-shrink-0 md:flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-4 md:px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] whitespace-nowrap ${
             activeTab === 'upload_lesson'
               ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-md'
               : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'
@@ -24,7 +31,9 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         </button>
         <button
           onClick={() => onTabChange('assessment')}
-          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+          role="tab"
+          aria-selected={activeTab === 'assessment'}
+          className={`flex-shrink-0 md:flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-4 md:px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] whitespace-nowrap ${
             activeTab === 'assessment'
               ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md'
               : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'
@@ -35,7 +44,9 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         </button>
         <button
           onClick={() => onTabChange('answer_key')}
-          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+          role="tab"
+          aria-selected={activeTab === 'answer_key'}
+          className={`flex-shrink-0 md:flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-4 md:px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] whitespace-nowrap ${
             activeTab === 'answer_key'
               ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-md'
               : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'
@@ -46,7 +57,9 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         </button>
         <button
           onClick={() => onTabChange('performance')}
-          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+          role="tab"
+          aria-selected={activeTab === 'performance'}
+          className={`flex-shrink-0 md:flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-4 md:px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] whitespace-nowrap ${
             activeTab === 'performance'
               ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md'
               : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'
@@ -57,7 +70,9 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
         </button>
         <button
           onClick={() => onTabChange('analytics')}
-          className={`flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] ${
+          role="tab"
+          aria-selected={activeTab === 'analytics'}
+          className={`flex-shrink-0 md:flex-1 flex items-center justify-center gap-2 text-sm font-semibold px-4 md:px-5 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] active:scale-[0.99] whitespace-nowrap ${
             activeTab === 'analytics'
               ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white shadow-md'
               : 'bg-muted hover:bg-accent text-muted-foreground hover:text-foreground'

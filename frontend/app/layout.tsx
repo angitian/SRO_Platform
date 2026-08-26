@@ -11,6 +11,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { GoogleAuthProvider } from "@/components/providers/google-auth-provider";
 import SessionTimeoutWarning from "@/components/SessionTimeoutWarning";
 import { SentryErrorBoundary } from "@/components/sentry-error-boundary";
+import { ToastProvider } from "@/components/shared/toast-provider";
 
 const prompt = Prompt({
   subsets: ["latin", "thai"],
@@ -55,6 +56,7 @@ export default function RootLayout({
               </GoogleAuthProvider>
             </FontSizeProvider>
           </LocaleProvider>
+          <ToastProvider />
           <WebVitalsReporter />
           <ServiceWorkerRegister />
           <SessionTimeoutWarning />

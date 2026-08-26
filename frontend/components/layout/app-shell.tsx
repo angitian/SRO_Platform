@@ -15,11 +15,15 @@ import {
   LogOut,
   Settings,
   Shield,
+  Menu,
+  X,
 } from "lucide-react";
 import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
 import { postgresApi } from "@/lib/api";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
 import { useUIStore } from "@/lib/store/ui-store";
+import { useLocale } from "@/lib/i18n/locale-provider";
+import { localeNames } from "@/lib/i18n/config";
 
 const PUBLIC_ROUTES = ["/login", "/register"];
 
@@ -72,6 +76,7 @@ function AppHeader() {
   const { systemScale, setSystemScale, contentScale, setContentScale } = useFontSize();
   const [fontMenuOpen, setFontMenuOpen] = useState(false);
   const { theme: storedTheme, setTheme: setStoredTheme } = useUIStore();
+  const { locale, setLocale } = useLocale();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [userName, setUserName] = useState("User");
   const [showProfileAlert, setShowProfileAlert] = useState(false);
@@ -170,6 +175,18 @@ function AppHeader() {
 
       {/* Actions */}
       <div className="flex items-center gap-2">
+        {/* Locale switcher — TH/EN toggle */}
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setLocale(locale === "th" ? "en" : "th")}
+          aria-label={`Switch to ${locale === "th" ? "English" : "Thai"}`}
+          title={`สลับภาษา / Switch language`}
+          className="text-xs font-medium text-muted-foreground hover:text-foreground"
+        >
+          {locale === "th" ? "ไทย" : "EN"}
+        </Button>
+
         <Button variant="ghost" size="icon" aria-label="Notifications">
           <Bell className="h-4 w-4" />
         </Button>
@@ -337,12 +354,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const isPublic = PUBLIC_ROUTES.includes(pathname);
   const { systemScaleValue } = useFontSize();
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   useEffect(() => {
     if (!isPublic && !isAuthenticated()) {
       router.replace("/login");
     }
   }, [isPublic, router]);
+
+  // Close mobile sidebar on route change
+  useEffect(() => {
+    setMobileSidebarOpen(false);
+  }, [pathname]);
 
   if (isPublic) {
     return <>{children}</>;
@@ -353,10 +376,53 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       className="flex h-screen overflow-hidden bg-muted/30"
       style={{ "--text-scale": systemScaleValue } as React.CSSProperties}
     >
-      <Sidebar />
+      {/* Desktop sidebar — always visible on md+ */}
+      <div className="hidden md:flex">
+        <Sidebar />
+      </div>
+
+      {/* Mobile sidebar drawer — overlay on < md */}
+      {mobileSidebarOpen && (
+        <>
+          <div
+            className="fixed inset-0 bg-black/50 z-40 md:hidden"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="fixed inset-y-0 left-0 z-50 md:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="เมนูนำทาง"
+          >
+            <div className="relative h-full">
+              <Sidebar />
+              <button
+                onClick={() => setMobileSidebarOpen(false)}
+                className="absolute top-2 right-2 z-10 rounded-lg p-1.5 bg-background border border-border text-muted-foreground hover:text-foreground"
+                aria-label="ปิดเมนู"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Mobile menu button — visible only on < md */}
+        <div className="md:hidden flex items-center gap-2 px-4 py-2 border-b border-border bg-background">
+          <button
+            onClick={() => setMobileSidebarOpen(true)}
+            className="rounded-lg p-2 hover:bg-accent text-foreground"
+            aria-label="เปิดเมนูนำทาง"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="text-sm font-medium text-foreground">SRO Platform</span>
+        </div>
         <AppHeader />
-        <main className="flex-1 overflow-y-auto p-6">{children}</main>
+        <main className="flex-1 overflow-y-auto p-4 md:p-6">{children}</main>
         <Footer />
       </div>
     </div>

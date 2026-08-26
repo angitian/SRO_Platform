@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { FileText, X } from "lucide-react";
+import { FileText } from "lucide-react";
+import { AccessibleModal } from "@/components/accessibility/accessible-modal";
 
 interface UploadedFile {
   id: string;
@@ -43,22 +44,21 @@ export interface PopupModalProps {
 export function PopupModal(props: PopupModalProps) {
   const { popupItem, popupType, course, lessonPlans, documents, closePopup, getStatusBadge } = props;
 
-  if (!popupItem) return null;
+  const title =
+    popupType === "plan" ? "รายละเอียดแผนการสอน" :
+    popupType === "exam" ? "รายละเอียดข้อสอบ" :
+    "รายละเอียดคะแนนสอบ";
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={closePopup}>
-      <div className="bg-card rounded-2xl shadow-2xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-        <div className="p-6">
-          <div className="flex items-center justify-between mb-5">
-            <h2 className="text-base font-bold text-foreground flex items-center gap-2">
-              <FileText className="w-5 h-5 text-muted-foreground" />
-              {popupType === "plan" ? "รายละเอียดแผนการสอน" : popupType === "exam" ? "รายละเอียดข้อสอบ" : "รายละเอียดคะแนนสอบ"}
-            </h2>
-            <button onClick={closePopup} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" /></button>
-          </div>
-
+    <AccessibleModal
+      open={!!popupItem}
+      onOpenChange={(open) => { if (!open) closePopup(); }}
+      title={title}
+    >
+      {popupItem && (
+        <div className="space-y-4">
           {/* File info */}
-          <div className="bg-muted/30 rounded-xl p-4 mb-4 space-y-2">
+          <div className="bg-muted/30 rounded-xl p-4 space-y-2">
             <div className="flex justify-between text-sm"><span className="text-muted-foreground">ชื่อไฟล์</span><span className="font-medium text-foreground">{popupItem.examName || popupItem.filename}</span></div>
             <div className="flex justify-between text-sm"><span className="text-muted-foreground">อัพโหลดเมื่อ</span><span className="font-medium text-foreground">{popupItem.uploadTime}</span></div>
             <div className="flex justify-between text-sm"><span className="text-muted-foreground">ผู้บันทึก</span><span className="font-medium text-foreground">{popupItem.uploader}</span></div>
@@ -71,18 +71,18 @@ export function PopupModal(props: PopupModalProps) {
             {popupType === "plan" && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ชื่อแผนการสอน</label>
-                  <input type="text" defaultValue={popupItem.planName} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400" />
+                  <label htmlFor="popup-plan-name" className="block text-xs font-medium text-muted-foreground mb-1">ชื่อแผนการสอน</label>
+                  <input id="popup-plan-name" type="text" defaultValue={popupItem.planName} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">สัปดาห์ที่</label>
-                  <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
+                  <label htmlFor="popup-plan-week" className="block text-xs font-medium text-muted-foreground mb-1">สัปดาห์ที่</label>
+                  <select id="popup-plan-week" className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
                     {[1,2,3,4,5,6,7,8,9,10].map(w => <option key={w}>สัปดาห์ที่ {w}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
-                  <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
+                  <label htmlFor="popup-plan-room" className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
+                  <select id="popup-plan-room" className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400">
                     <option>{course.grade}/1</option>
                   </select>
                 </div>
@@ -91,12 +91,12 @@ export function PopupModal(props: PopupModalProps) {
             {popupType === "exam" && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ชื่อชุดข้อสอบ</label>
-                  <input type="text" defaultValue={popupItem.examName || popupItem.filename.replace(".pdf","").replace(".docx","")} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
+                  <label htmlFor="popup-exam-name" className="block text-xs font-medium text-muted-foreground mb-1">ชื่อชุดข้อสอบ</label>
+                  <input id="popup-exam-name" type="text" defaultValue={popupItem.examName || popupItem.filename.replace(".pdf","").replace(".docx","")} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ประเภทการสอบ</label>
-                  <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                  <label htmlFor="popup-exam-type" className="block text-xs font-medium text-muted-foreground mb-1">ประเภทการสอบ</label>
+                  <select id="popup-exam-type" className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
                     <option>สอบปลายภาค</option>
                     <option>สอบกลางภาค</option>
                     <option>สอบย่อย</option>
@@ -105,7 +105,7 @@ export function PopupModal(props: PopupModalProps) {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">แผนการสอนที่ผูกไว้</label>
+                  <span className="block text-xs font-medium text-muted-foreground mb-1">แผนการสอนที่ผูกไว้</span>
                   <div className="flex flex-wrap gap-1.5">
                     {(popupItem.linkedPlanIds || []).map((pid: string) => {
                       const plan = lessonPlans.find((p: LessonPlan) => p.id === pid);
@@ -118,18 +118,18 @@ export function PopupModal(props: PopupModalProps) {
             {popupType === "score" && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ชื่อชุดคะแนน</label>
-                  <input type="text" defaultValue={popupItem.scoreName} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
+                  <label htmlFor="popup-score-name" className="block text-xs font-medium text-muted-foreground mb-1">ชื่อชุดคะแนน</label>
+                  <input id="popup-score-name" type="text" defaultValue={popupItem.scoreName} className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
-                  <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400">
+                  <label htmlFor="popup-score-room" className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
+                  <select id="popup-score-room" className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400">
                     <option>{popupItem.className}</option>
                     <option>{course.grade}/2</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-muted-foreground mb-1">ข้อสอบที่ผูกไว้</label>
+                  <span className="block text-xs font-medium text-muted-foreground mb-1">ข้อสอบที่ผูกไว้</span>
                   <div className="flex flex-wrap gap-1.5">
                     {(popupItem.linkedExamIds || []).map((eid: string) => {
                       const exam = documents.find((e: any) => e.id === eid);
@@ -142,7 +142,7 @@ export function PopupModal(props: PopupModalProps) {
           </div>
 
           {/* Action buttons */}
-          <div className="flex gap-3 mt-5">
+          <div className="flex gap-3">
             <button onClick={closePopup} className="flex-1 bg-muted hover:bg-accent text-muted-foreground font-semibold text-sm py-2.5 rounded-xl transition-all">
               ปิด
             </button>
@@ -154,7 +154,7 @@ export function PopupModal(props: PopupModalProps) {
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      )}
+    </AccessibleModal>
   );
 }

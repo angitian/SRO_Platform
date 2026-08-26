@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KRU Phase 2 — Board Mockup</title>
+<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+<style>
+  * { font-family: 'Prompt', 'Sarabun', system-ui, sans-serif; }
+  body { background: #f8fafc; }
+  .board-col { min-width: 280px; }
+  .card { cursor: grab; transition: all 0.2s; }
+  .card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.1); transform: translateY(-1px); }
+  .card.dragging { opacity: 0.5; }
+  .batch-selected { outline: 2px solid #6366f1; outline-offset: 2px; }
+  .ai-debate-card { background: linear-gradient(135deg, #ede9fe 0%, #ddd6fe 100%); border: 1px solid #c4b5fd; }
+  .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+</style>
+</head>
+<body class="text-slate-800">
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+  TOP MENU — 4 หมวดใหญ่ (Phase 2 IA)
+  พื้นที่ทำงาน | คลังเอกสาร | เครื่องมือ AI | รายงาน
+═══════════════════════════════════════════════════════════════════════════ -->
+<header class="bg-white border-b border-slate-200 px-4 py-2 flex items-center justify-between sticky top-0 z-30">
+  <div class="flex items-center gap-6">
+    <!-- Logo -->
+    <div class="flex items-center gap-2">
+      <div class="w-8 h-8 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg flex items-center justify-center text-white font-bold text-sm">K</div>
+      <span class="font-bold text-slate-800">KRU Platform</span>
+    </div>
+    <!-- Top menu -->
+    <nav class="flex items-center gap-1" role="menubar">
+      <button class="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 font-medium text-sm" role="menuitem">
+        📋 พื้นที่ทำงาน
+      </button>
+      <button class="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 font-medium text-sm" role="menuitem">
+        📚 คลังเอกสาร
+      </button>
+      <button class="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 font-medium text-sm" role="menuitem">
+        🤖 เครื่องมือ AI
+      </button>
+      <button class="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-slate-100 font-medium text-sm" role="menuitem">
+        📊 รายงาน
+      </button>
+    </nav>
+  </div>
+  <!-- Right actions -->
+  <div class="flex items-center gap-2">
+    <button class="text-sm text-slate-600 hover:text-slate-800 px-2 py-1" title="สลับภาษา">TH/EN</button>
+    <button class="text-slate-500 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-100" title="การแจ้งเตือน">🔔</button>
+    <div class="w-7 h-7 bg-indigo-500 rounded-full text-white text-xs flex items-center justify-center font-medium">คร</div>
+  </div>
+</header>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+  MAIN LAYOUT — Sidebar (context) + Board (canvas)
+═══════════════════════════════════════════════════════════════════════════ -->
+<div class="flex h-screen overflow-hidden">
+
+  <!-- ── Context Sidebar ── -->
+  <aside class="w-56 bg-white border-r border-slate-200 flex flex-col overflow-y-auto scrollbar-thin">
+    <!-- Course context selector -->
+    <div class="p-3 border-b border-slate-100">
+      <label class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">วิชา</label>
+      <select class="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
+        <option>คณิตศาสตร์ ม.1</option>
+        <option>วิทยาศาสตร์ ม.2</option>
+        <option>ภาษาไทย ป.6</option>
+      </select>
+    </div>
+
+    <!-- Board types -->
+    <div class="p-3 border-b border-slate-100">
+      <label class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">ประเภทบอร์ด</label>
+      <nav class="space-y-0.5">
+        <button class="w-full text-left px-2.5 py-2 rounded-lg bg-indigo-50 text-indigo-700 text-sm font-medium">
+          📋 แผนการสอน
+        </button>
+        <button class="w-full text-left px-2.5 py-2 rounded-lg text-slate-600 hover:bg-slate-100 text-sm">
+          📝 ชุดข้อสอบ
+        </button>
+        <button class="w-full text-left px-2.5 py-2 rounded-lg text-slate-600 hover:bg-slate-100 text-sm">
+          🎓 สื่อการสอน
+        </button>
+        <button class="w-full text-left px-2.5 py-2 rounded-lg text-slate-600 hover:bg-slate-100 text-sm">
+          📄 เอกสาร
+        </button>
+      </nav>
+    </div>
+
+    <!-- Filters -->
+    <div class="p-3 border-b border-slate-100">
+      <label class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">ตัวกรอง</label>
+      <div class="space-y-2">
+        <select class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
+          <option>ภาคเรียนที่ 1</option>
+          <option>ภาคเรียนที่ 2</option>
+        </select>
+        <select class="w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
+          <option>ทุกห้อง</option>
+          <option>ม.1/1</option>
+          <option>ม.1/2</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Batch operations -->
+    <div class="p-3 mt-auto border-t border-slate-100">
+      <div class="text-xs text-slate-500 mb-2">
+        <strong>3</strong> การ์ดเลือกแล้ว
+      </div>
+      <div class="space-y-1">
+        <button class="w-full text-xs bg-indigo-600 text-white rounded-lg py-1.5 hover:bg-indigo-700">
+          ✅ ยืนยันหลายรายการ
+        </button>
+        <button class="w-full text-xs bg-slate-100 text-slate-600 rounded-lg py-1.5 hover:bg-slate-200">
+          🗑️ ลบหลายรายการ
+        </button>
+        <button class="w-full text-xs text-slate-500 hover:text-slate-700 py-1">
+          ยกเลิกการเลือก
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ── Board Canvas ── -->
+  <main class="flex-1 overflow-x-auto overflow-y-hidden scrollbar-thin">
+    <!-- Board header -->
+    <div class="px-6 py-3 border-b border-slate-200 bg-white flex items-center justify-between">
+      <div>
+        <h1 class="text-lg font-bold text-slate-800">📋 แผนการสอน — คณิตศาสตร์ ม.1</h1>
+        <p class="text-xs text-slate-500">ภาคเรียนที่ 1 · ปีการศึกษา 2568 · ลากการ์ดเพื่อเปลี่ยนสถานะ</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button class="text-sm bg-indigo-600 text-white rounded-lg px-3 py-1.5 hover:bg-indigo-700">
+          + สร้างการ์ดใหม่
+        </button>
+        <button class="text-sm border border-slate-200 text-slate-600 rounded-lg px-3 py-1.5 hover:bg-slate-50">
+          🤖 เปิด AI Debate
+        </button>
+      </div>
+    </div>
+
+    <!-- Kanban columns -->
+    <div class="flex gap-4 p-6 h-full overflow-x-auto scrollbar-thin">
+
+      <!-- Column 1: วางแผน -->
+      <div class="board-col flex-1 bg-slate-100 rounded-xl p-3 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm text-slate-700">📌 วางแผน</h3>
+          <span class="text-xs text-slate-400 bg-white px-2 py-0.5 rounded-full">3</span>
+        </div>
+        <div class="space-y-2 flex-1 overflow-y-auto scrollbar-thin">
+          <!-- Card -->
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-slate-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 1</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">เส้นจำนวนและการบวก</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค1.1, ค1.2</p>
+            <div class="flex items-center gap-1 mt-2">
+              <span class="text-xs text-amber-600">⚠️ รอ OBEC match</span>
+            </div>
+          </div>
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-slate-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 2</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">การลบจำนวนนับ</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค1.3</p>
+          </div>
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-slate-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 3</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">การคูณพื้นฐาน</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค2.1</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Column 2: สร้าง -->
+      <div class="board-col flex-1 bg-blue-50 rounded-xl p-3 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm text-blue-700">✍️ กำลังสร้าง</h3>
+          <span class="text-xs text-blue-400 bg-white px-2 py-0.5 rounded-full">2</span>
+        </div>
+        <div class="space-y-2 flex-1 overflow-y-auto scrollbar-thin">
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-blue-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 4</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">การหารพื้นฐาน</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค2.2</p>
+            <div class="flex items-center gap-1 mt-2">
+              <span class="text-xs text-blue-600">🤖 AI กำลังสกัด...</span>
+            </div>
+          </div>
+          <!-- AI Debate card -->
+          <div class="card ai-debate-card rounded-lg p-3 shadow-sm">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-purple-600 text-white px-2 py-0.5 rounded-full">🤖 AI Debate</span>
+              <span class="text-xs text-purple-600 font-medium">2 ความเห็น</span>
+            </div>
+            <p class="text-sm font-medium text-purple-900 mb-1">การวัดมุม (AI เสนอ)</p>
+            <p class="text-xs text-purple-700 mb-2">AI เสนอให้เพิ่มแผนเรื่องมุม พื้นที่สามเหลี่ยม — รอครูตัดสินใจ</p>
+            <div class="flex items-center gap-1.5">
+              <button class="text-xs bg-purple-600 text-white rounded-lg px-2 py-1">ยอมรับ</button>
+              <button class="text-xs bg-white text-purple-600 border border-purple-300 rounded-lg px-2 py-1">ปฏิเสธ</button>
+              <button class="text-xs text-purple-600 hover:underline ml-1">ดูวิวาทะ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Column 3: ตรวจสอบ -->
+      <div class="board-col flex-1 bg-amber-50 rounded-xl p-3 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm text-amber-700">🔍 รอตรวจสอบ</h3>
+          <span class="text-xs text-amber-400 bg-white px-2 py-0.5 rounded-full">2</span>
+        </div>
+        <div class="space-y-2 flex-1 overflow-y-auto scrollbar-thin">
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-amber-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 5</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">เศษส่วนพื้นฐาน</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค3.1, ค3.2</p>
+            <div class="flex items-center gap-1 mt-2">
+              <span class="text-xs text-emerald-600">✅ OBEC ตรง 100%</span>
+            </div>
+          </div>
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-amber-200" onclick="this.classList.toggle('batch-selected')">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 6</span>
+              <input type="checkbox" class="batch-checkbox mt-0.5" onchange="updateBatchCount()">
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">ทศนิยม</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค3.3</p>
+            <div class="flex items-center gap-1 mt-2">
+              <span class="text-xs text-amber-600">⚠️ OBEC ตรง 60%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Column 4: เสร็จสิ้น -->
+      <div class="board-col flex-1 bg-emerald-50 rounded-xl p-3 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm text-emerald-700">✅ เสร็จสิ้น</h3>
+          <span class="text-xs text-emerald-400 bg-white px-2 py-0.5 rounded-full">4</span>
+        </div>
+        <div class="space-y-2 flex-1 overflow-y-auto scrollbar-thin">
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-emerald-200 opacity-80">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 7</span>
+              <span class="text-xs text-emerald-600">✓ ยืนยันแล้ว</span>
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">ร้อยละและการปัดเศษ</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค4.1</p>
+          </div>
+          <div class="card bg-white rounded-lg p-3 shadow-sm border border-emerald-200 opacity-80">
+            <div class="flex items-start justify-between mb-2">
+              <span class="text-xs bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">สัปดาห์ที่ 8</span>
+              <span class="text-xs text-emerald-600">✓ ยืนยันแล้ว</span>
+            </div>
+            <p class="text-sm font-medium text-slate-800 mb-1">สัดส่วนและอัตราส่วน</p>
+            <p class="text-xs text-slate-500">ตัวชี้วัด: ค4.2</p>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+  NOTES (สำหรับผู้ใช้ตัดสินใจ)
+═══════════════════════════════════════════════════════════════════════════ -->
+<div class="fixed bottom-4 right-4 bg-white border border-slate-200 rounded-xl shadow-lg p-4 max-w-xs text-xs text-slate-600 z-50">
+  <p class="font-bold text-slate-800 mb-1">📌 Mockup สำหรับตัดสินใจเฟส 2</p>
+  <p>• Top menu 4 หมวด: พื้นที่ทำงาน / คลังเอกสาร / เครื่องมือ AI / รายงาน</p>
+  <p>• Sidebar = context (วิชา + ประเภทบอร์ด + ตัวกรอง + batch ops)</p>
+  <p>• Board = Kanban 4 คอลัมน์: วางแผน → สร้าง → ตรวจสอบ → เสร็จสิ้น</p>
+  <p>• การ์ด AI Debate = ม่วง พร้อมปุ่มยอมรับ/ปฏิเสธ/ดูวิวาทะ</p>
+  <p>• Batch = เลือกการ์ดหลายใบ → ยืนยัน/ลบ พร้อมกัน</p>
+  <p class="mt-2 text-indigo-600">คลิกการ์ดเพื่อเลือก (batch) · ลากเพื่อย้ายคอลัมน์</p>
+</div>
+
+<script>
+  // Batch selection counter
+  function updateBatchCount() {
+    const checked = document.querySelectorAll('.batch-checkbox:checked').length;
+    const selectedCards = document.querySelectorAll('.batch-selected').length;
+    const count = Math.max(checked, selectedCards);
+    const label = document.querySelector('.mt-auto .text-xs strong');
+    if (label) label.textContent = count;
+  }
+
+  // Basic drag-and-drop simulation (visual only)
+  document.querySelectorAll('.card').forEach(card => {
+    card.draggable = true;
+    card.addEventListener('dragstart', () => card.classList.add('dragging'));
+    card.addEventListener('dragend', () => card.classList.remove('dragging'));
+  });
+
+  document.querySelectorAll('.board-col').forEach(col => {
+    col.addEventListener('dragover', (e) => e.preventDefault());
+    col.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const dragging = document.querySelector('.dragging');
+      if (dragging) {
+        const container = col.querySelector('.space-y-2');
+        if (container) container.appendChild(dragging);
+      }
+    });
+  });
+</script>
+
+</body>
+</html>

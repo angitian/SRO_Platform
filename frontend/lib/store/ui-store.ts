@@ -32,7 +32,7 @@ export const useUIStore = create<UIState>()(
       (set) => ({
         sidebarOpen: true,
         theme: "system",
-        language: "en",
+        language: "th",
         notificationsEnabled: true,
         soundEnabled: false,
         density: "comfortable",

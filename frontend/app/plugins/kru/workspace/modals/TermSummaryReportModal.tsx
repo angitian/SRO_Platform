@@ -162,7 +162,12 @@ export function TermSummaryReportModal({ open, onClose, payload }: TermSummaryRe
   );
 
   return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="term-summary-title"
+    >
       <div
         className="bg-card text-card-foreground border border-border rounded-2xl shadow-2xl w-full max-w-5xl mx-4 max-h-[95vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
@@ -172,10 +177,10 @@ export function TermSummaryReportModal({ open, onClose, payload }: TermSummaryRe
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 bg-gradient-to-br from-purple-100 to-indigo-100 dark:from-purple-950/60 dark:to-indigo-950/60 rounded-xl flex items-center justify-center border border-purple-200 dark:border-purple-800">
-                <Sparkles className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                <Sparkles className="w-5 h-5 text-purple-600 dark:text-purple-400" aria-hidden />
               </div>
               <div>
-                <h2 className="text-base font-bold text-foreground">รายงานสรุปผลรายเทอมด้วย AI</h2>
+                <h2 id="term-summary-title" className="text-base font-bold text-foreground">รายงานสรุปผลรายเทอมด้วย AI</h2>
                 <p className="text-xs text-muted-foreground">
                   {meta.course_name || "-"} · ภาคเรียนที่ {meta.semester || "-"} ปีการศึกษา {meta.academic_year || "-"}
                   {meta.class_name ? ` · ${meta.class_name}` : " · ทุกห้องเรียน"}
