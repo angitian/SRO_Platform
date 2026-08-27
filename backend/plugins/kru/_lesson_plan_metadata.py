@@ -337,6 +337,12 @@ class MetadataExtractor:
 
         # Normalize: keep Thai text clean but preserve numbers
         normalized = self._normalize(text)
+        # Case-preserving variant for title extraction only. English titles like
+        # "Where is the English book?" must keep their original capitalization;
+        # running title regex on the lowercased `normalized` text would yield
+        # "where is the english book?". Other fields still use `normalized`
+        # because lowercase matching is fine for them.
+        normalized_preserve_case = self._normalize_preserve_case(text)
 
         # 1. Extract subject area
         subject, subject_conf = self._extract_subject(normalized)
@@ -372,13 +378,13 @@ class MetadataExtractor:
         result.lesson_number = lesson
         result.confidence.lesson_number = lesson_conf
 
-        # 7. Extract unit title
-        unit_title, unit_title_conf = self._extract_title_text(normalized, self.UNIT_TITLE_PATTERNS)
+        # 7. Extract unit title (case-preserving for English titles)
+        unit_title, unit_title_conf = self._extract_title_text(normalized_preserve_case, self.UNIT_TITLE_PATTERNS)
         result.unit_title = unit_title
         result.confidence.unit_title = unit_title_conf
 
-        # 8. Extract lesson title
-        lesson_title, lesson_title_conf = self._extract_title_text(normalized, self.LESSON_TITLE_PATTERNS)
+        # 8. Extract lesson title (case-preserving for English titles)
+        lesson_title, lesson_title_conf = self._extract_title_text(normalized_preserve_case, self.LESSON_TITLE_PATTERNS)
         result.lesson_title = lesson_title
         result.confidence.lesson_title = lesson_title_conf
 
@@ -403,6 +409,17 @@ class MetadataExtractor:
         text = re.sub(r'[ \t]+', ' ', text)          # collapse horizontal whitespace only
         text = re.sub(r'\n[ \t]*\n', '\n', text)    # collapse blank lines
         return text.lower()
+
+    def _normalize_preserve_case(self, text: str) -> str:
+        """Same as _normalize but keeps original letter case.
+
+        Used for title extraction so English titles such as
+        "Where is the English book?" retain their capitalization.
+        """
+        text = text.replace('\u00a0', ' ')
+        text = re.sub(r'[ \t]+', ' ', text)
+        text = re.sub(r'\n[ \t]*\n', '\n', text)
+        return text
 
     def _extract_subject(self, text: str) -> Tuple[Optional[str], float]:
         """Return (canonical_subject, confidence).
@@ -555,6 +572,8 @@ class MetadataExtractor:
                     # Clean: remove trailing colons, numbers-only artifacts, extra spaces
                     cleaned = re.sub(r'[:\-\s]+$', '', raw)
                     cleaned = re.sub(r'^[:\-\s]+', '', cleaned)
+                    # Collapse any internal whitespace runs (e.g. from line wraps)
+                    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
                     # Drop if result is just a number or empty
                     if cleaned and not re.match(r'^\d+$', cleaned):
                         # Safety cap: max 150 characters

@@ -187,8 +187,9 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
             value={obecSelection}
             onChange={setObecSelection}
             disabled={uploading}
-            suggestedStandardCode={scannedMeta?.suggested_standard_codes?.[0]}
+            suggestedStandardCode={scannedMeta?.curriculum_alignment?.standard_code || scannedMeta?.suggested_standard_codes?.[0]}
             suggestedIndicatorNumbers={scannedMeta?.suggested_indicator_numbers || []}
+            suggestedIndicatorIds={scannedMeta?.curriculum_alignment?.indicator_ids}
           />
 
           {uploadError && (

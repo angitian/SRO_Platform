@@ -296,6 +296,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   : "⚠️ ต้องตรวจทานซ้ำ"}
               </span>
             )}
+            {/* Provenance badge — single-wave: data comes from wave1 (พรีวิว)
+                with any missing parts filled by an AI fill-only pass. */}
+            {lpPopupData.processing_status === "completed" && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                🤖 จากพรีวิว + ✨ AI เติมส่วนที่ขาด
+              </span>
+            )}
           </div>
 
           {/* Tab Bar */}
@@ -370,11 +377,11 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">📌 หลักสูตร OBEC</h3>
                 <div className="space-y-2">
                   <div>
-                    <label className={labelCls}>สาระ</label>
+                    <label className={labelCls}>กลุ่มสาระ</label>
                     <input type="text" value={editData.subject_area || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, subject_area: e.target.value }))} className={inputCls} placeholder="เช่น ภาษาต่างประเทศ" />
                   </div>
                   <div>
-                    <label className={labelCls}>สาขา</label>
+                    <label className={labelCls}>สาระ</label>
                     <input type="text" value={editData.obec_strand_name || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, obec_strand_name: e.target.value }))} className={inputCls} placeholder="เช่น จำนวนและพีชคณิต" />
                   </div>
                 </div>
@@ -583,25 +590,25 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   <div className="bg-muted/30 rounded-lg p-3 border border-border space-y-1">
                     {lpPopupData.subject_area && (
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-16 shrink-0">สาระ</span>
+                        <span className="text-xs text-muted-foreground w-20 shrink-0">กลุ่มสาระ</span>
                         <span className="text-sm text-foreground">{SUBJECT_TH[lpPopupData.subject_area] || lpPopupData.subject_area}</span>
                       </div>
                     )}
                     {lpPopupData.obec_strand_name && (
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-16 shrink-0">สาขา</span>
+                        <span className="text-xs text-muted-foreground w-20 shrink-0">สาระ</span>
                         <span className="text-sm text-foreground">{lpPopupData.obec_strand_name}</span>
                       </div>
                     )}
                     {lpPopupData.obec_standard_codes && lpPopupData.obec_standard_codes.length > 0 && (
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-16 shrink-0">มาตรฐาน</span>
+                        <span className="text-xs text-muted-foreground w-20 shrink-0">มาตรฐาน</span>
                         <span className="text-sm text-foreground">{lpPopupData.obec_standard_codes.join(", ")}</span>
                       </div>
                     )}
                     {lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0 && (
                       <div className="flex items-start gap-2">
-                        <span className="text-xs text-muted-foreground w-16 shrink-0">ตัวชี้วัด</span>
+                        <span className="text-xs text-muted-foreground w-20 shrink-0">ตัวชี้วัด</span>
                         <div className="flex-1 space-y-1">
                           {lpIndicatorDetails && lpIndicatorDetails.length > 0 ? (
                             lpIndicatorDetails.map((ind: any, i: number) => (
@@ -686,6 +693,16 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+              {/* Empty assessments warning — single-wave: wave1 may not extract
+                  assessments; the fill pass may also fail. Warn the teacher so
+                  they can re-extract or add manually instead of silently missing data. */}
+              {lpAssessments.length === 0 && lpPopupData.processing_status === "completed" && (
+                <div className="mb-5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3">
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    ⚠️ ยังไม่มีรายการประเมิน — ลองกด &quot;สกัดข้อมูลใหม่&quot; หรือเพิ่มเองในโหมดแก้ไข
+                  </p>
                 </div>
               )}
 

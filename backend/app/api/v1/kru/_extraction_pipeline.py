@@ -374,14 +374,30 @@ async def _kru_phase2_llm_call(
     try:
         has_pre_scanned_objs = bool(phase1["pre_scanned_objectives"])
         has_pre_scanned_assess = bool(phase1["pre_scanned_assessments"])
-        has_pre_scanned = has_pre_scanned_objs or has_pre_scanned_assess
+        has_pre_scanned_methods = bool(phase1["pre_scanned_teaching_methods"])
+        has_pre_scanned_activities = bool(phase1["pre_scanned_activities"])
+        has_pre_scanned_resources = bool(phase1["pre_scanned_resources_needed"])
+        has_pre_scanned_details = (
+            has_pre_scanned_methods or has_pre_scanned_activities or has_pre_scanned_resources
+        )
+        # Single-wave fill-only: any pre-scanned value makes us reuse wave1 as the
+        # authoritative result and only call the LLM to fill genuinely missing parts.
+        has_pre_scanned = (
+            has_pre_scanned_objs
+            or has_pre_scanned_assess
+            or has_pre_scanned_details
+        )
 
         if has_pre_scanned:
-            logger.info("KRU: reusing pre-scanned data (objs=%s assess=%s) — will still call LLM for missing parts",
-                        has_pre_scanned_objs, has_pre_scanned_assess)
+            logger.info(
+                "KRU: reusing pre-scanned data (objs=%s assess=%s details=%s) — fill-only LLM for missing parts",
+                has_pre_scanned_objs, has_pre_scanned_assess, has_pre_scanned_details,
+            )
             llm_meta = {
                 "subject_area": lesson_plan.subject_area,
-                "grade_label": lesson_plan.obec_strand_name,
+                # grade_label is a Thai grade like "ป.4"; obec_strand_name is a strand
+                # name and must NOT be reused as grade_label (was a bug).
+                "grade_label": None,
                 "academic_level": lesson_plan.academic_level,
                 "lesson_title": lesson_plan.title,
                 "unit_title": lesson_plan.unit_title,
@@ -408,7 +424,7 @@ async def _kru_phase2_llm_call(
                     }
                     for ass in phase1["pre_scanned_assessments"]
                 ]
-            if phase1["pre_scanned_teaching_methods"] or phase1["pre_scanned_activities"] or phase1["pre_scanned_resources_needed"]:
+            if has_pre_scanned_details:
                 llm_details = {
                     "teaching_methods": phase1["pre_scanned_teaching_methods"],
                     "teaching_materials": phase1["pre_scanned_activities"],
@@ -416,10 +432,12 @@ async def _kru_phase2_llm_call(
                     "duration_minutes": phase1["pre_scanned_duration_minutes"] or 60
                 }
 
-            # Still call LLM for parts that don't have pre-scanned data
+            # Fill-only: call LLM only for parts that have NO pre-scanned value.
+            # Wave1 values are authoritative and must never be overwritten by an
+            # empty/fresh LLM result (see Phase 3 fill-only persistence).
             need_llm_for_objs = not has_pre_scanned_objs
             need_llm_for_assess = not has_pre_scanned_assess
-            need_llm_for_details = llm_details is None
+            need_llm_for_details = not has_pre_scanned_details
 
             if need_llm_for_objs or need_llm_for_assess or need_llm_for_details:
                 provider = get_provider(provider_name, provider_config)
@@ -760,14 +778,34 @@ async def _kru_phase3_persist(
             if not lesson_plan:
                 raise ValueError("LessonPlan not found in Phase 3")
 
+            # Fetch the source document early so we can guard the lesson title
+            # against fallbacks (filename / placeholder) below.
+            doc_res = await db.execute(
+                select(Document).where(Document.id == uuid.UUID(document_id))
+            )
+            document = doc_res.scalar_one_or_none()
+            document_filename = document.filename if document else None
+
             if isinstance(llm_meta, dict) and not isinstance(llm_meta, Exception):
                 lesson_plan.subject_area = llm_meta.get("subject_area") or lesson_plan.subject_area
                 lesson_plan.academic_level = llm_meta.get("academic_level") or lesson_plan.academic_level
                 lesson_plan.unit_title = llm_meta.get("unit_title") or lesson_plan.unit_title
                 lesson_plan.unit_number = llm_meta.get("unit_number") or lesson_plan.unit_number
                 lesson_plan.lesson_number = llm_meta.get("lesson_number") or lesson_plan.lesson_number
-                if llm_meta.get("lesson_title"):
-                    lesson_plan.title = llm_meta.get("lesson_title")
+                # Title guard: only let the LLM overwrite the title when the
+                # current title is still a fallback (the original filename or a
+                # known generated placeholder). A teacher-supplied title always
+                # wins — this preserves wave1/user input (single-wave design).
+                current_title = (lesson_plan.title or "").strip()
+                inferred_title = (llm_meta.get("lesson_title") or "").strip()
+                fallback_placeholders = {"extracted lesson plan", "untitled lesson plan"}
+                is_fallback_title = (
+                    not current_title
+                    or (document_filename and current_title == document_filename.strip())
+                    or current_title.lower() in fallback_placeholders
+                )
+                if inferred_title and is_fallback_title:
+                    lesson_plan.title = inferred_title
 
             created_objectives = []
             if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception) and len(llm_objs) > 0:
@@ -826,14 +864,21 @@ async def _kru_phase3_persist(
                 await db.flush()
 
             if isinstance(llm_details, dict) and not isinstance(llm_details, Exception):
-                teaching_methods = llm_details.get("teaching_methods", [])
-                teaching_materials = llm_details.get("teaching_materials", [])
-                resources_needed = llm_details.get("resources_needed", [])
+                teaching_methods = llm_details.get("teaching_methods") or []
+                teaching_materials = llm_details.get("teaching_materials") or []
+                resources_needed = llm_details.get("resources_needed") or []
 
-                lesson_plan.teaching_methods = teaching_methods if teaching_methods else []
-                lesson_plan.teaching_materials = teaching_materials if teaching_materials else []
-                lesson_plan.resources_needed = resources_needed if resources_needed else []
-                lesson_plan.homework_assignment = llm_details.get("homework_assignment")
+                # Fill-only: never overwrite wave1 values with empty arrays.
+                # Only assign when the LLM/fill pass produced a non-empty
+                # replacement; otherwise keep the existing (wave1) value.
+                if teaching_methods:
+                    lesson_plan.teaching_methods = teaching_methods
+                if teaching_materials:
+                    lesson_plan.teaching_materials = teaching_materials
+                if resources_needed:
+                    lesson_plan.resources_needed = resources_needed
+                if llm_details.get("homework_assignment"):
+                    lesson_plan.homework_assignment = llm_details.get("homework_assignment")
                 if llm_details.get("duration_minutes"):
                     lesson_plan.duration_minutes = int(llm_details.get("duration_minutes"))
 
@@ -844,10 +889,8 @@ async def _kru_phase3_persist(
             if regex_duration is not None:
                 lesson_plan.duration_minutes = regex_duration
 
-            doc_res = await db.execute(
-                select(Document).where(Document.id == uuid.UUID(document_id))
-            )
-            document = doc_res.scalar_one_or_none()
+            # `document` was fetched earlier (for the title guard). Update its
+            # processing status / extracted text / token usage here.
             if document:
                 document.processing_status = "completed"
                 if markdown_text and markdown_text.strip():
@@ -858,6 +901,15 @@ async def _kru_phase3_persist(
                 document.token_out = total_completion_tokens
                 document.cost_thb = round(cost_thb, 4)
 
+            # Single-wave: wave1 details (methods/materials/resources) count as
+            # extracted content too. A plan with details but no objs/assess is
+            # partial (not failed) — the teacher can fill the rest in HITL.
+            has_wave1_details = bool(
+                lesson_plan.teaching_methods
+                or lesson_plan.teaching_materials
+                or lesson_plan.resources_needed
+            )
+
             if len(created_objectives) > 0 and len(created_assessments) > 0:
                 lesson_plan.processing_status = "completed"
                 lesson_plan.sro_extracted_at = datetime.now(timezone.utc)
@@ -866,13 +918,14 @@ async def _kru_phase3_persist(
                     run.status = ExtractionStatus.COMPLETED
                     run.completed_at = datetime.now(timezone.utc)
                     run.sros_extracted = len(created_objectives) + len(created_assessments)
-            elif len(created_objectives) == 0 and len(created_assessments) == 0:
+            elif len(created_objectives) == 0 and len(created_assessments) == 0 and not has_wave1_details:
                 lesson_plan.processing_status = "failed"
                 if run:
                     run.status = ExtractionStatus.FAILED
                     run.error_message = "ไม่พบวัตถุประสงค์การเรียนรู้หรือรายการประเมินในการสกัด"
             else:
-                # Partial success — one of objectives or assessments is missing
+                # Partial success — some parts missing but we have at least
+                # objectives, assessments, or wave1 details.
                 missing = []
                 if len(created_objectives) == 0:
                     missing.append("วัตถุประสงค์การเรียนรู้")

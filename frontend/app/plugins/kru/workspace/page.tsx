@@ -19,6 +19,8 @@ import {
   Key,
   BarChart2,
   Eye,
+  FileSpreadsheet,
+  Download,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
@@ -934,6 +936,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [scoreAnalytics, setScoreAnalytics] = useState<ScoreAnalyticsData | null>(null);
   const [scoreAnalyticsLoading, setScoreAnalyticsLoading] = useState(false);
   const [scoreDownloading, setScoreDownloading] = useState(false);
+  const [templateDownloading, setTemplateDownloading] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [templateSuccess, setTemplateSuccess] = useState<string | null>(null);
   const [selectedClassroomId, setSelectedClassroomId] = useState<string>("");
   const [classroomList, setClassroomList] = useState<any[]>([]);
   const [teacherIdState, setTeacherIdState] = useState<string | null>(null);
@@ -1048,15 +1053,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         ? `แผนการสอน หน่วยที่ ${meta.unit_number}${meta.lesson_number ? ` แผนที่ ${meta.lesson_number}` : ""}`
         : "");
       if (autoName) setPlanName(autoName);
-      // Auto-populate OBECSelector from curriculum_alignment
-      if (meta.curriculum_alignment?.strand) {
-        setObecSelection({
-          strandName: meta.curriculum_alignment.strand,
-          curriculumYear: meta.curriculum_alignment.curriculum_year || 2560,
-          standardCode: meta.curriculum_alignment.standard_code || "",
-          indicatorIds: meta.curriculum_alignment.indicator_ids,
-        });
-      }
+      // OBECSelector owns OBEC pre-fill via suggestedStandardCode /
+      // suggestedIndicatorNumbers / suggestedIndicatorIds props (passed
+      // through TabUploadLesson). Do NOT setObecSelection here — doing so
+      // created a second source of truth that raced with the selector's
+      // internal effects and cleared standardCode/indicatorIds.
     } catch (err: any) {
       setScanError(err?.response?.data?.detail || "สแกนไฟล์ไม่สำเร็จ กรุณากรอกข้อมูลเอง");
       setShowPreview(true);
@@ -1085,6 +1086,21 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setUploadError("กรุณาเลือกตัวชี้วัด OBEC อย่างน้อย 1 ข้อ");
       return;
     }
+
+    // Safety net: if the OBECSelector didn't apply wave1 suggestions (effect
+    // timing/reset bug), fall back to scannedMeta.curriculum_alignment so we
+    // never send empty standard_codes/indicator_ids and lose OBEC data.
+    const fallbackAlign = scannedMeta?.curriculum_alignment;
+    const finalStandardCodes = obecSelection.standardCode
+      ? [obecSelection.standardCode]
+      : fallbackAlign?.standard_code
+        ? [fallbackAlign.standard_code]
+        : undefined;
+    const finalIndicatorIds = obecSelection.indicatorIds.length > 0
+      ? obecSelection.indicatorIds
+      : fallbackAlign?.indicator_ids?.length
+        ? fallbackAlign.indicator_ids
+        : obecSelection.indicatorIds;
 
     setUploading(true);
     setUploadError(null);
@@ -1141,8 +1157,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         academic_level: academicLevel,
         duration_minutes: scannedMeta?.duration_minutes || 50,
         obec_strand_name: obecSelection.strandName,
-        obec_standard_codes: obecSelection.standardCode ? [obecSelection.standardCode] : undefined,
-        obec_indicator_ids: obecSelection.indicatorIds,
+        obec_standard_codes: finalStandardCodes,
+        obec_indicator_ids: finalIndicatorIds,
         obec_curriculum_year: obecSelection.curriculumYear,
         pre_scanned_objectives: scannedMeta?.learning_objectives || undefined,
         pre_scanned_assessments: scannedMeta?.assessments || undefined,
@@ -1383,6 +1399,62 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setScoreFile(file);
     setScoreUploadError(null);
     setScoreUploadSuccess(null);
+  };
+
+  // ── Score template download (pre-filled Excel from classroom roster) ──
+  const handleDownloadTemplate = async () => {
+    setTemplateError(null);
+    setTemplateSuccess(null);
+    if (!selectedClassroomId) {
+      setTemplateError("กรุณาเลือกห้องเรียนก่อนดาวน์โหลดแบบฟอร์ม");
+      return;
+    }
+    if (!teacherIdState) {
+      setTemplateError("ไม่พบข้อมูลครู กรุณาเข้าสู่ระบบใหม่");
+      return;
+    }
+    const keyEntry = getDecryptionKeyEntry(teacherIdState);
+    if (!keyEntry) {
+      setTemplateError("ไม่พบ encryption key กรุณานำเข้า key ก่อนดาวน์โหลดแบบฟอร์ม");
+      return;
+    }
+
+    setTemplateDownloading(true);
+    try {
+      const res = await kruApi.downloadScoreTemplate(
+        selectedClassroomId,
+        keyEntry.key,
+        selectedExamBatchId || undefined,
+      );
+      const blob = new Blob([res.data], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const disp = (res as any)?.headers?.["content-disposition"] || "";
+      const m = /filename="?([^";]+)"?/.exec(disp);
+      a.download = (m && m[1]) ? m[1] : `score_template_${selectedClassroomId.slice(0, 8)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setTemplateSuccess("ดาวน์โหลดแบบฟอร์มสำเร็จ กรอกคะแนนแล้วอัปโหลดไฟล์นี้กลับเข้าระบบ");
+      setTimeout(() => setTemplateSuccess(null), 5000);
+    } catch (err: any) {
+      // Backend may return JSON error (e.g. empty classroom) inside a blob
+      let detail = err?.response?.data?.detail || err.message || "ดาวน์โหลดแบบฟอร์มไม่สำเร็จ";
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const txt = await err.response.data.text();
+          const parsed = JSON.parse(txt);
+          detail = parsed?.detail || detail;
+        } catch {}
+      }
+      setTemplateError(detail);
+    } finally {
+      setTemplateDownloading(false);
+    }
   };
 
   const handleScoreUpload = async () => {
@@ -1970,6 +2042,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             reportCardList={reportCardList}
             handleReportCardClick={handleReportCardClick}
             handleDeleteReportCard={handleDeleteReportCard}
+            handleDownloadTemplate={handleDownloadTemplate}
+            templateDownloading={templateDownloading}
+            templateError={templateError}
+            templateSuccess={templateSuccess}
           />
         )}
 

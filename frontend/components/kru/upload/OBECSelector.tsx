@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { kruApi } from "@/lib/kru-api";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
 
@@ -47,6 +47,14 @@ export default function OBECSelector({
     desc: string;
     standardCode: string;
   }[]>([]);
+
+  // Track the previous strand so we only reset standardCode/indicatorIds when
+  // the strand ACTUALLY changes — not on every re-render with the same strand.
+  // This prevents clearing user/suggestion selections due to effect re-runs.
+  const prevStrandRef = useRef<string>("");
+  // Track whether suggestions have been applied for the current strand so we
+  // don't re-apply them on every effect re-run (which would override user edits).
+  const suggestionsAppliedRef = useRef<string>("");
 
   // Load strands whenever subject / grade change
   useEffect(() => {
@@ -102,11 +110,19 @@ export default function OBECSelector({
   useEffect(() => {
     let cancelled = false;
     async function loadIndicators() {
-      if (!skipReset) {
+      const strandChanged = prevStrandRef.current !== value.strandName;
+      // Only reset standardCode/indicatorIds when the strand ACTUALLY changed.
+      // Resetting on every effect re-run (e.g. when suggestion props change)
+      // would wipe valid selections.
+      if (strandChanged && !skipReset) {
         onChange({ ...value, standardCode: "", indicatorIds: [] });
         setAvailableStandards([]);
         setAvailableIndicators([]);
+        // Mark that suggestions need to be (re)applied for the new strand
+        suggestionsAppliedRef.current = "";
       }
+      prevStrandRef.current = value.strandName;
+
       if (!value.strandName) return;
 
       try {
@@ -133,25 +149,30 @@ export default function OBECSelector({
           setAvailableStandards(standards);
           setAvailableIndicators(indList);
 
-          // Auto-select standard and indicators from suggestions
+          // Auto-select standard and indicators from suggestions.
+          // Only apply once per strand (track via ref) so user edits aren't
+          // overridden on subsequent effect re-runs.
+          const alreadyApplied = suggestionsAppliedRef.current === value.strandName;
+          if (alreadyApplied) return;
+
           let autoStandard = "";
           let autoIndicators: string[] = [];
 
-          if (suggestedStandardCode && !value.standardCode) {
+          if (suggestedStandardCode) {
             const norm = suggestedStandardCode.replace(/\s+/g, '').trim();
             const stdMatch = standards.find(s => s.code.replace(/\s+/g, '').trim() === norm);
             if (stdMatch) autoStandard = stdMatch.code;
           }
 
           // Priority 1: exact match by indicator_group_id (UUID) — most reliable
-          if (suggestedIndicatorIds?.length && !value.indicatorIds.length) {
+          if (suggestedIndicatorIds?.length) {
             autoIndicators = indList
               .filter((ind: any) => suggestedIndicatorIds.includes(ind.id))
               .map((ind: any) => ind.id);
           }
 
           // Priority 2: match by indicator number + standard code
-          if (!autoIndicators.length && suggestedIndicatorNumbers?.length && !value.indicatorIds.length && autoStandard) {
+          if (!autoIndicators.length && suggestedIndicatorNumbers?.length && autoStandard) {
             autoIndicators = indList
               .filter((ind: any) =>
                 suggestedIndicatorNumbers.includes(ind.number) &&
@@ -167,6 +188,9 @@ export default function OBECSelector({
               indicatorIds: autoIndicators.length ? autoIndicators : value.indicatorIds,
             });
           }
+          // Mark suggestions as applied for this strand so we don't re-apply
+          // (and override user edits) on subsequent re-runs.
+          suggestionsAppliedRef.current = value.strandName;
         }
       } catch {
         if (!cancelled) {
@@ -177,7 +201,9 @@ export default function OBECSelector({
     }
     loadIndicators();
     return () => { cancelled = true; };
-  }, [value.strandName, subject, grade, suggestedStandardCode]);
+    // Include all suggestion props so the effect re-runs when they arrive
+    // asynchronously (e.g. after scan-metadata completes).
+  }, [value.strandName, subject, grade, suggestedStandardCode, suggestedIndicatorNumbers, suggestedIndicatorIds]);
 
   // Determine curriculumYear from selected strand
   const curriculumYear = availableStrands.find(s => s.name === value.strandName)?.year || 2560;
