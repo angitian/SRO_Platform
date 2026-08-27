@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_database_session
 from app.models.user import User
+from app.models.extraction_run import ExtractionRun, ExtractionStatus
 from plugins.kru.models import (
     LessonPlan, AssessmentItem, LearningObjective, KRUSRORelationship,
     Student, AcademicContext,
@@ -41,6 +42,42 @@ def _ensure_list(val) -> list:
         except Exception:
             pass
     return []
+
+
+async def _fetch_latest_run_errors(
+    db: AsyncSession, document_ids: List[uuid.UUID]
+) -> Dict[str, Optional[str]]:
+    """Batch-fetch the error_message of the latest ExtractionRun for each
+    document_id. Returns a mapping {document_id_str: error_message_or_None}.
+    Used by the lesson-plan list endpoint so the popup can show
+    "สกัดได้ไม่ครบ: ขาด ..." without an N+1 query per plan.
+    """
+    if not document_ids:
+        return {}
+    # Window function would be ideal, but SQLite/Postgres portability — use
+    # a correlated subquery for the latest run per document.
+    # We fetch all runs for these documents and pick the latest per doc in Python.
+    res = await db.execute(
+        select(
+            ExtractionRun.document_id,
+            ExtractionRun.error_message,
+            ExtractionRun.created_at,
+        )
+        .where(ExtractionRun.document_id.in_(document_ids))
+        .order_by(ExtractionRun.created_at.desc())
+    )
+    rows = res.all()
+    # Pre-populate with None so documents with no runs are explicitly None
+    # (not missing keys) — the frontend can distinguish "no run" from "no error".
+    latest_by_doc: Dict[str, Optional[str]] = {
+        str(doc_id): None for doc_id in document_ids
+    }
+    for doc_id, err_msg, created in rows:
+        key = str(doc_id)
+        if key not in latest_by_doc or latest_by_doc[key] is None:
+            # First row for this doc = latest due to desc ordering
+            latest_by_doc[key] = err_msg
+    return latest_by_doc
 
 
 # ── Lesson Plan endpoints (V2.8) ──────────────────────────────────────────────
@@ -80,6 +117,11 @@ async def get_lesson_plans(
     res = await db.execute(q)
     plans = res.scalars().all()
 
+    # Batch-fetch latest extraction run error_message for all plans' documents
+    # so the popup can show "สกัดได้ไม่ครบ: ขาด ..." without N+1 queries.
+    doc_ids = [p.document_id for p in plans if p.document_id is not None]
+    run_errors = await _fetch_latest_run_errors(db, doc_ids)
+
     items = []
     for p in plans:
         items.append({
@@ -114,6 +156,9 @@ async def get_lesson_plans(
             # P9: expose document_id so the frontend consent toggle can target
             # the underlying raw source document.
             "document_id": str(p.document_id) if p.document_id else None,
+            # P11: latest extraction run error_message (e.g. "สกัดได้ไม่ครบ:
+            # ขาด วัตถุประสงค์การเรียนรู้") so the popup can surface it.
+            "extraction_error": run_errors.get(str(p.document_id)) if p.document_id else None,
         })
 
     return {"items": items, "total": total, "page": page, "size": size}

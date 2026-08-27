@@ -2,10 +2,7 @@
 
 import React, { useRef } from "react";
 import { Upload, FileText, Loader2, Trash2 } from "lucide-react";
-import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
-import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
 import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
-import type { FullScanMetadata } from "@/lib/kru-api";
 
 interface Course {
   id: string;
@@ -24,7 +21,7 @@ interface LessonPlan {
   title: string;
   objectives: string;
   status: "pending" | "processing" | "completed" | "extracted" | "verified";
-  document_id?: string | null; // P9: link to raw source document
+  document_id?: string | null;
 }
 
 interface UploadedFile {
@@ -39,20 +36,12 @@ export interface TabUploadLessonProps {
   uploading: boolean;
   uploadError: string | null;
   uploadSuccess: string | null;
-  planName: string;
-  setPlanName: (v: string) => void;
   fileInputRef: React.RefObject<HTMLInputElement>;
   selectedFile: File | null;
   handleFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleUpload: () => void;
   scanning: boolean;
   scanError: string | null;
-  showPreview: boolean;
-  scannedMeta: FullScanMetadata | null;
-  previewFields: PreviewFields | null;
-  setPreviewFields: (v: PreviewFields | null) => void;
-  obecSelection: OBECSelection;
-  setObecSelection: (v: OBECSelection) => void;
   lessonPlans: LessonPlan[];
   documents: UploadedFile[];
   openLpPopup: (id: string) => void;
@@ -69,20 +58,12 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
     uploading,
     uploadError,
     uploadSuccess,
-    planName,
-    setPlanName,
     fileInputRef,
     selectedFile,
     handleFileSelect,
     handleUpload,
     scanning,
     scanError,
-    showPreview,
-    scannedMeta,
-    previewFields,
-    setPreviewFields,
-    obecSelection,
-    setObecSelection,
     lessonPlans,
     documents,
     openLpPopup,
@@ -94,7 +75,8 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-      {/* Left: Upload Zone */}
+      {/* Left: Upload Zone — P11 simplified to drop zone + consent + 1 button.
+          Metadata/OBEC/plan name moved to LpHitlPopup (review before save). */}
       <div className="bg-card border border-border rounded-xl p-5 shadow-sm text-card-foreground">
         <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-4">📤 อัพโหลดแผนการสอน</p>
         <input
@@ -144,54 +126,6 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
             </div>
           )}
 
-          {/* ชื่อแผนการสอน - Always visible except during scanning */}
-          {!scanning && (
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">ชื่อแผนการสอน</label>
-              <input
-                type="text"
-                value={planName}
-                onChange={e => setPlanName(e.target.value)}
-                placeholder="เช่น แผนการสอน คณิตศาสตร์ สัปดาห์ที่ 1"
-                className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-          )}
-
-          {/* Smart Preview Form */}
-          {showPreview && (
-            <SmartPreviewPanel
-              scannedMeta={scannedMeta}
-              courseFallback={{ subject: course.subject, grade: course.grade, year: course.year, semester: course.semester }}
-              onChange={setPreviewFields}
-              sourceType="lesson_plan"
-            />
-          )}
-
-          {/* Fallback if no file selected */}
-          {!showPreview && !scanning && !selectedFile && (
-            <div className="flex flex-row gap-3">
-              <div className="flex-1">
-                <label className="block text-xs font-medium text-muted-foreground mb-1">ห้องเรียน</label>
-                <select className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
-                  <option>{course.grade}/1 ({course.studentCount} คน)</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {/* OBEC Curriculum Binding */}
-          <OBECSelector
-            subject={previewFields?.subject || course.subject}
-            grade={previewFields?.grade || course.grade}
-            value={obecSelection}
-            onChange={setObecSelection}
-            disabled={uploading}
-            suggestedStandardCode={scannedMeta?.curriculum_alignment?.standard_code || scannedMeta?.suggested_standard_codes?.[0]}
-            suggestedIndicatorNumbers={scannedMeta?.suggested_indicator_numbers || []}
-            suggestedIndicatorIds={scannedMeta?.curriculum_alignment?.indicator_ids}
-          />
-
           {uploadError && (
             <div className="text-xs text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
               ⚠️ {uploadError}
@@ -216,8 +150,11 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
             disabled={uploading || !selectedFile}
             className="w-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
           >
-            {uploading ? "⏳ กำลังประมวลผล..." : "📤 อัพโหลด"}
+            {uploading ? "⏳ กำลังประมวลผล..." : "📤 อัพโหลดและสกัด"}
           </button>
+          <p className="text-xs text-muted-foreground text-center">
+            ข้อมูลจากเอกสารจะถูกสกัดอัตโนมัติ — ตรวจสอบและแก้ไขได้หลังสกัดเสร็จ
+          </p>
         </div>
       </div>
 

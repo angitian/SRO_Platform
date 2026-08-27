@@ -3,9 +3,10 @@
 import React, { useState } from "react";
 import { FileText, X, Loader2, Plus, Trash2 } from "lucide-react";
 import { TextRenderer } from "@/components/kru/viewers/TextRenderer";
-import { SUBJECT_TH } from "@/lib/constants/kru-education";
+import { SUBJECT_TH, GRADE_MAP } from "@/lib/constants/kru-education";
 import { kruApi } from "@/lib/kru-api";
 import { LessonPlanSectionEditor } from "@/components/kru/modals/LessonPlanSectionEditor";
+import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
 
 export interface LpHitlPopupProps {
   lpPopupId: string | null;
@@ -16,15 +17,19 @@ export interface LpHitlPopupProps {
   lpLoading: boolean;
   lpVerifying: boolean;
   lpReExtracting: boolean;
-  lpActiveTab: "summary" | "original";
+  lpActiveTab: "metadata" | "content" | "original";
   lpExtractedText: string | null;
   lpExtractedFilename: string | null;
   lpExtractedTextLoading: boolean;
   lpTokenIn: number | null;
   lpTokenOut: number | null;
   lpCostThb: number | null;
+  courseYear?: string;
+  courseSemester?: string;
+  courseSubject?: string;
+  courseGrade?: string;
   closeLpPopup: () => void;
-  handleLpTabSwitch: (tab: "summary" | "original") => void;
+  handleLpTabSwitch: (tab: "metadata" | "content" | "original") => void;
   handleVerifyLessonPlan: () => void;
   handleReExtract: () => void;
   BLOOM_LEVELS: Record<string, string>;
@@ -32,6 +37,15 @@ export interface LpHitlPopupProps {
   TOOL_TYPES: Record<string, string>;
   onLessonPlanUpdated?: () => void;
 }
+
+/** Reverse lookup: grade_level (int) → Thai grade label (e.g., 5 → "ป.5", 10 → "ม.4"). */
+const GRADE_LEVEL_TO_LABEL: Record<number, string> = (() => {
+  const m: Record<number, string> = {};
+  for (const [label, info] of Object.entries(GRADE_MAP)) {
+    m[info.grade_level] = label;
+  }
+  return m;
+})();
 
 export function LpHitlPopup(props: LpHitlPopupProps) {
   if (!props.lpPopupId || !props.lpPopupData) return null;
@@ -55,6 +69,10 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     lpTokenIn,
     lpTokenOut,
     lpCostThb,
+    courseYear,
+    courseSemester,
+    courseSubject,
+    courseGrade,
     closeLpPopup,
     handleLpTabSwitch,
     handleVerifyLessonPlan,
@@ -83,9 +101,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
   const [editSections, setEditSections] = useState<any[]>([]);
   const [finalizing, setFinalizing] = useState(false);
   const [newTagInput, setNewTagInput] = useState<Record<string, string>>({});
+  // P11: OBEC edit selection synced to/from editData.obec_* fields
+  const [obecEditSelection, setObecEditSelection] = useState<OBECSelection>({
+    strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [],
+  });
 
   const handleStartEdit = () => {
-    handleLpTabSwitch("summary");
+    // P11: stay on the current tab — no forced switch to "summary".
     setEditData({
       title: lpPopupData.title || "",
       description: lpPopupData.description || "",
@@ -102,6 +124,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
       obec_strand_name: lpPopupData.obec_strand_name || "",
       obec_standard_codes: [...(lpPopupData.obec_standard_codes || [])],
       obec_indicator_ids: [...(lpPopupData.obec_indicator_ids || [])],
+      obec_curriculum_year: lpPopupData.obec_curriculum_year ?? 2560,
     });
     setEditObjectives(
       lpObjectives.map((o: any) => ({
@@ -123,6 +146,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     );
     setEditSections(Array.isArray(lpPopupData.sections) ? lpPopupData.sections : []);
     setNewTagInput({});
+    // Sync OBEC edit selection from lpPopupData
+    setObecEditSelection({
+      strandName: lpPopupData.obec_strand_name || "",
+      curriculumYear: lpPopupData.obec_curriculum_year ?? 2560,
+      standardCode: lpPopupData.obec_standard_codes?.[0] || "",
+      indicatorIds: [...(lpPopupData.obec_indicator_ids || [])],
+    });
     setIsEditing(true);
   };
 
@@ -161,8 +191,16 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     if (!lpPopupId) return;
     setSaving(true);
     try {
-      await kruApi.updateLessonPlan(lpPopupId, {
+      // P11: sync OBEC selection back to editData before save
+      const mergedEditData = {
         ...editData,
+        obec_strand_name: obecEditSelection.strandName,
+        obec_standard_codes: obecEditSelection.standardCode ? [obecEditSelection.standardCode] : [],
+        obec_indicator_ids: obecEditSelection.indicatorIds,
+        obec_curriculum_year: obecEditSelection.curriculumYear,
+      };
+      await kruApi.updateLessonPlan(lpPopupId, {
+        ...mergedEditData,
         objectives: editObjectives,
         assessments: editAssessments,
         sections: editSections,
@@ -242,6 +280,18 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
   const inputCls = "w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400";
   const labelCls = "block text-xs font-medium text-muted-foreground mb-1";
 
+  // ── Derived: grade label for OBECSelector (reverse from grade_level int) ──
+  const editGradeLabel = editData.grade_level ? GRADE_LEVEL_TO_LABEL[editData.grade_level] || courseGrade || "" : courseGrade || "";
+  const editSubjectThai = editData.subject_area ? (SUBJECT_TH[editData.subject_area] || editData.subject_area) : (courseSubject ? (SUBJECT_TH[courseSubject] || courseSubject) : "");
+
+  // P11: error states — extraction completed but missing key fields
+  const isCompleted = lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted";
+  const hasNoObjectives = !lpLoading && lpObjectives.length === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description;
+  const hasNoAssessments = lpAssessments.length === 0;
+  const hasNoLessonDetails = !lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length;
+  const hasNoObec = !lpPopupData.obec_strand_name && (!lpPopupData.obec_indicator_ids || lpPopupData.obec_indicator_ids.length === 0);
+  const extractionError = lpPopupData.extraction_error;
+
   return (
     <div
       className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
@@ -284,18 +334,6 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 ? "🔍 รอยืนยัน"
                 : "⏳ รอสกัดข้อมูล"}
             </span>
-            {/* HITL review_status (Decision C1) */}
-            {lpPopupData.review_status && lpPopupData.review_status !== "pending_review" && (
-              <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border ${
-                lpPopupData.review_status === "verified"
-                  ? "bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800"
-                  : "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-              }`}>
-                {lpPopupData.review_status === "verified"
-                  ? "🔖 ผ่านการตรวจสอบแล้ว"
-                  : "⚠️ ต้องตรวจทานซ้ำ"}
-              </span>
-            )}
             {/* Provenance badge — single-wave: data comes from wave1 (พรีวิว)
                 with any missing parts filled by an AI fill-only pass. */}
             {lpPopupData.processing_status === "completed" && (
@@ -305,17 +343,27 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
             )}
           </div>
 
-          {/* Tab Bar */}
+          {/* P11: 3-tab bar — metadata / content / original */}
           <div className="flex gap-1 mb-4 border-b border-border">
             <button
-              onClick={() => handleLpTabSwitch("summary")}
+              onClick={() => handleLpTabSwitch("metadata")}
               className={`px-4 py-2 text-sm font-medium rounded-t-lg transition-all ${
-                lpActiveTab === "summary"
+                lpActiveTab === "metadata"
                   ? "bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-b-2 border-purple-500"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
               }`}
             >
-              📋 สรุปข้อมูลวิชาการ
+              📋 เมทาดาทา
+            </button>
+            <button
+              onClick={() => handleLpTabSwitch("content")}
+              className={`px-4 py-2 text-sm font-medium rounded-t-lg transition-all ${
+                lpActiveTab === "content"
+                  ? "bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-b-2 border-purple-500"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
+              }`}
+            >
+              📚 เนื้อหาแผน
             </button>
             <button
               onClick={() => handleLpTabSwitch("original")}
@@ -325,7 +373,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
               }`}
             >
-              📄 เอกสารต้นฉบับ / ข้อความสกัด
+              📄 เอกสารต้นฉบับ
             </button>
           </div>
         </div>
@@ -337,6 +385,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               <span className="ml-2 text-sm text-muted-foreground">กำลังโหลดข้อมูล...</span>
             </div>
           ) : lpActiveTab === "original" ? (
+            /* ── ORIGINAL TAB (no edit) ── */
             <TextRenderer
               text={lpExtractedText}
               loading={lpExtractedTextLoading}
@@ -345,248 +394,82 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               tokenOut={lpTokenOut}
               costThb={lpCostThb}
             />
-          ) : isEditing ? (
-            <>
-              {/* ── EDIT MODE ── */}
-
-              {/* Unit Info */}
-              <div className="mb-4 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4">
-                <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-3">📖 ข้อมูลหน่วย</h3>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className={labelCls}>หน่วยที่</label>
-                    <input type="number" value={editData.unit_number ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, unit_number: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 3" />
-                  </div>
-                  <div>
-                    <label className={labelCls}>แผนที่</label>
-                    <input type="number" value={editData.lesson_number ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, lesson_number: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 7" />
-                  </div>
-                  <div>
-                    <label className={labelCls}>ระยะเวลา (นาที)</label>
-                    <input type="number" value={editData.duration_minutes ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, duration_minutes: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 50" />
-                  </div>
-                </div>
-                <div className="mt-2">
-                  <label className={labelCls}>ชื่อหน่วย</label>
-                  <input type="text" value={editData.unit_title || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, unit_title: e.target.value }))} className={inputCls} placeholder="ชื่อหน่วย" />
-                </div>
-              </div>
-
-              {/* OBEC Curriculum */}
-              <div className="mb-5">
-                <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">📌 หลักสูตร OBEC</h3>
-                <div className="space-y-2">
-                  <div>
-                    <label className={labelCls}>กลุ่มสาระ</label>
-                    <input type="text" value={editData.subject_area || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, subject_area: e.target.value }))} className={inputCls} placeholder="เช่น ภาษาต่างประเทศ" />
-                  </div>
-                  <div>
-                    <label className={labelCls}>สาระ</label>
-                    <input type="text" value={editData.obec_strand_name || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, obec_strand_name: e.target.value }))} className={inputCls} placeholder="เช่น จำนวนและพีชคณิต" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Learning Objectives */}
-              <div className="mb-4 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900 p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-bold text-purple-700 dark:text-purple-300">🎯 วัตถุประสงค์การเรียนรู้</h3>
-                  <button onClick={addObjective} className="flex items-center gap-1 text-xs text-purple-600 dark:text-purple-400 hover:text-purple-700 font-medium">
-                    <Plus className="w-3.5 h-3.5" /> เพิ่มข้อ
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {editObjectives.map((obj: any, idx: number) => (
-                    <div key={idx} className="bg-white dark:bg-purple-950/40 rounded-lg p-3 border border-purple-100 dark:border-purple-900/60 space-y-2">
-                      <div className="flex items-start gap-2">
-                        <textarea
-                          value={obj.title}
-                          onChange={(e) => updateObjective(idx, "title", e.target.value)}
-                          className={inputCls + " flex-1 resize-none"} rows={2} placeholder="คำอธิบายวัตถุประสงค์"
-                        />
-                        <button onClick={() => removeObjective(idx)} className="text-red-500 hover:text-red-600 mt-1 shrink-0">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <div className="flex gap-2 items-center">
-                        <select
-                          key={`bloom-${idx}-${isEditing}`}
-                          value={obj.bloom_taxonomy_level}
-                          onChange={(e) => updateObjective(idx, "bloom_taxonomy_level", e.target.value)}
-                          className={inputCls + " flex-1"}
-                        >
-                          {Object.entries(BLOOM_LEVELS).map(([key, label]) => (
-                            <option key={key} value={key}>{label}</option>
-                          ))}
-                        </select>
-                      </div>
+          ) : lpActiveTab === "metadata" ? (
+            /* ══════════ METADATA TAB ══════════ */
+            isEditing ? (
+              <>
+                {/* ── EDIT METADATA ── */}
+                {/* Unit Info */}
+                <div className="mb-4 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4">
+                  <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-3">📖 ข้อมูลหน่วย</h3>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className={labelCls}>หน่วยที่</label>
+                      <input type="number" value={editData.unit_number ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, unit_number: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 3" />
                     </div>
-                  ))}
-                  {editObjectives.length === 0 && (
-                    <p className="text-xs text-muted-foreground italic py-2">ยังไม่มีวัตถุประสงค์ — กด "เพิ่มข้อ"</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Assessment Items */}
-              <div className="mb-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-300">📝 รายการประเมิน</h3>
-                  <button onClick={addAssessment} className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 font-medium">
-                    <Plus className="w-3.5 h-3.5" /> เพิ่ม
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  {editAssessments.map((ass: any, idx: number) => (
-                    <div key={idx} className="bg-white dark:bg-emerald-950/40 rounded-lg p-3 border border-emerald-100 dark:border-emerald-900/60 space-y-2">
-                      <div className="flex items-start gap-2">
-                        <input
-                          type="text" value={ass.title}
-                          onChange={(e) => updateAssessment(idx, "title", e.target.value)}
-                          className={inputCls + " flex-1"} placeholder="ชื่อรายการประเมิน"
-                        />
-                        <button onClick={() => removeAssessment(idx)} className="text-red-500 hover:text-red-600 mt-1 shrink-0">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <div className="flex gap-2 items-center">
-                        <select
-                          key={`assess-${idx}-${isEditing}`}
-                          value={ass.assessment_type}
-                          onChange={(e) => updateAssessment(idx, "assessment_type", e.target.value)}
-                          className={inputCls + " flex-1"}
-                        >
-                          <option value="formative">Formative (ระหว่างเรียน)</option>
-                          <option value="summative">Summative (สรุปผล)</option>
-                          <option value="diagnostic">Diagnostic (วินิจฉัย)</option>
-                          <option value="peer_assessment">Peer Assessment (ประเมินเพื่อน)</option>
-                          <option value="self_assessment">Self Assessment (ประเมินตนเอง)</option>
-                          <option value="performance_task">Performance Task (การแสดงผล)</option>
-                        </select>
-                        <input
-                          type="number" value={ass.max_points}
-                          onChange={(e) => updateAssessment(idx, "max_points", parseFloat(e.target.value) || 0)}
-                          className={inputCls + " w-24"} placeholder="คะแนน" min={0} step={0.5}
-                        />
-                      </div>
+                    <div>
+                      <label className={labelCls}>แผนที่</label>
+                      <input type="number" value={editData.lesson_number ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, lesson_number: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 7" />
                     </div>
-                  ))}
-                  {editAssessments.length === 0 && (
-                    <p className="text-xs text-muted-foreground italic py-2">ยังไม่มีรายการประเมิน — กด "เพิ่ม"</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Teaching Methods */}
-              <div className="mb-4 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 p-4">
-                <h3 className="text-sm font-bold text-blue-700 dark:text-blue-300 mb-3">📖 วิธีการสอน</h3>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {(editData.teaching_methods || []).map((m: string, i: number) => (
-                    <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded-full">
-                      {m}
-                      <button onClick={() => removeTag("teaching_methods", i)} className="hover:text-red-500">×</button>
-                    </span>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text" value={newTagInput.teaching_methods || ""}
-                    onChange={(e) => setNewTagInput((prev) => ({ ...prev, teaching_methods: e.target.value }))}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("teaching_methods"); } }}
-                    className={inputCls + " flex-1"} placeholder="เพิ่มวิธีการสอน + Enter"
-                  />
-                  <button onClick={() => addTag("teaching_methods")} className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
-                </div>
-              </div>
-
-              {/* Teaching Materials / Activities */}
-              <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 p-4">
-                <h3 className="text-sm font-bold text-amber-700 dark:text-amber-300 mb-3">🎬 กิจกรรมการเรียนรู้</h3>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {(editData.teaching_materials || []).map((m: string, i: number) => (
-                    <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">
-                      {m}
-                      <button onClick={() => removeTag("teaching_materials", i)} className="hover:text-red-500">×</button>
-                    </span>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text" value={newTagInput.teaching_materials || ""}
-                    onChange={(e) => setNewTagInput((prev) => ({ ...prev, teaching_materials: e.target.value }))}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("teaching_materials"); } }}
-                    className={inputCls + " flex-1"} placeholder="เพิ่มกิจกรรม + Enter"
-                  />
-                  <button onClick={() => addTag("teaching_materials")} className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
-                </div>
-              </div>
-
-              {/* Resources Needed */}
-              <div className="mb-4 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 p-4">
-                <h3 className="text-sm font-bold text-teal-700 dark:text-teal-300 mb-3">📚 แหล่งเรียนรู้/สื่อการสอน</h3>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {(editData.resources_needed || []).map((r: string, i: number) => (
-                    <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs rounded-full">
-                      {r}
-                      <button onClick={() => removeTag("resources_needed", i)} className="hover:text-red-500">×</button>
-                    </span>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text" value={newTagInput.resources_needed || ""}
-                    onChange={(e) => setNewTagInput((prev) => ({ ...prev, resources_needed: e.target.value }))}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("resources_needed"); } }}
-                    className={inputCls + " flex-1"} placeholder="เพิ่มสื่อ/แหล่งเรียนรู้ + Enter"
-                  />
-                  <button onClick={() => addTag("resources_needed")} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
-                </div>
-              </div>
-
-              {/* Homework Assignment */}
-              <div className="mb-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-4">
-                <label className="block text-sm font-bold text-rose-700 dark:text-rose-300 mb-3">📝 การบ้าน</label>
-                <textarea
-                  value={editData.homework_assignment || ""}
-                  onChange={(e) => setEditData((prev: any) => ({ ...prev, homework_assignment: e.target.value }))}
-                  className={inputCls + " resize-none"} rows={3} placeholder="รายละเอียดการบ้าน"
-                />
-              </div>
-
-              {/* HITL: structured sections (Decision B1) */}
-              {editSections.length > 0 && (
-                <div className="mb-4">
-                  <LessonPlanSectionEditor
-                    sections={editSections}
-                    saving={saving}
-                    onSaveSections={handleSaveSections}
-                    onFinalize={handleFinalizeReview}
-                  />
-                </div>
-              )}
-            </>
-          ) : (
-            <>
-              {/* ── VIEW MODE (original) ── */}
-
-              {/* Unit Info */}
-              {(lpPopupData.unit_number || lpPopupData.unit_title) && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📖 ข้อมูลหน่วย</h3>
-                  <div className="bg-muted/30 rounded-lg p-3 border border-border space-y-1">
-                    <p className="text-sm text-foreground">
-                      {lpPopupData.unit_number ? `หน่วยที่ ${lpPopupData.unit_number}` : ""}
-                      {lpPopupData.unit_title ? ` — ${lpPopupData.unit_title}` : ""}
-                      {lpPopupData.lesson_number ? ` / แผนที่ ${lpPopupData.lesson_number}` : ""}
-                    </p>
+                    <div>
+                      <label className={labelCls}>ระยะเวลา (นาที)</label>
+                      <input type="number" value={editData.duration_minutes ?? ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, duration_minutes: e.target.value ? parseInt(e.target.value) : null }))} className={inputCls} placeholder="เช่น 50" />
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <label className={labelCls}>ชื่อหน่วย</label>
+                    <input type="text" value={editData.unit_title || ""} onChange={(e) => setEditData((prev: any) => ({ ...prev, unit_title: e.target.value }))} className={inputCls} placeholder="ชื่อหน่วย" />
                   </div>
                 </div>
-              )}
 
-              {/* OBEC Curriculum */}
-              {(lpPopupData.obec_strand_name || (lpPopupData.obec_indicator_ids && lpPopupData.obec_indicator_ids.length > 0)) && (
+                {/* P11: OBEC via OBECSelector embed */}
                 <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📌 หลักสูตร OBEC</h3>
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">📌 หลักสูตร OBEC — กลุ่มสาระ / สาระ / มาตรฐาน / ตัวชี้วัด</h3>
+                  <OBECSelector
+                    subject={editSubjectThai}
+                    grade={editGradeLabel}
+                    value={obecEditSelection}
+                    onChange={setObecEditSelection}
+                    disabled={saving}
+                    suggestedStandardCode={editData.obec_standard_codes?.[0]}
+                    suggestedIndicatorIds={editData.obec_indicator_ids}
+                  />
+                </div>
+
+                {/* Course context (read-only fallback) */}
+                <div className="mb-4 rounded-xl bg-muted/30 border border-border p-4">
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2">🏫 บริบทห้องเรียน (อ้างอิง)</h3>
+                  <div className="grid grid-cols-2 gap-3 text-sm">
+                    <div><span className="text-xs text-muted-foreground">วิชา:</span> <span className="text-foreground">{SUBJECT_TH[courseSubject || ""] || courseSubject || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ระดับชั้น:</span> <span className="text-foreground">{courseGrade || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ปีการศึกษา:</span> <span className="text-foreground">{courseYear || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ภาคเรียน:</span> <span className="text-foreground">{courseSemester || "—"}</span></div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* ── VIEW METADATA ── */}
+                {/* Unit Info */}
+                {(lpPopupData.unit_number || lpPopupData.unit_title || lpPopupData.lesson_number || lpPopupData.duration_minutes) && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📖 ข้อมูลหน่วย</h3>
+                    <div className="bg-muted/30 rounded-lg p-3 border border-border space-y-1">
+                      <p className="text-sm text-foreground">
+                        {lpPopupData.unit_number ? `หน่วยที่ ${lpPopupData.unit_number}` : ""}
+                        {lpPopupData.unit_title ? ` — ${lpPopupData.unit_title}` : ""}
+                        {lpPopupData.lesson_number ? ` / แผนที่ ${lpPopupData.lesson_number}` : ""}
+                      </p>
+                      {lpPopupData.duration_minutes && (
+                        <p className="text-sm text-muted-foreground">⏱️ ระยะเวลา {lpPopupData.duration_minutes} นาที</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* OBEC Curriculum */}
+                <div className="mb-5">
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📌 หลักสูตร OBEC — กลุ่มสาระ / สาระ / มาตรฐาน / ตัวชี้วัด</h3>
                   <div className="bg-muted/30 rounded-lg p-3 border border-border space-y-1">
                     {lpPopupData.subject_area && (
                       <div className="flex items-center gap-2">
@@ -622,180 +505,375 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                         </div>
                       </div>
                     )}
+                    {/* P11: OBEC unmatched warning */}
+                    {hasNoObec && isCompleted && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 pt-1 border-t border-border mt-2">
+                        ⚠️ ยังไม่ผูกตัวชี้วัด OBEC — กด &quot;แก้ไข&quot; เพื่อเลือกกลุ่มสาระ/สาระ/ตัวชี้วัด (บันทึก draft ได้โดยไม่ต้องผูก)
+                      </p>
+                    )}
                   </div>
                 </div>
-              )}
 
-              {/* Learning Objectives */}
-              {lpObjectives.length > 0 ? (
+                {/* Course context (read-only) */}
                 <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้</h3>
+                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🏫 บริบทห้องเรียน</h3>
+                  <div className="bg-muted/30 rounded-lg p-3 border border-border grid grid-cols-2 gap-3 text-sm">
+                    <div><span className="text-xs text-muted-foreground">วิชา:</span> <span className="text-foreground">{SUBJECT_TH[courseSubject || ""] || courseSubject || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ระดับชั้น:</span> <span className="text-foreground">{courseGrade || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ปีการศึกษา:</span> <span className="text-foreground">{courseYear || "—"}</span></div>
+                    <div><span className="text-xs text-muted-foreground">ภาคเรียน:</span> <span className="text-foreground">{courseSemester || "—"}</span></div>
+                  </div>
+                </div>
+
+                {/* P11: extraction error from backend */}
+                {extractionError && isCompleted && (
+                  <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-300">
+                    ⚠️ สกัดได้ไม่ครบ: {extractionError}
+                  </div>
+                )}
+              </>
+            )
+          ) : (
+            /* ══════════ CONTENT TAB ══════════ */
+            isEditing ? (
+              <>
+                {/* ── EDIT CONTENT ── */}
+                {/* Learning Objectives */}
+                <div className="mb-4 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900 p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-bold text-purple-700 dark:text-purple-300">🎯 วัตถุประสงค์การเรียนรู้</h3>
+                    <button onClick={addObjective} className="flex items-center gap-1 text-xs text-purple-600 dark:text-purple-400 hover:text-purple-700 font-medium">
+                      <Plus className="w-3.5 h-3.5" /> เพิ่มข้อ
+                    </button>
+                  </div>
                   <div className="space-y-2">
-                    {lpObjectives.map((obj: any, idx: number) => (
-                      <div key={obj.id || idx} className="bg-muted/30 rounded-lg p-3 border border-border">
-                        <p className="text-sm font-medium text-foreground">{obj.title || obj.description || "ไม่มีชื่อ"}</p>
-                        <div className="flex items-center gap-2 mt-1">
-                          {obj.bloom_taxonomy_level && (
-                            <span className="px-1.5 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded">{BLOOM_LEVELS[obj.bloom_taxonomy_level] || obj.bloom_taxonomy_level}</span>
-                          )}
-                          {obj.difficulty_level && (
-                            <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">ระดับ {obj.difficulty_level}</span>
-                          )}
+                    {editObjectives.map((obj: any, idx: number) => (
+                      <div key={idx} className="bg-white dark:bg-purple-950/40 rounded-lg p-3 border border-purple-100 dark:border-purple-900/60 space-y-2">
+                        <div className="flex items-start gap-2">
+                          <textarea
+                            value={obj.title}
+                            onChange={(e) => updateObjective(idx, "title", e.target.value)}
+                            className={inputCls + " flex-1 resize-none"} rows={2} placeholder="คำอธิบายวัตถุประสงค์"
+                          />
+                          <button onClick={() => removeObjective(idx)} className="text-red-500 hover:text-red-600 mt-1 shrink-0">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="flex gap-2 items-center">
+                          <select
+                            key={`bloom-${idx}-${isEditing}`}
+                            value={obj.bloom_taxonomy_level}
+                            onChange={(e) => updateObjective(idx, "bloom_taxonomy_level", e.target.value)}
+                            className={inputCls + " flex-1"}
+                          >
+                            {Object.entries(BLOOM_LEVELS).map(([key, label]) => (
+                              <option key={key} value={key}>{label}</option>
+                            ))}
+                          </select>
                         </div>
                       </div>
                     ))}
+                    {editObjectives.length === 0 && (
+                      <p className="text-xs text-muted-foreground italic py-2">ยังไม่มีวัตถุประสงค์ — กด &quot;เพิ่มข้อ&quot;</p>
+                    )}
                   </div>
                 </div>
-              ) : (lpPopupData.learning_objectives_text || lpPopupData.description) ? (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้ (สรุป)</h3>
-                  <div className="bg-muted/30 rounded-lg p-3 border border-border">
-                    <p className="text-sm text-foreground whitespace-pre-wrap">{lpPopupData.learning_objectives_text || lpPopupData.description}</p>
+
+                {/* Assessment Items */}
+                <div className="mb-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-bold text-emerald-700 dark:text-emerald-300">📝 รายการประเมิน</h3>
+                    <button onClick={addAssessment} className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 font-medium">
+                      <Plus className="w-3.5 h-3.5" /> เพิ่ม
+                    </button>
                   </div>
-                </div>
-              ) : null}
-
-              {/* Loading State Indicator */}
-              {lpLoading && (
-                <div className="mb-4 p-3 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-lg flex items-center gap-2 text-xs text-purple-700 dark:text-purple-300">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>กำลังโหลดวัตถุประสงค์การเรียนรู้และรายการประเมิน...</span>
-                </div>
-              )}
-
-              {/* Missing objectives placeholder */}
-              {!lpLoading && lpObjectives.length === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description &&
-                (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
-                <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300">
-                  ⚠️ ไม่พบวัตถุประสงค์การเรียนรู้ — กด "สกัดข้อมูลใหม่" เพื่อสกัดข้อมูลชุดใหม่
-                </div>
-              )}
-
-              {/* Assessment Items */}
-              {lpAssessments.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 รายการประเมิน</h3>
                   <div className="space-y-2">
-                    {lpAssessments.map((ass: any, idx: number) => (
-                      <div key={ass.id || idx} className="bg-muted/30 rounded-lg p-3 border border-border">
-                        <p className="text-sm font-medium text-foreground">{ass.title || ass.question_text || "ไม่มีชื่อ"}</p>
-                        <div className="flex items-center gap-2 mt-1">
-                          {ass.assessment_type && (
-                            <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded">{ASSESSMENT_TYPES[ass.assessment_type] || ass.assessment_type}</span>
-                          )}
-                          {ass.question_type && (
-                            <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">{TOOL_TYPES[ass.question_type] || ass.question_type}</span>
-                          )}
-                          {ass.max_points !== undefined && (
-                            <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">{ass.max_points} คะแนน</span>
-                          )}
+                    {editAssessments.map((ass: any, idx: number) => (
+                      <div key={idx} className="bg-white dark:bg-emerald-950/40 rounded-lg p-3 border border-emerald-100 dark:border-emerald-900/60 space-y-2">
+                        <div className="flex items-start gap-2">
+                          <input
+                            type="text" value={ass.title}
+                            onChange={(e) => updateAssessment(idx, "title", e.target.value)}
+                            className={inputCls + " flex-1"} placeholder="ชื่อรายการประเมิน"
+                          />
+                          <button onClick={() => removeAssessment(idx)} className="text-red-500 hover:text-red-600 mt-1 shrink-0">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="flex gap-2 items-center">
+                          <select
+                            key={`assess-${idx}-${isEditing}`}
+                            value={ass.assessment_type}
+                            onChange={(e) => updateAssessment(idx, "assessment_type", e.target.value)}
+                            className={inputCls + " flex-1"}
+                          >
+                            <option value="formative">Formative (ระหว่างเรียน)</option>
+                            <option value="summative">Summative (สรุปผล)</option>
+                            <option value="diagnostic">Diagnostic (วินิจฉัย)</option>
+                            <option value="peer_assessment">Peer Assessment (ประเมินเพื่อน)</option>
+                            <option value="self_assessment">Self Assessment (ประเมินตนเอง)</option>
+                            <option value="performance_task">Performance Task (การแสดงผล)</option>
+                          </select>
+                          <input
+                            type="number" value={ass.max_points}
+                            onChange={(e) => updateAssessment(idx, "max_points", parseFloat(e.target.value) || 0)}
+                            className={inputCls + " w-24"} placeholder="คะแนน" min={0} step={0.5}
+                          />
                         </div>
                       </div>
                     ))}
+                    {editAssessments.length === 0 && (
+                      <p className="text-xs text-muted-foreground italic py-2">ยังไม่มีรายการประเมิน — กด &quot;เพิ่ม&quot;</p>
+                    )}
                   </div>
                 </div>
-              )}
-              {/* Empty assessments warning — single-wave: wave1 may not extract
-                  assessments; the fill pass may also fail. Warn the teacher so
-                  they can re-extract or add manually instead of silently missing data. */}
-              {lpAssessments.length === 0 && lpPopupData.processing_status === "completed" && (
-                <div className="mb-5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3">
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    ⚠️ ยังไม่มีรายการประเมิน — ลองกด &quot;สกัดข้อมูลใหม่&quot; หรือเพิ่มเองในโหมดแก้ไข
-                  </p>
-                </div>
-              )}
 
-              {/* Teaching Methods */}
-              {lpPopupData.teaching_methods && lpPopupData.teaching_methods.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📖 วิธีการสอน</h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {lpPopupData.teaching_methods.map((m: string, i: number) => (
-                      <span key={i} className="px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded-full">{m}</span>
+                {/* Teaching Methods */}
+                <div className="mb-4 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 p-4">
+                  <h3 className="text-sm font-bold text-blue-700 dark:text-blue-300 mb-3">📖 วิธีการสอน</h3>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {(editData.teaching_methods || []).map((m: string, i: number) => (
+                      <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded-full">
+                        {m}
+                        <button onClick={() => removeTag("teaching_methods", i)} className="hover:text-red-500">×</button>
+                      </span>
                     ))}
                   </div>
-                </div>
-              )}
-
-              {/* Activities / Teaching Materials */}
-              {lpPopupData.teaching_materials && lpPopupData.teaching_materials.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎬 กิจกรรมการเรียนรู้</h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {lpPopupData.teaching_materials.map((m: string, i: number) => (
-                      <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
-                    ))}
+                  <div className="flex gap-2">
+                    <input
+                      type="text" value={newTagInput.teaching_methods || ""}
+                      onChange={(e) => setNewTagInput((prev) => ({ ...prev, teaching_methods: e.target.value }))}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("teaching_methods"); } }}
+                      className={inputCls + " flex-1"} placeholder="เพิ่มวิธีการสอน + Enter"
+                    />
+                    <button onClick={() => addTag("teaching_methods")} className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
                   </div>
                 </div>
-              )}
 
-              {/* Resources Needed */}
-              {lpPopupData.resources_needed && lpPopupData.resources_needed.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📚 แหล่งเรียนรู้/สื่อการสอน</h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {lpPopupData.resources_needed.map((r: string, i: number) => (
-                      <span key={i} className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs rounded-full">{r}</span>
+                {/* Teaching Materials / Activities */}
+                <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 p-4">
+                  <h3 className="text-sm font-bold text-amber-700 dark:text-amber-300 mb-3">🎬 กิจกรรมการเรียนรู้</h3>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {(editData.teaching_materials || []).map((m: string, i: number) => (
+                      <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">
+                        {m}
+                        <button onClick={() => removeTag("teaching_materials", i)} className="hover:text-red-500">×</button>
+                      </span>
                     ))}
                   </div>
-                </div>
-              )}
-
-              {/* Homework Assignment */}
-              {lpPopupData.homework_assignment && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 การบ้าน</h3>
-                  <p className="text-sm text-foreground bg-muted/30 rounded-lg p-3 border border-border">{lpPopupData.homework_assignment}</p>
-                </div>
-              )}
-
-              {/* Duration */}
-              {lpPopupData.duration_minutes && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">⏱️ ระยะเวลาการสอน</h3>
-                  <p className="text-sm text-foreground">{lpPopupData.duration_minutes} นาที</p>
-                </div>
-              )}
-
-              {/* Missing lesson details placeholder */}
-              {!lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length &&
-                !lpPopupData.resources_needed?.length &&
-                (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
-                <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300">
-                  ⚠️ ไม่พบวิธีการสอน กิจกรรม และสื่อการสอน — กด "สกัดข้อมูลใหม่"
-                </div>
-              )}
-
-              {/* Assessment Methods (from lesson plan, not assessment items) */}
-              {lpPopupData.assessment_methods && lpPopupData.assessment_methods.length > 0 && (
-                <div className="mb-5">
-                  <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 วิธีการประเมิน</h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {lpPopupData.assessment_methods.map((m: string, i: number) => (
-                      <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
-                    ))}
+                  <div className="flex gap-2">
+                    <input
+                      type="text" value={newTagInput.teaching_materials || ""}
+                      onChange={(e) => setNewTagInput((prev) => ({ ...prev, teaching_materials: e.target.value }))}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("teaching_materials"); } }}
+                      className={inputCls + " flex-1"} placeholder="เพิ่มกิจกรรม + Enter"
+                    />
+                    <button onClick={() => addTag("teaching_materials")} className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
                   </div>
                 </div>
-              )}
 
-              {/* No data at all warning */}
-              {lpObjectives.length === 0 && lpAssessments.length === 0 &&
+                {/* Resources Needed */}
+                <div className="mb-4 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 p-4">
+                  <h3 className="text-sm font-bold text-teal-700 dark:text-teal-300 mb-3">📚 แหล่งเรียนรู้/สื่อการสอน</h3>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {(editData.resources_needed || []).map((r: string, i: number) => (
+                      <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs rounded-full">
+                        {r}
+                        <button onClick={() => removeTag("resources_needed", i)} className="hover:text-red-500">×</button>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text" value={newTagInput.resources_needed || ""}
+                      onChange={(e) => setNewTagInput((prev) => ({ ...prev, resources_needed: e.target.value }))}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTag("resources_needed"); } }}
+                      className={inputCls + " flex-1"} placeholder="เพิ่มสื่อ/แหล่งเรียนรู้ + Enter"
+                    />
+                    <button onClick={() => addTag("resources_needed")} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm rounded-lg shrink-0">เพิ่ม</button>
+                  </div>
+                </div>
+
+                {/* Homework Assignment */}
+                <div className="mb-4 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 p-4">
+                  <label className="block text-sm font-bold text-rose-700 dark:text-rose-300 mb-3">📝 การบ้าน</label>
+                  <textarea
+                    value={editData.homework_assignment || ""}
+                    onChange={(e) => setEditData((prev: any) => ({ ...prev, homework_assignment: e.target.value }))}
+                    className={inputCls + " resize-none"} rows={3} placeholder="รายละเอียดการบ้าน"
+                  />
+                </div>
+
+                {/* HITL: structured sections (Decision B1) */}
+                {editSections.length > 0 && (
+                  <div className="mb-4">
+                    <LessonPlanSectionEditor
+                      sections={editSections}
+                      saving={saving}
+                      onSaveSections={handleSaveSections}
+                      onFinalize={handleFinalizeReview}
+                    />
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {/* ── VIEW CONTENT ── */}
+                {/* Learning Objectives */}
+                {lpObjectives.length > 0 ? (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้</h3>
+                    <div className="space-y-2">
+                      {lpObjectives.map((obj: any, idx: number) => (
+                        <div key={obj.id || idx} className="bg-muted/30 rounded-lg p-3 border border-border">
+                          <p className="text-sm font-medium text-foreground">{obj.title || obj.description || "ไม่มีชื่อ"}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            {obj.bloom_taxonomy_level && (
+                              <span className="px-1.5 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded">{BLOOM_LEVELS[obj.bloom_taxonomy_level] || obj.bloom_taxonomy_level}</span>
+                            )}
+                            {obj.difficulty_level && (
+                              <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">ระดับ {obj.difficulty_level}</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (lpPopupData.learning_objectives_text || lpPopupData.description) ? (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้ (สรุป)</h3>
+                    <div className="bg-muted/30 rounded-lg p-3 border border-border">
+                      <p className="text-sm text-foreground whitespace-pre-wrap">{lpPopupData.learning_objectives_text || lpPopupData.description}</p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* P11: Missing objectives warning */}
+                {hasNoObjectives && isCompleted && (
+                  <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300">
+                    ⚠️ ยังไม่มีวัตถุประสงค์การเรียนรู้ — กด &quot;แก้ไข&quot; เพื่อเพิ่มเอง หรือ &quot;สกัดข้อมูลใหม่&quot;
+                  </div>
+                )}
+
+                {/* Assessment Items */}
+                {lpAssessments.length > 0 && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 รายการประเมิน</h3>
+                    <div className="space-y-2">
+                      {lpAssessments.map((ass: any, idx: number) => (
+                        <div key={ass.id || idx} className="bg-muted/30 rounded-lg p-3 border border-border">
+                          <p className="text-sm font-medium text-foreground">{ass.title || ass.question_text || "ไม่มีชื่อ"}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            {ass.assessment_type && (
+                              <span className="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded">{ASSESSMENT_TYPES[ass.assessment_type] || ass.assessment_type}</span>
+                            )}
+                            {ass.question_type && (
+                              <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">{TOOL_TYPES[ass.question_type] || ass.question_type}</span>
+                            )}
+                            {ass.max_points !== undefined && (
+                              <span className="px-1.5 py-0.5 bg-muted text-muted-foreground text-xs rounded">{ass.max_points} คะแนน</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {/* P11: Missing assessments warning */}
+                {hasNoAssessments && isCompleted && (
+                  <div className="mb-5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3">
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      ⚠️ ยังไม่มีรายการประเมิน — กด &quot;แก้ไข&quot; เพื่อเพิ่มเอง หรือ &quot;สกัดข้อมูลใหม่&quot;
+                    </p>
+                  </div>
+                )}
+
+                {/* Teaching Methods */}
+                {lpPopupData.teaching_methods && lpPopupData.teaching_methods.length > 0 && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📖 วิธีการสอน</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lpPopupData.teaching_methods.map((m: string, i: number) => (
+                        <span key={i} className="px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs rounded-full">{m}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Activities / Teaching Materials */}
+                {lpPopupData.teaching_materials && lpPopupData.teaching_materials.length > 0 && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎬 กิจกรรมการเรียนรู้</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lpPopupData.teaching_materials.map((m: string, i: number) => (
+                        <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Resources Needed */}
+                {lpPopupData.resources_needed && lpPopupData.resources_needed.length > 0 && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📚 แหล่งเรียนรู้/สื่อการสอน</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lpPopupData.resources_needed.map((r: string, i: number) => (
+                        <span key={i} className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs rounded-full">{r}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Homework Assignment */}
+                {lpPopupData.homework_assignment && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 การบ้าน</h3>
+                    <p className="text-sm text-foreground bg-muted/30 rounded-lg p-3 border border-border">{lpPopupData.homework_assignment}</p>
+                  </div>
+                )}
+
+                {/* Assessment Methods (from lesson plan, not assessment items) */}
+                {lpPopupData.assessment_methods && lpPopupData.assessment_methods.length > 0 && (
+                  <div className="mb-5">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">📝 วิธีการประเมิน</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {lpPopupData.assessment_methods.map((m: string, i: number) => (
+                        <span key={i} className="px-2 py-0.5 bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 text-xs rounded-full">{m}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* P11: Missing lesson details warning */}
+                {hasNoLessonDetails && isCompleted && (
+                  <div className="mb-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300">
+                    ⚠️ ยังไม่มีวิธีการสอน กิจกรรม และสื่อการสอน — กด &quot;แก้ไข&quot; เพื่อเพิ่มเอง หรือ &quot;สกัดข้อมูลใหม่&quot;
+                  </div>
+                )}
+
+                {/* P11: extraction error from backend */}
+                {extractionError && isCompleted && (
+                  <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-300">
+                    ⚠️ สกัดได้ไม่ครบ: {extractionError}
+                  </div>
+                )}
+
+                {/* No data at all warning */}
+                {lpObjectives.length === 0 && lpAssessments.length === 0 &&
                 !lpPopupData.learning_objectives_text && !lpPopupData.teaching_methods?.length &&
                 !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length &&
-                !lpPopupData.assessment_methods?.length && !lpPopupData.unit_number &&
-                !lpPopupData.unit_title && !lpPopupData.duration_minutes && !lpPopupData.obec_strand_name &&
-                (lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
+                !lpPopupData.assessment_methods?.length && isCompleted && (
                 <div className="text-center py-8 text-muted-foreground text-sm bg-muted/30 rounded-lg border border-border">
                   ⚠️ ไม่พบข้อมูลที่สกัดได้ (LLM ไม่ส่งคืน JSON ที่ถูกต้อง)<br/>
                   <span className="text-xs text-muted-foreground/60 mt-1 block">ลองอัพโหลดไฟล์ใหม่หรือเปลี่ยน model LLM</span>
                 </div>
-              )}
-            </>
+                )}
+              </>
+            )
           )}
         </div>
 
-        {/* ── Footer ── */}
+        {/* ── Footer ── P11: merged 2 verify buttons into 1 (✅ ยืนยันข้อมูล) */}
         {isEditing ? (
           <div className="bg-card/95 backdrop-blur border-t border-border p-4 shadow-lg shrink-0">
             <div className="flex gap-3">
@@ -810,7 +888,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 disabled={saving}
                 className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
               >
-                {saving ? "⏳ กำลังบันทึก..." : "💾 บันทึกการแก้ไข"}
+                {saving ? "⏳ กำลังบันทึก..." : "💾 บันทึก (draft)"}
               </button>
             </div>
           </div>
@@ -826,26 +904,19 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               >
                 ✏️ แก้ไข
               </button>
+              {/* P11: single verify/finalize button (merged ✅ ยืนยันข้อมูล + 🔖 ผ่านการตรวจสอบ) */}
               {(lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
                 <button
                   onClick={handleVerifyLessonPlan}
                   disabled={lpVerifying}
                   className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
                 >
-                  {lpVerifying ? "⏳ กำลังบันทึก..." : "✅ ยืนยันข้อมูล"}
+                  {lpVerifying ? "⏳ กำลังยืนยัน..." : "✅ ยืนยันข้อมูล"}
                 </button>
               )}
-              {lpPopupData.processing_status !== "pending" && (
-                <button
-                  onClick={handleFinalizeReview}
-                  disabled={finalizing}
-                  className="flex-1 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
-                >
-                  {finalizing ? "⏳ กำลังยืนยัน..." : "🔖 ผ่านการตรวจสอบ (Verified)"}
-                </button>
-              )}
+              {/* Re-extract: shown when key content is missing after completion */}
               {lpPopupData.processing_status !== "pending" &&
-                (lpObjectives.length === 0 || !lpPopupData.teaching_methods?.length) && (
+                (hasNoObjectives || hasNoAssessments || hasNoLessonDetails) && (
                 <button
                   onClick={handleReExtract}
                   disabled={lpReExtracting}

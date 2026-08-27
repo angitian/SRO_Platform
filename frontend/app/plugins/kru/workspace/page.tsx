@@ -30,7 +30,6 @@ import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/
 import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
 import { getExamTitle } from "@/lib/constants/exam-types";
 import OBECSelector, { type OBECSelection } from "@/components/kru/upload/OBECSelector";
-import SmartPreviewPanel, { type PreviewFields } from "@/components/kru/upload/SmartPreviewPanel";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
 import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";
 import { TextRenderer } from "@/components/kru/viewers/TextRenderer";
@@ -369,7 +368,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [lpLoading, setLpLoading] = useState(false);
   const [lpVerifying, setLpVerifying] = useState(false);
   const [lpReExtracting, setLpReExtracting] = useState(false);
-  const [lpActiveTab, setLpActiveTab] = useState<"summary" | "original">("summary");
+  const [lpActiveTab, setLpActiveTab] = useState<"metadata" | "content" | "original">("metadata");
   const [lpExtractedText, setLpExtractedText] = useState<string | null>(null);
   const [lpExtractedFilename, setLpExtractedFilename] = useState<string | null>(null);
   const [lpExtractedTextLoading, setLpExtractedTextLoading] = useState(false);
@@ -384,7 +383,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpObjectives([]);
     setLpAssessments([]);
     setLpIndicatorDetails([]);
-    setLpActiveTab("summary");
+    setLpActiveTab("metadata");
     setLpExtractedText(null);
     setLpExtractedFilename(null);
     setLpTokenIn(null);
@@ -449,7 +448,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpPopupData(null);
     setLpObjectives([]);
     setLpAssessments([]);
-    setLpActiveTab("summary");
+    setLpActiveTab("metadata");
     setLpExtractedText(null);
     setLpExtractedFilename(null);
     setLpTokenIn(null);
@@ -459,7 +458,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     lpPopupStatusRef.current = null;
   };
 
-  const handleLpTabSwitch = async (tab: "summary" | "original") => {
+  const handleLpTabSwitch = async (tab: "metadata" | "content" | "original") => {
     setLpActiveTab(tab);
     if (tab === "original" && lpPopupId && lpExtractedTextFetchedRef.current !== lpPopupId) {
       lpExtractedTextFetchedRef.current = lpPopupId;
@@ -898,7 +897,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   });
 
   // ── Form state ──
-  const [planName, setPlanName] = useState("");
+  // P11: planName state removed — title fallback uses scannedMeta/filename
+  // directly in handleUpload; teacher edits title in LpHitlPopup review.
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1004,8 +1004,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // P9: dataset consent + document_id reuse (lesson upload flow)
   const [datasetConsent, setDatasetConsent] = useState(false);
   const [scannedDocumentId, setScannedDocumentId] = useState<string | null>(null);
-  // Preview fields managed by SmartPreviewPanel component
-  const [previewFields, setPreviewFields] = useState<PreviewFields | null>(null);
+  // P11: previewFields state removed — SmartPreviewPanel no longer rendered
+  // in upload zone; metadata edited in LpHitlPopup review instead.
 
   // Removed auto-fill planName when strand selected to prevent overriding user input
   // useEffect(() => {
@@ -1048,11 +1048,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setScannedMeta(meta);
       setScannedDocumentId(meta?.document_id || null);
       setShowPreview(true);
-      // Auto-fill plan name if lesson_title, unit_title, or unit_number available
-      const autoName = meta?.lesson_title || meta?.unit_title || (meta?.unit_number
-        ? `แผนการสอน หน่วยที่ ${meta.unit_number}${meta.lesson_number ? ` แผนที่ ${meta.lesson_number}` : ""}`
-        : "");
-      if (autoName) setPlanName(autoName);
+      // P11: planName auto-fill removed — title fallback uses scannedMeta
+      // directly in handleUpload; teacher edits title in LpHitlPopup review.
       // OBECSelector owns OBEC pre-fill via suggestedStandardCode /
       // suggestedIndicatorNumbers / suggestedIndicatorIds props (passed
       // through TabUploadLesson). Do NOT setObecSelection here — doing so
@@ -1072,20 +1069,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setUploadError("กรุณาเลือกไฟล์แผนการสอน");
       return;
     }
-    // Prioritize planName (manual/auto-filled input) then fallback to scannedMeta.lesson_title
-    const finalPlanName = planName || scannedMeta?.lesson_title;
-    if (!finalPlanName || !finalPlanName.trim()) {
-      setUploadError("กรุณากรอกชื่อแผนการสอน");
-      return;
-    }
-    if (!obecSelection.strandName) {
-      setUploadError("กรุณาเลือกสาระ OBEC");
-      return;
-    }
-    if (obecSelection.indicatorIds.length === 0) {
-      setUploadError("กรุณาเลือกตัวชี้วัด OBEC อย่างน้อย 1 ข้อ");
-      return;
-    }
+    // P11: no validation blocking — title/OBEC can be filled in the popup
+    // review before finalize. Fallback chain: scanned title → filename (no ext).
+    const finalPlanName = (scannedMeta?.lesson_title || selectedFile.name.replace(/\.[^.]+$/, "")).trim();
 
     // Safety net: if the OBECSelector didn't apply wave1 suggestions (effect
     // timing/reset bug), fall back to scannedMeta.curriculum_alignment so we
@@ -1107,13 +1093,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setUploadSuccess(null);
 
     try {
-      // Use preview values (user may have edited them)
-      const previewGrade = previewFields?.grade || course.grade;
+      // P11: use course card values directly (previewFields/SmartPreviewPanel
+      // removed from upload zone — metadata edited in popup instead).
+      const previewGrade = course.grade;
       const gradeInfo = GRADE_MAP[previewGrade] || { academic_level: "primary", grade_level: 1 };
       const academicLevel = previewGrade.startsWith("ม.")
         ? (parseInt(previewGrade.replace(/[^0-9]/g, "")) >= 4 ? "upper_secondary" : "lower_secondary")
         : gradeInfo.academic_level;
-      // gradeLevel removed — no longer needed after removing createAcademicContext
 
       // 1. Use current course ID directly
       const academicContextId = courseId;
@@ -1146,17 +1132,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
       }
 
-      // 4. Trigger KRU extraction (Wave 2)
+      // 4. Trigger KRU extraction (single-wave + fill-only per P10)
       //    Content extraction (objectives, assessments, methods, activities, resources)
       //    is performed in the background by the backend, not reused from the smart preview.
       const extractRes = await kruApi.extractLessonPlan({
         document_id: documentId,
         academic_context_id: academicContextId,
         lesson_title: finalPlanName,
-        subject_area: previewFields?.subject || course.subject,
+        subject_area: course.subject,
         academic_level: academicLevel,
         duration_minutes: scannedMeta?.duration_minutes || 50,
-        obec_strand_name: obecSelection.strandName,
+        obec_strand_name: obecSelection.strandName || undefined,
         obec_standard_codes: finalStandardCodes,
         obec_indicator_ids: finalIndicatorIds,
         obec_curriculum_year: obecSelection.curriculumYear,
@@ -1166,15 +1152,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         pre_scanned_activities: scannedMeta?.activities || undefined,
         pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
         pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
-        unit_title: (previewFields?.unitTitle ?? scannedMeta?.unit_title) || undefined,
-        unit_number: (previewFields?.unitNumber ?? scannedMeta?.unit_number) || undefined,
-        lesson_number: (previewFields?.lessonNumber ?? scannedMeta?.lesson_number) || undefined,
+        unit_title: scannedMeta?.unit_title || undefined,
+        unit_number: scannedMeta?.unit_number || undefined,
+        lesson_number: scannedMeta?.lesson_number || undefined,
       });
 
       setUploadSuccess(
         `✅ อัพโหลดสำเร็จ — กำลังประมวลผล (run_id: ${extractRes.data?.run_id})`
       );
-      setPlanName("");
       setSelectedFile(null);
       setShowPreview(false);
       setScannedMeta(null);
@@ -1902,20 +1887,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             uploading={uploading}
             uploadError={uploadError}
             uploadSuccess={uploadSuccess}
-            planName={planName}
-            setPlanName={setPlanName}
             fileInputRef={fileInputRef}
             selectedFile={selectedFile}
             handleFileSelect={handleFileSelect}
             handleUpload={handleUpload}
             scanning={scanning}
             scanError={scanError}
-            showPreview={showPreview}
-            scannedMeta={scannedMeta}
-            previewFields={previewFields}
-            setPreviewFields={setPreviewFields}
-            obecSelection={obecSelection}
-            setObecSelection={setObecSelection}
             lessonPlans={lessonPlans}
             documents={documents}
             openLpPopup={openLpPopup}
@@ -2125,6 +2102,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           lpTokenIn={lpTokenIn}
           lpTokenOut={lpTokenOut}
           lpCostThb={lpCostThb}
+          courseYear={course.year}
+          courseSemester={course.semester}
+          courseSubject={course.subject}
+          courseGrade={course.grade}
           closeLpPopup={closeLpPopup}
           handleLpTabSwitch={handleLpTabSwitch}
           handleVerifyLessonPlan={handleVerifyLessonPlan}
