@@ -426,7 +426,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
           {lpLoading ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
-              <span className="ml-2 text-sm text-muted-foreground">กำลังโหลดข้อมูล...</span>
+              <span className="ml-2 text-sm text-muted-foreground">กำลังเตรียมข้อมูล...</span>
             </div>
           ) : isProcessing && lpActiveTab !== "original" ? (
             /* ── P12: ANALYZING STATE — show while extraction is running,
@@ -817,7 +817,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 {objectivesPending && (
                   <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground py-3">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>กำลังโหลดวัตถุประสงค์การเรียนรู้…</span>
+                    <span>กำลังเตรียมข้อมูลวัตถุประสงค์การเรียนรู้…</span>
                   </div>
                 )}
 
@@ -826,13 +826,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                     instead of an infinite spinner. */}
                 {objFallback && lpObjectives.length === 0 && (
                   <div className="mb-5 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
-                    <span>⚠️ ยังโหลดวัตถุประสงค์ไม่สำเร็จ</span>
+                    <span>⚠️ ยังเตรียมข้อมูลวัตถุประสงค์ไม่สำเร็จ</span>
                     <button
                       type="button"
                       onClick={() => onLpReload?.()}
                       className="shrink-0 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors"
                     >
-                      โหลดซ้ำ
+                      ลองอีกครั้ง
                     </button>
                   </div>
                 )}
@@ -867,7 +867,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                 {assessmentsPending && (
                   <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground py-3">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>กำลังโหลดรายการประเมิน…</span>
+                    <span>กำลังเตรียมข้อมูลรายการประเมิน…</span>
                   </div>
                 )}
                 {/* P12f F8: assessments fetch retried N times and kept coming
@@ -875,13 +875,13 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                     instead of an infinite spinner. */}
                 {assessFallback && lpAssessments.length === 0 && (
                   <div className="mb-5 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
-                    <span>⚠️ ยังโหลดรายการประเมินไม่สำเร็จ</span>
+                    <span>⚠️ ยังเตรียมข้อมูลรายการประเมินไม่สำเร็จ</span>
                     <button
                       type="button"
                       onClick={() => onLpReload?.()}
                       className="shrink-0 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors"
                     >
-                      โหลดซ้ำ
+                      ลองอีกครั้ง
                     </button>
                   </div>
                 )}
