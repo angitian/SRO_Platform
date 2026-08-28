@@ -377,6 +377,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   useEffect(() => { lpAssessmentsRef.current = lpAssessments; }, [lpAssessments]);
   const [lpIndicatorDetails, setLpIndicatorDetails] = useState<any[]>([]);
   const [lpLoading, setLpLoading] = useState(false);
+  // P12f F7: surface HTTP errors instead of swallowing them silently
+  // (the previous `catch {}` made fetch failures look like a permanent
+  // "กำลังโหลด…" hang). lpLoadError shows a red banner with a retry
+  // button; lpSectionFallback marks a section that retried N times and
+  // still came back empty (DB has rows but the GET keeps returning []).
+  const [lpLoadError, setLpLoadError] = useState(false);
+  const [lpSectionFallback, setLpSectionFallback] = useState<{ objectives: boolean; assessments: boolean }>({ objectives: false, assessments: false });
+  // P12f F6/F7: bounded one-shot re-fetch bookkeeping. emptyStreak counts
+  // consecutive empty results; refetchTimer holds the pending 1.5s retry.
+  const lpEmptyStreakRef = useRef(0);
+  const lpRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lpVerifying, setLpVerifying] = useState(false);
   const [lpReExtracting, setLpReExtracting] = useState(false);
   const [lpActiveTab, setLpActiveTab] = useState<"metadata" | "content" | "original">("metadata");
@@ -387,6 +398,106 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [lpTokenOut, setLpTokenOut] = useState<number | null>(null);
   const [lpCostThb, setLpCostThb] = useState<number | null>(null);
   const lpExtractedTextFetchedRef = useRef<string | null>(null);
+
+  // P12f F5/F6/F7/F9: shared structured-data fetcher used by openLpPopup,
+  // the polling auto-refresh (F3), and the one-shot 1.5s retry. Decouples
+  // objectives from assessments via allSettled (one slow/failing endpoint
+  // no longer blocks the other), surfaces HTTP errors instead of swallowing
+  // them, and schedules a fast 1.5s re-fetch when the result is empty
+  // despite positive backend counts (the race that P12e's 3s poll caught
+  // too slowly). Bounded to MAX_EMPTY_STREAK retries per popup open.
+  const MAX_EMPTY_STREAK = 4;
+  const clearLpRefetchTimer = () => {
+    if (lpRefetchTimerRef.current) {
+      clearTimeout(lpRefetchTimerRef.current);
+      lpRefetchTimerRef.current = null;
+    }
+  };
+  const runLpStructuredFetch = useCallback(async (
+    planId: string,
+    opts?: { setLoadingOnError?: boolean },
+  ) => {
+    const setLoadingOnError = opts?.setLoadingOnError ?? false;
+    // P12f F9: time the fetch so we can warn on slow calls (>3s) — helps
+    // diagnose whether the hang is a backend/proxy issue vs a frontend race.
+    const t0 = Date.now();
+    try {
+      // P12f F5: allSettled — objectives and assessments load independently.
+      // A slow/failed assessment-items call no longer blocks objectives
+      // (Promise.all fast-fail used to leave BOTH sections on "กำลังโหลด…").
+      const [objSettled, assSettled] = await Promise.allSettled([
+        kruApi.getLearningObjectives(planId),
+        kruApi.getAssessmentItems(planId, undefined, undefined, "lesson_plan"),
+      ]);
+      const elapsed = Date.now() - t0;
+      if (elapsed > 3000) {
+        console.warn(`[KRU] slow popup structured fetch: ${elapsed}ms (plan=${planId})`);
+      }
+      const objItems = objSettled.status === "fulfilled"
+        ? ((objSettled.value as any)?.data?.items || [])
+        : [];
+      const assItems = assSettled.status === "fulfilled"
+        ? ((assSettled.value as any)?.data?.items || [])
+        : [];
+      if (objSettled.status === "rejected") {
+        console.warn("[KRU] popup getLearningObjectives failed:", objSettled.reason);
+      }
+      if (assSettled.status === "rejected") {
+        console.warn("[KRU] popup getAssessmentItems failed:", assSettled.reason);
+      }
+      setLpObjectives(objItems);
+      setLpAssessments(assItems);
+      setLpLoadError(false);
+      // P12f F6/F7: if backend counts are positive but this fetch came back
+      // empty (race), schedule a fast 1.5s retry instead of waiting for the
+      // 3s poll. Stop after MAX_EMPTY_STREAK consecutive empties and mark
+      // the section as fallback so the popup shows "โหลดไม่สำเร็จ — โหลดซ้ำ"
+      // instead of an infinite spinner.
+      const matched = lessonPlansRaw.find((p: any) => p.id === planId);
+      const objCount = matched?.objective_count ?? 0;
+      const assessCount = matched?.assessment_count ?? 0;
+      const objEmpty = objCount > 0 && objItems.length === 0;
+      const assEmpty = assessCount > 0 && assItems.length === 0;
+      if (objEmpty || assEmpty) {
+        lpEmptyStreakRef.current += 1;
+        if (lpEmptyStreakRef.current >= MAX_EMPTY_STREAK) {
+          setLpSectionFallback({ objectives: objEmpty, assessments: assEmpty });
+        } else if (lpPopupIdRef.current === planId) {
+          clearLpRefetchTimer();
+          lpRefetchTimerRef.current = setTimeout(() => {
+            if (lpPopupIdRef.current === planId) {
+              runLpStructuredFetch(planId);
+            }
+          }, 1500);
+        }
+      } else {
+        lpEmptyStreakRef.current = 0;
+        setLpSectionFallback({ objectives: false, assessments: false });
+      }
+    } catch (err) {
+      console.warn("[KRU] popup structured fetch failed:", err);
+      setLpLoadError(true);
+      if (setLoadingOnError) setLpLoading(false);
+    }
+  }, [lessonPlansRaw]);
+
+  const handleLpReload = useCallback(async () => {
+    // P12f F7: manual retry from the popup's "ลองอีกครั้ง" / "โหลดซ้ำ" buttons.
+    // Resets error/fallback state and the empty-streak counter so the
+    // bounded auto-retry can run again.
+    setLpLoadError(false);
+    setLpSectionFallback({ objectives: false, assessments: false });
+    lpEmptyStreakRef.current = 0;
+    clearLpRefetchTimer();
+    if (lpPopupIdRef.current) {
+      setLpLoading(true);
+      try {
+        await runLpStructuredFetch(lpPopupIdRef.current);
+      } finally {
+        setLpLoading(false);
+      }
+    }
+  }, [runLpStructuredFetch]);
 
   const openLpPopup = async (planId: string) => {
     setLpPopupId(planId);
@@ -402,6 +513,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpCostThb(null);
     lpExtractedTextFetchedRef.current = null;
     lpPopupStatusRef.current = null;
+    // P12f F6/F7: reset retry bookkeeping for this open.
+    lpEmptyStreakRef.current = 0;
+    setLpLoadError(false);
+    setLpSectionFallback({ objectives: false, assessments: false });
+    clearLpRefetchTimer();
 
     // Immediately fallback to existing raw or simplified plan in state
     const existingRaw = lessonPlansRaw.find((p: any) => p.id === planId);
@@ -422,11 +538,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     }
 
     try {
-      const [planRes, objRes, assRes] = await Promise.all([
-        kruApi.getLessonPlans(courseId || undefined),
-        kruApi.getLearningObjectives(planId),
-        kruApi.getAssessmentItems(planId, undefined, undefined, "lesson_plan"),
-      ]);
+      // P12f F5: plan list fetch stays on Promise.all with the structured
+      // fetcher (the plan list is the source of objective/assessment counts
+      // used by the empty-race retry, so it must complete first). The
+      // structured fetcher itself uses allSettled internally.
+      const planRes = await kruApi.getLessonPlans(courseId || undefined);
       const plans = (planRes as any)?.data?.items || [];
       const fetchedPlan = plans.find((p: any) => p.id === planId);
       if (fetchedPlan) {
@@ -444,8 +560,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           }
         }
       }
-      setLpObjectives((objRes as any)?.data?.items || []);
-      setLpAssessments((assRes as any)?.data?.items || []);
+      await runLpStructuredFetch(planId);
     } catch (err) {
       console.error("Failed to fetch fresh lesson plan details:", err);
     } finally {
@@ -467,6 +582,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setLpCostThb(null);
     lpExtractedTextFetchedRef.current = null;
     lpPopupStatusRef.current = null;
+    // P12f F6: cancel any pending one-shot retry and reset error/fallback
+    // state so a future open starts clean.
+    clearLpRefetchTimer();
+    lpEmptyStreakRef.current = 0;
+    setLpLoadError(false);
+    setLpSectionFallback({ objectives: false, assessments: false });
   };
 
   const handleLpTabSwitch = async (tab: "metadata" | "content" | "original") => {
@@ -522,6 +643,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setLpObjectives([]);
       setLpAssessments([]);
       lpPopupStatusRef.current = "pending";
+      // P12f F6: reset retry bookkeeping for the new extraction run.
+      clearLpRefetchTimer();
+      lpEmptyStreakRef.current = 0;
+      setLpLoadError(false);
+      setLpSectionFallback({ objectives: false, assessments: false });
       // Auto-refresh will pick up the new status via polling
     } catch {
       alert("ไม่สามารถสั่งสกัดข้อมูลใหม่ได้");
@@ -776,10 +902,16 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           const doneStatus = newStatus === "completed" || newStatus === "extracted";
           const objCount = matched.objective_count ?? 0;
           const assessCount = matched.assessment_count ?? 0;
-          const structuredEmpty =
-            (objCount > 0 && lpObjectivesRef.current.length === 0) ||
-            (assessCount > 0 && lpAssessmentsRef.current.length === 0);
-          const needsRefetch = statusChanged || (doneStatus && structuredEmpty);
+          const objStillEmpty = objCount > 0 && lpObjectivesRef.current.length === 0;
+          const assStillEmpty = assessCount > 0 && lpAssessmentsRef.current.length === 0;
+          const structuredEmpty = objStillEmpty || assStillEmpty;
+          // P12f F7: skip the refetch if both empty sections have already
+          // hit the fallback cap — the popup is showing "โหลดไม่สำเร็จ —
+          // โหลดซ้ำ" and the user can retry manually. Without this guard
+          // polling would churn network forever against a broken endpoint.
+          const bothFallback = (!objStillEmpty || lpSectionFallback.objectives)
+            && (!assStillEmpty || lpSectionFallback.assessments);
+          const needsRefetch = (statusChanged || (doneStatus && structuredEmpty)) && !bothFallback;
           if (needsRefetch) {
             // Status changed — extraction finished or state transitioned → refresh popup
             lpPopupStatusRef.current = newStatus;
@@ -793,14 +925,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             // full-popup spinner every 3s would flicker.
             if (statusChanged) setLpLoading(true);
             try {
-              const [objRes, assRes] = await Promise.all([
-                kruApi.getLearningObjectives(activeId),
-                kruApi.getAssessmentItems(activeId, undefined, undefined, "lesson_plan"),
-              ]);
-              setLpObjectives((objRes as any)?.data?.items || []);
-              setLpAssessments((assRes as any)?.data?.items || []);
-            } catch {}
-            finally {
+              // P12f F5/F6/F7: delegate to the shared fetcher (allSettled,
+              // fast 1.5s retry on empty, bounded fallback, error logging).
+              await runLpStructuredFetch(activeId);
+            } finally {
               if (statusChanged) setLpLoading(false);
             }
           }
@@ -811,7 +939,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     } catch {
       // silent
     }
-  }, [courseId]);
+  }, [courseId, runLpStructuredFetch, lpSectionFallback]);
 
   const refreshDocuments = useCallback(async () => {
     try {
@@ -926,17 +1054,24 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     // until the teacher closes and reopens the card.
     const popupObjCount = lpPopupData?.objective_count ?? 0;
     const popupAssessCount = lpPopupData?.assessment_count ?? 0;
-    const popupIncomplete = !!lpPopupId && (
-      (popupObjCount > 0 && lpObjectives.length === 0) ||
-      (popupAssessCount > 0 && lpAssessments.length === 0)
-    );
+    // P12f F7: a section counts as "still needed" only if it's empty AND
+    // hasn't hit the fallback cap. Once both empty sections are in fallback
+    // the popup shows "โหลดไม่สำเร็จ — โหลดซ้ำ" and polling would only
+    // churn network against a broken endpoint, so stop.
+    const objNeeded = popupObjCount > 0 && lpObjectives.length === 0 && !lpSectionFallback.objectives;
+    const assNeeded = popupAssessCount > 0 && lpAssessments.length === 0 && !lpSectionFallback.assessments;
+    const popupIncomplete = !!lpPopupId && (objNeeded || assNeeded);
     if (hasPending || popupIncomplete) {
       startPolling();
     } else {
       stopPolling();
     }
     return () => stopPolling();
-  }, [lessonPlans, documents, lpPopupId, lpPopupData, lpObjectives, lpAssessments, startPolling, stopPolling]);
+  }, [lessonPlans, documents, lpPopupId, lpPopupData, lpObjectives, lpAssessments, lpSectionFallback, startPolling, stopPolling]);
+
+  // P12f F6: clear any pending one-shot retry timer on unmount so we don't
+  // fire a fetch after the component is gone.
+  useEffect(() => () => clearLpRefetchTimer(), []);
 
   function mapDocStatus(status?: string): UploadedFile["status"] {
     const s = (status || "").toLowerCase();
@@ -2089,6 +2224,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           lpTokenIn={lpTokenIn}
           lpTokenOut={lpTokenOut}
           lpCostThb={lpCostThb}
+          // P12f F7/F8: surface fetch errors and per-section fallback so the
+          // popup can show a retry banner instead of an infinite spinner.
+          lpLoadError={lpLoadError}
+          lpSectionFallback={lpSectionFallback}
+          onLpReload={handleLpReload}
           courseYear={course.year}
           courseSemester={course.semester}
           courseSubject={course.subject}

@@ -24,6 +24,11 @@ export interface LpHitlPopupProps {
   lpTokenIn: number | null;
   lpTokenOut: number | null;
   lpCostThb: number | null;
+  // P12f F7/F8: surface structured-fetch errors and per-section fallback
+  // so the popup can show a retry banner instead of an infinite spinner.
+  lpLoadError?: boolean;
+  lpSectionFallback?: { objectives: boolean; assessments: boolean };
+  onLpReload?: () => void;
   courseYear?: string;
   courseSemester?: string;
   courseSubject?: string;
@@ -69,6 +74,9 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
     lpTokenIn,
     lpTokenOut,
     lpCostThb,
+    lpLoadError,
+    lpSectionFallback,
+    onLpReload,
     courseYear,
     courseSemester,
     courseSubject,
@@ -300,10 +308,15 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
 
   // "ยังไม่มี" = DB truly empty (count=0). "กำลังโหลด" = DB has rows but
   // structured fetch hasn't populated state yet (race during auto-refresh).
+  // "โหลดไม่สำเร็จ" = DB has rows (count>0) but the structured fetch
+  // retried N times and kept coming back empty (lpSectionFallback) — show
+  // a retry button instead of an infinite spinner (P12f F7/F8).
+  const objFallback = !!lpSectionFallback?.objectives;
+  const assessFallback = !!lpSectionFallback?.assessments;
   const hasNoObjectives = !lpLoading && lpObjectives.length === 0 && objCount === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description;
   const hasNoAssessments = lpAssessments.length === 0 && assessCount === 0;
-  const objectivesPending = !lpLoading && lpObjectives.length === 0 && objCount > 0;
-  const assessmentsPending = !lpLoading && lpAssessments.length === 0 && assessCount > 0;
+  const objectivesPending = !lpLoading && lpObjectives.length === 0 && objCount > 0 && !objFallback;
+  const assessmentsPending = !lpLoading && lpAssessments.length === 0 && assessCount > 0 && !assessFallback;
   const hasNoLessonDetails = !lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length;
   const hasNoObec = !lpPopupData.obec_strand_name && (!lpPopupData.obec_indicator_ids || lpPopupData.obec_indicator_ids.length === 0);
 
@@ -395,6 +408,21 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 pb-4">
+          {/* P12f F8: HTTP error banner — the structured fetch threw (not
+              just an empty race). Show a red banner with a retry button
+              instead of leaving the popup looking permanently hung. */}
+          {lpLoadError && !lpLoading && (
+            <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+              <span>⚠️ ไม่สามารถโหลดข้อมูลได้ — ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง</span>
+              <button
+                type="button"
+                onClick={() => onLpReload?.()}
+                className="shrink-0 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-medium transition-colors"
+              >
+                ลองอีกครั้ง
+              </button>
+            </div>
+          )}
           {lpLoading ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
@@ -793,6 +821,22 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   </div>
                 )}
 
+                {/* P12f F8: objectives fetch retried N times and kept coming
+                    back empty despite DB counts>0 — show a retry button
+                    instead of an infinite spinner. */}
+                {objFallback && lpObjectives.length === 0 && (
+                  <div className="mb-5 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
+                    <span>⚠️ ยังโหลดวัตถุประสงค์ไม่สำเร็จ</span>
+                    <button
+                      type="button"
+                      onClick={() => onLpReload?.()}
+                      className="shrink-0 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors"
+                    >
+                      โหลดซ้ำ
+                    </button>
+                  </div>
+                )}
+
                 {/* Assessment Items */}
                 {lpAssessments.length > 0 && (
                   <div className="mb-5">
@@ -824,6 +868,21 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground py-3">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>กำลังโหลดรายการประเมิน…</span>
+                  </div>
+                )}
+                {/* P12f F8: assessments fetch retried N times and kept coming
+                    back empty despite DB counts>0 — show a retry button
+                    instead of an infinite spinner. */}
+                {assessFallback && lpAssessments.length === 0 && (
+                  <div className="mb-5 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-3">
+                    <span>⚠️ ยังโหลดรายการประเมินไม่สำเร็จ</span>
+                    <button
+                      type="button"
+                      onClick={() => onLpReload?.()}
+                      className="shrink-0 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors"
+                    >
+                      โหลดซ้ำ
+                    </button>
                   </div>
                 )}
                 {/* P11: Missing assessments warning */}
