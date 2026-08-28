@@ -784,10 +784,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             // Status changed — extraction finished or state transitioned → refresh popup
             lpPopupStatusRef.current = newStatus;
             setLpPopupData(matched);
-            // P12d F3: set lpLoading while fetching structured data so the
-            // popup shows the analyzing state instead of partial content
-            // (objectives text fallback + "ยังไม่มีรายการประเมิน").
-            setLpLoading(true);
+            // P12e F4c: set lpLoading only on statusChanged (covers the
+            // pending→completed transition where partial content flash must
+            // be hidden). On structuredEmpty re-fetches (polling catches a
+            // race where the first fetch returned empty), do NOT toggle
+            // lpLoading — the popup already shows per-section loading
+            // indicators (objectivesPending / assessmentsPending) and a
+            // full-popup spinner every 3s would flicker.
+            if (statusChanged) setLpLoading(true);
             try {
               const [objRes, assRes] = await Promise.all([
                 kruApi.getLearningObjectives(activeId),
@@ -797,7 +801,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
               setLpAssessments((assRes as any)?.data?.items || []);
             } catch {}
             finally {
-              setLpLoading(false);
+              if (statusChanged) setLpLoading(false);
             }
           }
           // Status unchanged and structured data present — do NOT refresh
@@ -912,13 +916,27 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     ) || documents.some(
       d => d.status === "pending_extract"
     );
-    if (hasPending) {
+    // P12e F4b: keep polling while the popup is open and the backend
+    // reports positive objective/assessment counts but the popup's
+    // structured arrays are still empty (race: status already flipped to
+    // completed, but the first structured fetch returned empty). Without
+    // this, polling stops the moment every plan is completed, so the
+    // defensive structuredEmpty re-fetch in refreshLessonPlans never runs
+    // again and the popup stays stuck on "กำลังโหลดรายการประเมิน…"
+    // until the teacher closes and reopens the card.
+    const popupObjCount = lpPopupData?.objective_count ?? 0;
+    const popupAssessCount = lpPopupData?.assessment_count ?? 0;
+    const popupIncomplete = !!lpPopupId && (
+      (popupObjCount > 0 && lpObjectives.length === 0) ||
+      (popupAssessCount > 0 && lpAssessments.length === 0)
+    );
+    if (hasPending || popupIncomplete) {
       startPolling();
     } else {
       stopPolling();
     }
     return () => stopPolling();
-  }, [lessonPlans, documents, startPolling, stopPolling]);
+  }, [lessonPlans, documents, lpPopupId, lpPopupData, lpObjectives, lpAssessments, startPolling, stopPolling]);
 
   function mapDocStatus(status?: string): UploadedFile["status"] {
     const s = (status || "").toLowerCase();

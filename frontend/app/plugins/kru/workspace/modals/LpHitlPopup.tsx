@@ -767,7 +767,7 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                       ))}
                     </div>
                   </div>
-                ) : (lpPopupData.learning_objectives_text || lpPopupData.description) ? (
+                ) : !objectivesPending && (lpPopupData.learning_objectives_text || lpPopupData.description) ? (
                   <div className="mb-5">
                     <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">🎯 วัตถุประสงค์การเรียนรู้ (สรุป)</h3>
                     <div className="bg-muted/30 rounded-lg p-3 border border-border">
