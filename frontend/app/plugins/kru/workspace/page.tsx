@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
-import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
+import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
 import { postgresApi, clearApiCache } from "@/lib/api";
 import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/kru-education";
 import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
@@ -99,6 +99,11 @@ interface LessonPlan {
   status: "pending" | "processing" | "completed" | "extracted" | "verified";
   // P9: link to raw source document (for dataset consent toggle)
   document_id?: string | null;
+  // P12: latest extraction-run error message (null when no run / no error)
+  extraction_error?: string | null;
+  // P12c: active objective/assessment counts for data-presence gating
+  objective_count?: number;
+  assessment_count?: number;
 }
 
 interface UploadedFile {
@@ -674,9 +679,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           setLessonPlans(lpItems.map((lp: any) => ({
             id: lp.id,
             title: lp.title || lp.unit_title || "ไม่มีชื่อ",
-            objectives: lp.description || "",
+            // P12c: prefer learning_objectives_text (populated by Phase 3)
+            // over description (which is never written by the pipeline).
+            objectives: lp.learning_objectives_text || lp.description || "",
             status: (lp.processing_status as LessonPlan["status"]) || "pending",
             document_id: lp.document_id ?? null,
+            extraction_error: lp.extraction_error ?? null,
+            objective_count: lp.objective_count ?? 0,
+            assessment_count: lp.assessment_count ?? 0,
           })));
         }
         // Documents are fetched by refreshDocuments after course.projectId is loaded
@@ -734,9 +744,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setLessonPlans(lpItems.map((lp: any) => ({
         id: lp.id,
         title: lp.title || lp.unit_title || "ไม่มีชื่อ",
-        objectives: lp.description || "",
+        // P12c: prefer learning_objectives_text (populated by Phase 3)
+        objectives: lp.learning_objectives_text || lp.description || "",
         status: (lp.processing_status as LessonPlan["status"]) || "pending",
         document_id: lp.document_id ?? null, // P9: from backend _assessment_lesson.py
+        extraction_error: lp.extraction_error ?? null, // P12: partial/failed extraction hint
+        objective_count: lp.objective_count ?? 0, // P12c: data-presence gate
+        assessment_count: lp.assessment_count ?? 0, // P12c: data-presence gate
       })));
 
       // Auto-refresh objectives for currently open popup modal only when status changes
@@ -996,16 +1010,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     loadExamBatchesAndReports();
   }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Smart Preview state (2-Wave Adaptive Chunking) ──
-  const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [scannedMeta, setScannedMeta] = useState<FullScanMetadata | null>(null);
-  const [showPreview, setShowPreview] = useState(false);
-  // P9: dataset consent + document_id reuse (lesson upload flow)
+  // ── Lesson upload state ──
+  // P12: wave-1 auto-scan removed — file selection only shows the filename;
+  // a single "อัพโหลดและสกัด" button triggers upload + full extraction.
+  // P9: dataset consent (kept); scannedDocumentId/scannedMeta/showPreview
+  // removed because scan-metadata is no longer called on file select.
   const [datasetConsent, setDatasetConsent] = useState(false);
-  const [scannedDocumentId, setScannedDocumentId] = useState<string | null>(null);
-  // P11: previewFields state removed — SmartPreviewPanel no longer rendered
-  // in upload zone; metadata edited in LpHitlPopup review instead.
 
   // Removed auto-fill planName when strand selected to prevent overriding user input
   // useEffect(() => {
@@ -1029,39 +1039,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setSelectedFile(file);
     setUploadError(null);
     setUploadSuccess(null);
-    setScanError(null);
-    setShowPreview(false);
-    setScannedMeta(null);
-    setObecSelection({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
-    if (file) {
-      handleScan(file);
-    }
-  };
-
-  const handleScan = async (file: File) => {
-    setScanning(true);
-    setScanError(null);
-    try {
-      // P9: pass projectId so backend persists raw doc + returns document_id
-      const res = await kruApi.scanMetadata(file, course?.projectId);
-      const meta: FullScanMetadata = res.data;
-      setScannedMeta(meta);
-      setScannedDocumentId(meta?.document_id || null);
-      setShowPreview(true);
-      // P11: planName auto-fill removed — title fallback uses scannedMeta
-      // directly in handleUpload; teacher edits title in LpHitlPopup review.
-      // OBECSelector owns OBEC pre-fill via suggestedStandardCode /
-      // suggestedIndicatorNumbers / suggestedIndicatorIds props (passed
-      // through TabUploadLesson). Do NOT setObecSelection here — doing so
-      // created a second source of truth that raced with the selector's
-      // internal effects and cleared standardCode/indicatorIds.
-    } catch (err: any) {
-      setScanError(err?.response?.data?.detail || "สแกนไฟล์ไม่สำเร็จ กรุณากรอกข้อมูลเอง");
-      setShowPreview(true);
-      setScannedDocumentId(null);
-    } finally {
-      setScanning(false);
-    }
+    // P12: no wave-1 scan on file select — just show the filename.
+    // Extraction happens once on "อัพโหลดและสกัด" click.
   };
 
   const handleUpload = async () => {
@@ -1069,32 +1048,16 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setUploadError("กรุณาเลือกไฟล์แผนการสอน");
       return;
     }
-    // P11: no validation blocking — title/OBEC can be filled in the popup
-    // review before finalize. Fallback chain: scanned title → filename (no ext).
-    const finalPlanName = (scannedMeta?.lesson_title || selectedFile.name.replace(/\.[^.]+$/, "")).trim();
-
-    // Safety net: if the OBECSelector didn't apply wave1 suggestions (effect
-    // timing/reset bug), fall back to scannedMeta.curriculum_alignment so we
-    // never send empty standard_codes/indicator_ids and lose OBEC data.
-    const fallbackAlign = scannedMeta?.curriculum_alignment;
-    const finalStandardCodes = obecSelection.standardCode
-      ? [obecSelection.standardCode]
-      : fallbackAlign?.standard_code
-        ? [fallbackAlign.standard_code]
-        : undefined;
-    const finalIndicatorIds = obecSelection.indicatorIds.length > 0
-      ? obecSelection.indicatorIds
-      : fallbackAlign?.indicator_ids?.length
-        ? fallbackAlign.indicator_ids
-        : obecSelection.indicatorIds;
+    // P12: title fallback = filename without extension (no wave-1 scan).
+    // Teacher edits the title in the LpHitlPopup review before finalize.
+    const finalPlanName = selectedFile.name.replace(/\.[^.]+$/, "").trim();
 
     setUploading(true);
     setUploadError(null);
     setUploadSuccess(null);
 
     try {
-      // P11: use course card values directly (previewFields/SmartPreviewPanel
-      // removed from upload zone — metadata edited in popup instead).
+      // P12: use course card values directly — no pre-scan metadata.
       const previewGrade = course.grade;
       const gradeInfo = GRADE_MAP[previewGrade] || { academic_level: "primary", grade_level: 1 };
       const academicLevel = previewGrade.startsWith("ม.")
@@ -1112,18 +1075,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
 
-      // 3. Upload document — P9: reuse scannedDocumentId if scan-metadata
-      //    already persisted the doc (avoids duplicate upload). Fallback
-      //    to uploadDocument when scan didn't return a document_id.
-      let documentId = scannedDocumentId;
-      if (!documentId) {
-        const formData = new FormData();
-        formData.append("file", selectedFile);
-        formData.append("project_id", projectId);
-        const docRes = await kruApi.uploadDocument(formData);
-        console.log("[ID-VALIDATION] upload lesson plan response documentId=", docRes.data?.id);
-        documentId = docRes.data?.id;
-      }
+      // 3. Upload document — P12: always upload (no scannedDocumentId reuse
+      //    since wave-1 scan is no longer run on file select).
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+      formData.append("project_id", projectId);
+      const docRes = await kruApi.uploadDocument(formData);
+      console.log("[ID-VALIDATION] upload lesson plan response documentId=", docRes.data?.id);
+      const documentId = docRes.data?.id;
       if (!documentId) throw new Error("ไม่ได้รับ document_id");
 
       // P9: send dataset consent if user opted in (non-fatal).
@@ -1132,40 +1091,24 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         catch (e) { console.warn("[KRU] setDocumentConsent failed (non-fatal):", e); }
       }
 
-      // 4. Trigger KRU extraction (single-wave + fill-only per P10)
-      //    Content extraction (objectives, assessments, methods, activities, resources)
-      //    is performed in the background by the backend, not reused from the smart preview.
+      // 4. Trigger KRU extraction — P12: single full extraction.
+      //    No pre_scanned_* / obec_* payload → backend runs the full pipeline
+      //    (metadata + objectives + assessments + details) once. OBEC
+      //    alignment and title are reviewed/edited in LpHitlPopup.
       const extractRes = await kruApi.extractLessonPlan({
         document_id: documentId,
         academic_context_id: academicContextId,
         lesson_title: finalPlanName,
         subject_area: course.subject,
         academic_level: academicLevel,
-        duration_minutes: scannedMeta?.duration_minutes || 50,
-        obec_strand_name: obecSelection.strandName || undefined,
-        obec_standard_codes: finalStandardCodes,
-        obec_indicator_ids: finalIndicatorIds,
-        obec_curriculum_year: obecSelection.curriculumYear,
-        pre_scanned_objectives: scannedMeta?.learning_objectives || undefined,
-        pre_scanned_assessments: scannedMeta?.assessments || undefined,
-        pre_scanned_teaching_methods: scannedMeta?.teaching_methods || undefined,
-        pre_scanned_activities: scannedMeta?.activities || undefined,
-        pre_scanned_resources_needed: scannedMeta?.resources_needed || undefined,
-        pre_scanned_duration_minutes: scannedMeta?.duration_minutes || undefined,
-        unit_title: scannedMeta?.unit_title || undefined,
-        unit_number: scannedMeta?.unit_number || undefined,
-        lesson_number: scannedMeta?.lesson_number || undefined,
+        duration_minutes: 50,
       });
 
       setUploadSuccess(
         `✅ อัพโหลดสำเร็จ — กำลังประมวลผล (run_id: ${extractRes.data?.run_id})`
       );
       setSelectedFile(null);
-      setShowPreview(false);
-      setScannedMeta(null);
-      setScannedDocumentId(null);
       setDatasetConsent(false);
-      setObecSelection({ strandName: "", curriculumYear: 2560, standardCode: "", indicatorIds: [] });
       if (fileInputRef.current) fileInputRef.current.value = "";
       // Refresh lesson plans and documents immediately
       await refreshAll();
@@ -1891,8 +1834,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             selectedFile={selectedFile}
             handleFileSelect={handleFileSelect}
             handleUpload={handleUpload}
-            scanning={scanning}
-            scanError={scanError}
             lessonPlans={lessonPlans}
             documents={documents}
             openLpPopup={openLpPopup}

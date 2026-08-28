@@ -68,7 +68,11 @@ def _sync_detect_sections(text: str) -> dict:
                 r"(จุดประสงค์การเรียนรู้|วัตถุประสงค์|objectives|learning outcomes|เป้าหมายการเรียนรู้|ผลการเรียนรู้)",
             ],
             "assessment_section": [
-                r"(การประเมิน|assessment|evaluation|การวัดผล|การสอบ|แบบทดสอบ)",
+                # Thai standard headers (longest first to avoid partial-match misses)
+                r"(การวัดและประเมินผล|การวัดผลและประเมินผล|การวัดผลประเมินผล|"
+                r"การประเมินผลการเรียนรู้|การวัดผลการเรียนรู้|การวัดและประเมิน|"
+                r"การประเมินผล|การประเมิน|"
+                r"assessment|evaluation|การวัดผล|การสอบ|แบบทดสอบ)",
             ],
         }
         for key, pats in patterns.items():

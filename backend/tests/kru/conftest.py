@@ -56,11 +56,17 @@ def mock_user() -> User:
 
 @pytest_asyncio.fixture
 async def kru_client(
-    db_session: AsyncSession, mock_user: User
+    db_session: AsyncSession, mock_user: User, monkeypatch
 ) -> AsyncGenerator[AsyncClient, None]:
     """
     Async httpx client for KRU endpoints with auth and db dependency overrides.
+
+    CSRF protection is disabled for these tests because the double-submit cookie
+    pattern is not compatible with the ASGI test transport (no browser to manage
+    cookies). Auth is handled via dependency override instead.
     """
+    from app.config.settings import settings as _settings
+    monkeypatch.setattr(_settings, "csrf_enabled", False)
 
     async def override_get_current_user():
         return mock_user

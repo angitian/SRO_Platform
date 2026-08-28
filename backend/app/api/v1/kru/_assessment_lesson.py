@@ -80,6 +80,59 @@ async def _fetch_latest_run_errors(
     return latest_by_doc
 
 
+async def _fetch_objective_and_assessment_counts(
+    db: AsyncSession, lesson_plan_ids: List[uuid.UUID]
+) -> Dict[str, Dict[str, int]]:
+    """Batch-fetch active objective and lesson_plan-source assessment counts per
+    lesson_plan_id. Returns {lp_id_str: {"objectives": int, "assessments": int}}.
+
+    Used by the lesson-plan list endpoint so the frontend card can gate the
+    "รอยืนยัน" badge on actual data presence, not just status/error (P12c).
+    """
+    result: Dict[str, Dict[str, int]] = {
+        str(lp_id): {"objectives": 0, "assessments": 0} for lp_id in lesson_plan_ids
+    }
+    if not lesson_plan_ids:
+        return result
+
+    # Objectives: count active LearningObjective rows per lesson_plan_id
+    obj_res = await db.execute(
+        select(
+            LearningObjective.lesson_plan_id,
+            func.count(LearningObjective.id).label("cnt"),
+        )
+        .where(
+            and_(
+                LearningObjective.lesson_plan_id.in_(lesson_plan_ids),
+                LearningObjective.is_active == True,
+            )
+        )
+        .group_by(LearningObjective.lesson_plan_id)
+    )
+    for lp_id, cnt in obj_res.all():
+        result[str(lp_id)]["objectives"] = cnt
+
+    # Assessments: count active AssessmentItem rows with source_type='lesson_plan'
+    assess_res = await db.execute(
+        select(
+            AssessmentItem.lesson_plan_id,
+            func.count(AssessmentItem.id).label("cnt"),
+        )
+        .where(
+            and_(
+                AssessmentItem.lesson_plan_id.in_(lesson_plan_ids),
+                AssessmentItem.is_active == True,
+                AssessmentItem.source_type == "lesson_plan",
+            )
+        )
+        .group_by(AssessmentItem.lesson_plan_id)
+    )
+    for lp_id, cnt in assess_res.all():
+        result[str(lp_id)]["assessments"] = cnt
+
+    return result
+
+
 # ── Lesson Plan endpoints (V2.8) ──────────────────────────────────────────────
 
 @router.get("/lesson-plans")
@@ -122,8 +175,14 @@ async def get_lesson_plans(
     doc_ids = [p.document_id for p in plans if p.document_id is not None]
     run_errors = await _fetch_latest_run_errors(db, doc_ids)
 
+    # P12c: batch-fetch objective and assessment counts so the frontend card
+    # can gate "รอยืนยัน" on actual data presence, not just status/error.
+    plan_ids = [p.id for p in plans]
+    counts_by_lp = await _fetch_objective_and_assessment_counts(db, plan_ids)
+
     items = []
     for p in plans:
+        counts = counts_by_lp.get(str(p.id), {"objectives": 0, "assessments": 0})
         items.append({
             "id": str(p.id),
             "title": p.title,
@@ -159,6 +218,9 @@ async def get_lesson_plans(
             # P11: latest extraction run error_message (e.g. "สกัดได้ไม่ครบ:
             # ขาด วัตถุประสงค์การเรียนรู้") so the popup can surface it.
             "extraction_error": run_errors.get(str(p.document_id)) if p.document_id else None,
+            # P12c: active objective/assessment counts for data-presence gating.
+            "objective_count": counts["objectives"],
+            "assessment_count": counts["assessments"],
         })
 
     return {"items": items, "total": total, "page": page, "size": size}

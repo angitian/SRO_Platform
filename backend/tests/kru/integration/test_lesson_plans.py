@@ -13,6 +13,8 @@ from plugins.kru.models import (
     LessonPlan,
     LearningOutcomeLevel,
     LearningObjective,
+    AssessmentItem,
+    AssessmentType,
 )
 
 
@@ -171,3 +173,104 @@ class TestLessonPlans:
         data = response.json()
         assert data["status"] == "queued"
         assert "run_id" in data
+
+    async def test_list_includes_objective_and_assessment_counts(
+        self, kru_client, auth_headers, sample_school_teacher, sample_academic_context, db_session
+    ):
+        """P12c: list response must include objective_count and assessment_count
+        so the frontend card can gate 'รอยืนยัน' on actual data presence."""
+        teacher = sample_school_teacher["teacher"]
+
+        # Plan WITH objectives and lesson_plan-source assessments
+        lp_full = LessonPlan(
+            school_id=sample_school_teacher["school"].id,
+            teacher_id=teacher.id,
+            academic_context_id=sample_academic_context.id,
+            title="Full Plan",
+            subject_area="mathematics",
+            academic_level="primary",
+            duration_minutes=50,
+            processing_status="completed",
+        )
+        db_session.add(lp_full)
+        await db_session.flush()
+
+        obj1 = LearningObjective(
+            lesson_plan_id=lp_full.id,
+            academic_context_id=sample_academic_context.id,
+            title="Obj 1",
+            description="Objective 1",
+            bloom_taxonomy_level=LearningOutcomeLevel.UNDERSTAND,
+            cognitive_domain="cognitive",
+            position_in_lesson=1,
+        )
+        obj2 = LearningObjective(
+            lesson_plan_id=lp_full.id,
+            academic_context_id=sample_academic_context.id,
+            title="Obj 2",
+            description="Objective 2",
+            bloom_taxonomy_level=LearningOutcomeLevel.APPLY,
+            cognitive_domain="cognitive",
+            position_in_lesson=2,
+        )
+        db_session.add_all([obj1, obj2])
+
+        ass1 = AssessmentItem(
+            lesson_plan_id=lp_full.id,
+            teacher_id=teacher.id,
+            title="Assessment 1",
+            description="Assessment 1",
+            assessment_type=AssessmentType.FORMATIVE,
+            max_points=10.0,
+            position_in_lesson=1,
+            source_type="lesson_plan",
+        )
+        ass2 = AssessmentItem(
+            lesson_plan_id=lp_full.id,
+            teacher_id=teacher.id,
+            title="Assessment 2",
+            description="Assessment 2",
+            assessment_type=AssessmentType.SUMMATIVE,
+            max_points=20.0,
+            position_in_lesson=2,
+            source_type="lesson_plan",
+        )
+        # An exam-source item should NOT count toward assessment_count
+        ass_exam = AssessmentItem(
+            lesson_plan_id=lp_full.id,
+            teacher_id=teacher.id,
+            title="Exam Item",
+            description="Exam item",
+            assessment_type=AssessmentType.SUMMATIVE,
+            max_points=5.0,
+            position_in_lesson=3,
+            source_type="exam",
+        )
+        db_session.add_all([ass1, ass2, ass_exam])
+
+        # Plan with NO objectives and NO assessments
+        lp_empty = LessonPlan(
+            school_id=sample_school_teacher["school"].id,
+            teacher_id=teacher.id,
+            academic_context_id=sample_academic_context.id,
+            title="Empty Plan",
+            subject_area="mathematics",
+            academic_level="primary",
+            duration_minutes=50,
+            processing_status="completed",
+        )
+        db_session.add(lp_empty)
+
+        await db_session.commit()
+
+        response = await kru_client.get("/api/v1/kru/lesson-plans", headers=auth_headers)
+        assert response.status_code == 200
+        items = response.json()["items"]
+
+        full_item = next(i for i in items if i["id"] == str(lp_full.id))
+        empty_item = next(i for i in items if i["id"] == str(lp_empty.id))
+
+        assert full_item["objective_count"] == 2
+        assert full_item["assessment_count"] == 2  # exam-source excluded
+        assert empty_item["objective_count"] == 0
+        assert empty_item["assessment_count"] == 0

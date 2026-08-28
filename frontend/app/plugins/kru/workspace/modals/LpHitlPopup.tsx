@@ -286,6 +286,8 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
 
   // P11: error states — extraction completed but missing key fields
   const isCompleted = lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted";
+  // P12: processing/pending — show "กำลังวิเคราะห์" state, disable edit/verify
+  const isProcessing = lpPopupData.processing_status === "pending" || lpPopupData.processing_status === "processing";
   const hasNoObjectives = !lpLoading && lpObjectives.length === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description;
   const hasNoAssessments = lpAssessments.length === 0;
   const hasNoLessonDetails = !lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length;
@@ -326,19 +328,20 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               lpPopupData.processing_status === "verified"
                 ? "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
                 : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                ? "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
-                : "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                ? (extractionError
+                  ? "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                  : "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800")
+                : "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
             }`}>
               {lpPopupData.processing_status === "verified" ? "✅ ยืนยันแล้ว"
                 : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                ? "🔍 รอยืนยัน"
-                : "⏳ รอสกัดข้อมูล"}
+                ? (extractionError ? "⚠️ สกัดไม่ครบ" : "🔍 รอยืนยัน")
+                : "⏳ กำลังวิเคราะห์"}
             </span>
-            {/* Provenance badge — single-wave: data comes from wave1 (พรีวิว)
-                with any missing parts filled by an AI fill-only pass. */}
+            {/* Provenance badge — P12: single full extraction (no wave-1 preview). */}
             {lpPopupData.processing_status === "completed" && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                🤖 จากพรีวิว + ✨ AI เติมส่วนที่ขาด
+                🤖 สกัดด้วย AI ครั้งเดียว
               </span>
             )}
           </div>
@@ -383,6 +386,18 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
               <span className="ml-2 text-sm text-muted-foreground">กำลังโหลดข้อมูล...</span>
+            </div>
+          ) : isProcessing && lpActiveTab !== "original" ? (
+            /* ── P12: ANALYZING STATE — show while extraction is running,
+                  prevents user from seeing empty "no data" sections that
+                  look like a failure. Edit/verify disabled in footer. ── */
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <Loader2 className="w-10 h-10 text-purple-500 animate-spin mb-4" />
+              <p className="text-sm font-medium text-foreground">⏳ กำลังวิเคราะห์เอกสาร...</p>
+              <p className="text-xs text-muted-foreground mt-2 max-w-sm">
+                ระบบกำลังสกัดข้อมูลด้วย AI — วัตถุประสงค์ รายการประเมิน วิธีการสอน และ OBEC
+                จะปรากฏเมื่อสกัดเสร็จ การ์ดจะเปลี่ยนเป็น &quot;รอยืนยัน&quot; อัตโนมัติ
+              </p>
             </div>
           ) : lpActiveTab === "original" ? (
             /* ── ORIGINAL TAB (no edit) ── */
@@ -898,12 +913,17 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
               <button onClick={closeLpPopup} className="flex-1 bg-muted hover:bg-accent text-muted-foreground font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98]">
                 ปิด
               </button>
-              <button
-                onClick={handleStartEdit}
-                className="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
-              >
-                ✏️ แก้ไข
-              </button>
+              {/* P12: hide edit/verify while processing — Phase 3 full-replaces
+                  objectives/assessments, so editing during extraction would
+                  be overwritten. Shown only when extraction is done. */}
+              {!isProcessing && (
+                <button
+                  onClick={handleStartEdit}
+                  className="flex-1 bg-violet-600 hover:bg-violet-700 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
+                >
+                  ✏️ แก้ไข
+                </button>
+              )}
               {/* P11: single verify/finalize button (merged ✅ ยืนยันข้อมูล + 🔖 ผ่านการตรวจสอบ) */}
               {(lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted") && (
                 <button
@@ -914,8 +934,10 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   {lpVerifying ? "⏳ กำลังยืนยัน..." : "✅ ยืนยันข้อมูล"}
                 </button>
               )}
-              {/* Re-extract: shown when key content is missing after completion */}
+              {/* Re-extract: shown when key content is missing after completion.
+                  P12: hidden during processing (already running). */}
               {lpPopupData.processing_status !== "pending" &&
+                lpPopupData.processing_status !== "processing" &&
                 (hasNoObjectives || hasNoAssessments || hasNoLessonDetails) && (
                 <button
                   onClick={handleReExtract}

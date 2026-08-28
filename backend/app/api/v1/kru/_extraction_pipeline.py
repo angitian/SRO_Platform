@@ -34,9 +34,153 @@ from ._shared import (
 )
 from fastapi.concurrency import run_in_threadpool
 from ._helpers import _parse_llm_json, _safe_enum, _sync_detect_sections
-from ._extraction_helpers import _extract_duration_regex
+from ._extraction_helpers import _extract_duration_regex, _build_curriculum_alignment
+from plugins.kru._lesson_plan_metadata import MetadataExtractor
+from plugins.kru.obec_db import _normalize_grade
 
 logger = logging.getLogger(__name__)
+
+
+async def _extract_objectives_llm(
+    provider,
+    text: str,
+    phase2_usages: List[Dict],
+    is_retry: bool = False,
+) -> List[Dict[str, Any]]:
+    """Call LLM to extract learning objectives from text. Returns a list (possibly empty).
+
+    When is_retry=True, appends an explicit instruction to not return an empty
+    array if objectives exist in the text — used for the bounded auto-retry.
+    """
+    retry_note = ""
+    if is_retry:
+        retry_note = (
+            "\n\nIMPORTANT: The previous extraction returned an empty list. "
+            "If the document contains learning objectives (จุดประสงค์การเรียนรู้), "
+            "you MUST extract them. Do NOT return an empty array [] if objectives exist."
+        )
+    obj_prompt = (
+        "Analyze this lesson plan and return JSON array of learning objectives:\n"
+        "Each item: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n\n"
+        f"Text:\n{text[:8000]}"
+        f"{retry_note}"
+    )
+    raw = await asyncio.wait_for(provider.chat([
+        {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
+        {"role": "user", "content": obj_prompt},
+    ]), timeout=45.0)
+    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+    data = _parse_llm_json(raw)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("objectives", "learning_objectives", "items", "data", "results"):
+            if isinstance(data.get(k), list):
+                return data[k]
+    return []
+
+
+async def _extract_assessments_llm(
+    provider,
+    text: str,
+    phase2_usages: List[Dict],
+    is_retry: bool = False,
+) -> List[Dict[str, Any]]:
+    """Call LLM to extract assessment items from text. Returns a list (possibly empty).
+
+    When is_retry=True, appends an explicit instruction to not return an empty
+    array if assessments exist in the text — used for the bounded auto-retry.
+    """
+    retry_note = ""
+    if is_retry:
+        retry_note = (
+            "\n\nIMPORTANT: The previous extraction returned an empty list. "
+            "If the document contains assessment items (การวัดและประเมินผล), "
+            "you MUST extract them. Do NOT return an empty array [] if assessments exist."
+        )
+    assess_prompt = (
+        "Analyze this lesson plan and return JSON array of assessment items:\n"
+        "Each item: assessment_name (str), assessment_type (formative|summative|diagnostic), "
+        "tool_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), max_score (float)\n\n"
+        f"Text:\n{text[:12000]}"
+        f"{retry_note}"
+    )
+    raw = await asyncio.wait_for(provider.chat([
+        {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
+        {"role": "user", "content": assess_prompt},
+    ]), timeout=45.0)
+    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
+    data = _parse_llm_json(raw)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in ("assessments", "assessment_items", "items", "data", "results"):
+            if isinstance(data.get(k), list):
+                return data[k]
+    return []
+
+
+async def _retry_empty_extraction(
+    provider,
+    doc_text: str,
+    phase2_usages: List[Dict],
+    result: Any,
+    extract_fn,
+    label: str,
+) -> List[Dict[str, Any]]:
+    """Bounded auto-retry: if result is not a non-empty list, retry once with full doc_text.
+
+    Returns the original result if it's already a non-empty list, otherwise
+    the retry result (or original if retry fails).
+    """
+    if isinstance(result, list) and len(result) > 0:
+        return result
+    logger.warning(
+        "KRU Phase 2: %s returned empty/invalid (type=%s), retrying once with full doc_text",
+        label, type(result).__name__,
+    )
+    try:
+        retry_result = await asyncio.wait_for(
+            extract_fn(provider, doc_text, phase2_usages, is_retry=True),
+            timeout=45.0,
+        )
+        if isinstance(retry_result, list) and len(retry_result) > 0:
+            logger.info("KRU Phase 2: %s retry succeeded with %d items", label, len(retry_result))
+            return retry_result
+        logger.warning("KRU Phase 2: %s retry also returned empty", label)
+        return retry_result if isinstance(retry_result, list) else []
+    except Exception as e:
+        logger.warning("KRU Phase 2: %s retry failed: %s", label, e)
+        return []
+
+
+def _build_obec_alignment(doc_text: str, lesson_plan: "LessonPlan") -> Optional[Dict[str, Any]]:
+    """Deterministic OBEC alignment via regex MetadataExtractor + OBEC DB lookup.
+
+    Zero LLM cost. Returns dict with strand_name, standard_codes, indicator_ids,
+    curriculum_year — or None when no standard code / grade can be resolved.
+    Used to restore wave-1 OBEC auto-alignment that was removed in P12.
+    """
+    try:
+        result = MetadataExtractor().extract(doc_text)
+        # Grade fallback: prefer regex grade_label, else normalize lesson_plan.grade_level
+        if not result.grade_label and lesson_plan.grade_level is not None:
+            result.grade_label = _normalize_grade(str(lesson_plan.grade_level))
+        if not result.suggested_standard_codes or not result.grade_label:
+            return None
+        subject_th = result.subject_area or "ภาษาต่างประเทศ"
+        align = _build_curriculum_alignment(result, subject_th)
+        if not align:
+            return None
+        return {
+            "strand_name": align.strand,
+            "standard_codes": [align.standard_code] if align.standard_code else [],
+            "indicator_ids": align.indicator_ids or [],
+            "curriculum_year": align.curriculum_year,
+        }
+    except Exception as e:
+        logger.warning("_build_obec_alignment failed: %s", e)
+        return None
 
 
 async def _save_wave2_exam_items(
@@ -443,7 +587,7 @@ async def _kru_phase2_llm_call(
                 provider = get_provider(provider_name, provider_config)
                 detected = await run_in_threadpool(_sync_detect_sections, doc_text)
                 objectives_section = detected.get("objectives_section") or doc_text[:8000]
-                assessment_section = detected.get("assessment_section") or doc_text[:12000]
+                assessment_section = detected.get("assessment_section") or doc_text[-12000:]
 
                 async def refine_metadata():
                     llm_prompt = (
@@ -471,45 +615,10 @@ async def _kru_phase2_llm_call(
                     return _parse_llm_json(raw)
 
                 async def extract_objectives():
-                    obj_prompt = (
-                        "Analyze this lesson plan and return JSON array of learning objectives:\n"
-                        "Each item: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n\n"
-                        f"Text:\n{objectives_section[:8000]}"
-                    )
-                    raw = await asyncio.wait_for(provider.chat([
-                        {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
-                        {"role": "user", "content": obj_prompt},
-                    ]), timeout=45.0)
-                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
-                    data = _parse_llm_json(raw)
-                    if isinstance(data, list):
-                        return data
-                    if isinstance(data, dict):
-                        for k in ("objectives", "learning_objectives", "items", "data", "results"):
-                            if isinstance(data.get(k), list):
-                                return data[k]
-                    return []
+                    return await _extract_objectives_llm(provider, objectives_section, phase2_usages)
 
                 async def extract_assessments():
-                    assess_prompt = (
-                        "Analyze this lesson plan and return JSON array of assessment items:\n"
-                        "Each item: assessment_name (str), assessment_type (formative|summative|diagnostic), "
-                        "tool_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), max_score (float)\n\n"
-                        f"Text:\n{assessment_section[:12000]}"
-                    )
-                    raw = await asyncio.wait_for(provider.chat([
-                        {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
-                        {"role": "user", "content": assess_prompt},
-                    ]), timeout=45.0)
-                    phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
-                    data = _parse_llm_json(raw)
-                    if isinstance(data, list):
-                        return data
-                    if isinstance(data, dict):
-                        for k in ("assessments", "assessment_items", "items", "data", "results"):
-                            if isinstance(data.get(k), list):
-                                return data[k]
-                    return []
+                    return await _extract_assessments_llm(provider, assessment_section, phase2_usages)
 
                 async def extract_lesson_details():
                     details_prompt = build_lesson_details_prompt(doc_text[:15000])
@@ -561,12 +670,26 @@ async def _kru_phase2_llm_call(
                 except asyncio.TimeoutError:
                     logger.error("KRU background Phase 2 partial LLM calls timed out after 55 seconds")
                     raise TimeoutError("LLM extraction timed out. Please check backend LLM service or connection.")
+
+                # Bounded auto-retry: if LLM returned empty/None for objectives
+                # or assessments, retry once with full doc_text + explicit
+                # instruction not to return [] if content exists (P12c).
+                if need_llm_for_objs:
+                    llm_objs = await _retry_empty_extraction(
+                        provider, doc_text, phase2_usages, llm_objs,
+                        _extract_objectives_llm, "extract_objectives",
+                    )
+                if need_llm_for_assess:
+                    llm_assess = await _retry_empty_extraction(
+                        provider, doc_text, phase2_usages, llm_assess,
+                        _extract_assessments_llm, "extract_assessments",
+                    )
         else:
             provider = get_provider(provider_name, provider_config)
 
             detected = await run_in_threadpool(_sync_detect_sections, doc_text)
             objectives_section = detected.get("objectives_section") or doc_text[:8000]
-            assessment_section = detected.get("assessment_section") or doc_text[:12000]
+            assessment_section = detected.get("assessment_section") or doc_text[-12000:]
 
             async def refine_metadata():
                 llm_prompt = (
@@ -594,45 +717,10 @@ async def _kru_phase2_llm_call(
                 return _parse_llm_json(raw)
 
             async def extract_objectives():
-                obj_prompt = (
-                    "Analyze this lesson plan and return JSON array of learning objectives:\n"
-                    "Each item: objective_text (str), bloom_level (remember|understand|apply|analyze|evaluate|create), confidence_score (float 0-1)\n\n"
-                    f"Text:\n{objectives_section[:8000]}"
-                )
-                raw = await asyncio.wait_for(provider.chat([
-                    {"role": "system", "content": "You are an expert Thai educational content analyst. Respond only with valid JSON."},
-                    {"role": "user", "content": obj_prompt},
-                ]), timeout=45.0)
-                phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
-                data = _parse_llm_json(raw)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    for k in ("objectives", "learning_objectives", "items", "data", "results"):
-                        if isinstance(data.get(k), list):
-                            return data[k]
-                return []
+                return await _extract_objectives_llm(provider, objectives_section, phase2_usages)
 
             async def extract_assessments():
-                assess_prompt = (
-                    "Analyze this lesson plan and return JSON array of assessment items:\n"
-                    "Each item: assessment_name (str), assessment_type (formative|summative|diagnostic), "
-                    "tool_type (observation_rubric|assignment|observation|performance|multiple_choice|short_answer|essay|portfolio|project), max_score (float)\n\n"
-                    f"Text:\n{assessment_section[:12000]}"
-                )
-                raw = await asyncio.wait_for(provider.chat([
-                    {"role": "system", "content": "You are an expert Thai educational assessment analyst. Respond only with valid JSON."},
-                    {"role": "user", "content": assess_prompt},
-                ]), timeout=45.0)
-                phase2_usages.append(getattr(provider, 'last_usage_metadata', {}))
-                data = _parse_llm_json(raw)
-                if isinstance(data, list):
-                    return data
-                if isinstance(data, dict):
-                    for k in ("assessments", "assessment_items", "items", "data", "results"):
-                        if isinstance(data.get(k), list):
-                            return data[k]
-                return []
+                return await _extract_assessments_llm(provider, assessment_section, phase2_usages)
 
             async def extract_lesson_details():
                 details_prompt = build_lesson_details_prompt(doc_text[:15000])
@@ -664,6 +752,18 @@ async def _kru_phase2_llm_call(
                 if isinstance(_result, Exception):
                     logger.warning("KRU Phase 2: %s failed: %s", _name, _result)
 
+            # Bounded auto-retry: if LLM returned empty/None for objectives
+            # or assessments, retry once with full doc_text + explicit
+            # instruction not to return [] if content exists (P12c).
+            llm_objs = await _retry_empty_extraction(
+                provider, doc_text, phase2_usages, llm_objs,
+                _extract_objectives_llm, "extract_objectives",
+            )
+            llm_assess = await _retry_empty_extraction(
+                provider, doc_text, phase2_usages, llm_assess,
+                _extract_assessments_llm, "extract_assessments",
+            )
+
     except Exception as exc:
         logger.error("KRU background Phase 2 (LLM call) failed: %s", exc, exc_info=True)
         await _mark_extraction_failed(run_id, lesson_plan_id, document_id, str(exc))
@@ -675,6 +775,10 @@ async def _kru_phase2_llm_call(
         total_prompt_tokens += u.get("promptTokenCount", 0) or 0
         total_completion_tokens += u.get("candidatesTokenCount", 0) or 0
 
+    # Deterministic OBEC auto-align (regex + OBEC DB, zero LLM cost).
+    # Restores wave-1 OBEC binding that was removed in P12.
+    obec_alignment = _build_obec_alignment(doc_text, lesson_plan)
+
     return {
         "llm_meta": llm_meta,
         "llm_objs": llm_objs,
@@ -683,6 +787,7 @@ async def _kru_phase2_llm_call(
         "provider": provider,
         "total_prompt_tokens": total_prompt_tokens,
         "total_completion_tokens": total_completion_tokens,
+        "obec_alignment": obec_alignment,
     }
 
 
@@ -754,6 +859,7 @@ async def _kru_phase3_persist(
     total_prompt_tokens: int,
     total_completion_tokens: int,
     cost_thb: float,
+    obec_alignment: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Phase 3: Persist LLM results to database."""
     from app.config.database import AsyncSessionLocal
@@ -806,6 +912,20 @@ async def _kru_phase3_persist(
                 )
                 if inferred_title and is_fallback_title:
                     lesson_plan.title = inferred_title
+
+            # OBEC auto-align (fill-only): persist deterministic alignment from
+            # regex MetadataExtractor + OBEC DB lookup. Never overwrite values
+            # the teacher has already set (single-wave fill-only design, P12b).
+            # Independent of llm_meta — runs even when LLM metadata call failed.
+            if obec_alignment:
+                if not lesson_plan.obec_strand_name and obec_alignment.get("strand_name"):
+                    lesson_plan.obec_strand_name = obec_alignment["strand_name"]
+                if not lesson_plan.obec_standard_codes and obec_alignment.get("standard_codes"):
+                    lesson_plan.obec_standard_codes = obec_alignment["standard_codes"]
+                if not lesson_plan.obec_indicator_ids and obec_alignment.get("indicator_ids"):
+                    lesson_plan.obec_indicator_ids = obec_alignment["indicator_ids"]
+                if not lesson_plan.obec_curriculum_year and obec_alignment.get("curriculum_year"):
+                    lesson_plan.obec_curriculum_year = obec_alignment["curriculum_year"]
 
             created_objectives = []
             if isinstance(llm_objs, list) and not isinstance(llm_objs, Exception) and len(llm_objs) > 0:
@@ -976,4 +1096,5 @@ async def _run_kru_background(
         phase2["llm_meta"], phase2["llm_objs"], phase2["llm_assess"], phase2["llm_details"],
         markdown_text, phase1["doc_text"],
         total_prompt_tokens, total_completion_tokens, cost_thb,
+        obec_alignment=phase2.get("obec_alignment"),
     )

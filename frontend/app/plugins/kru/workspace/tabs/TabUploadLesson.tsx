@@ -22,6 +22,11 @@ interface LessonPlan {
   objectives: string;
   status: "pending" | "processing" | "completed" | "extracted" | "verified";
   document_id?: string | null;
+  // P12: latest extraction-run error message (null when no run / no error)
+  extraction_error?: string | null;
+  // P12c: active objective/assessment counts for data-presence gating
+  objective_count?: number;
+  assessment_count?: number;
 }
 
 interface UploadedFile {
@@ -40,8 +45,6 @@ export interface TabUploadLessonProps {
   selectedFile: File | null;
   handleFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleUpload: () => void;
-  scanning: boolean;
-  scanError: string | null;
   lessonPlans: LessonPlan[];
   documents: UploadedFile[];
   openLpPopup: (id: string) => void;
@@ -62,8 +65,6 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
     selectedFile,
     handleFileSelect,
     handleUpload,
-    scanning,
-    scanError,
     lessonPlans,
     documents,
     openLpPopup,
@@ -113,19 +114,6 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
             </div>
           )}
 
-          {/* Scanning state */}
-          {scanning && (
-            <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 rounded-lg px-3 py-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span className="text-xs font-medium">🤖 AI กำลังอ่านไฟล์...</span>
-            </div>
-          )}
-          {scanError && (
-            <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
-              ⚠️ {scanError}
-            </div>
-          )}
-
           {uploadError && (
             <div className="text-xs text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
               ⚠️ {uploadError}
@@ -153,7 +141,7 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
             {uploading ? "⏳ กำลังประมวลผล..." : "📤 อัพโหลดและสกัด"}
           </button>
           <p className="text-xs text-muted-foreground text-center">
-            ข้อมูลจากเอกสารจะถูกสกัดอัตโนมัติ — ตรวจสอบและแก้ไขได้หลังสกัดเสร็จ
+            ระบบจะอัพโหลดและสกัดให้ครั้งเดียว — การ์ดแสดง "กำลังวิเคราะห์" จนกว่าข้อมูลครบ
           </p>
         </div>
       </div>
@@ -167,7 +155,40 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
           )}
         </p>
         <div className="space-y-2">
-          {lessonPlans.map((plan) => (
+          {lessonPlans.map((plan) => {
+            // P12c: data-presence gate — "รอยืนยัน" only when both
+            // objectives and assessments were actually extracted.
+            const objCount = plan.objective_count ?? 0;
+            const assessCount = plan.assessment_count ?? 0;
+            const hasFullData = objCount > 0 && assessCount > 0;
+            const isDoneStatus = plan.status === "completed" || plan.status === "extracted";
+            // Partial = done but missing data or has an extraction error
+            const isPartial = isDoneStatus && (!hasFullData || !!plan.extraction_error);
+            // Compute badge class + text. Use direct plan.status comparisons
+            // (not aliased isDone) so TS narrowing keeps "failed" reachable.
+            const badgeClass =
+              plan.status === "verified"
+                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                : plan.status === "completed" || plan.status === "extracted"
+                ? (isPartial
+                  ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                  : "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300 border-blue-200 dark:border-blue-800")
+                : plan.status === "processing"
+                ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
+                : plan.status === "pending"
+                ? "bg-amber-50 text-amber-600 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
+                : plan.status === "failed"
+                ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 border-red-200 dark:border-red-800"
+                : "bg-muted text-muted-foreground border-border";
+            const badgeText =
+              plan.status === "verified" ? "✅ ยืนยันแล้ว"
+                : plan.status === "completed" || plan.status === "extracted"
+                ? (isPartial ? "⚠️ สกัดไม่ครบ" : "🔍 รอยืนยัน")
+                : plan.status === "processing" ? "⏳ กำลังวิเคราะห์"
+                : plan.status === "pending" ? "⏳ รอวิเคราะห์"
+                : plan.status === "failed" ? "⚠️ สกัดไม่สำเร็จ"
+                : "📤 อัพโหลดแล้ว";
+            return (
             <div key={plan.id} className="rounded-xl border border-border hover:border-purple-300 dark:hover:border-purple-600 hover:bg-purple-50/30 dark:hover:bg-purple-950/30 transition-all overflow-hidden">
             <div
               className="flex items-center justify-between p-3 cursor-pointer"
@@ -180,25 +201,8 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
                 </div>
               </div>
               <div className="shrink-0 ml-3 flex items-center gap-2">
-                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${
-                  plan.status === "verified"
-                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                    : plan.status === "completed" || plan.status === "extracted"
-                    ? "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300 border-blue-200 dark:border-blue-800"
-                    : plan.status === "processing"
-                    ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
-                    : plan.status === "pending"
-                    ? "bg-amber-50 text-amber-600 dark:bg-amber-950 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
-                    : plan.status === "failed"
-                    ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 border-red-200 dark:border-red-800"
-                    : "bg-muted text-muted-foreground border-border"
-                }`}>
-                  {plan.status === "verified" ? "✅ ยืนยันแล้ว"
-                    : plan.status === "completed" || plan.status === "extracted" ? "🔍 รอยืนยัน"
-                    : plan.status === "processing" ? "⏳ กำลังสกัด"
-                    : plan.status === "pending" ? "⏳ รอสกัด"
-                    : plan.status === "failed" ? "⚠️ สกัดไม่สำเร็จ"
-                    : "📤 อัพโหลดแล้ว"}
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${badgeClass}`}>
+                  {badgeText}
                 </span>
                 <button
                   onClick={(e) => handleDeleteLessonPlan(e, plan.id, plan.title)}
@@ -224,7 +228,8 @@ export function TabUploadLesson(props: TabUploadLessonProps) {
               </div>
             )}
             </div>
-          ))}
+          );
+          })}
           {lessonPlans.length === 0 && (
             <p className="text-sm text-muted-foreground text-center py-4">ยังไม่มีแผนการสอน</p>
           )}
