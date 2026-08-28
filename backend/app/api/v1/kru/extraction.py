@@ -93,6 +93,9 @@ async def re_extract_lesson_plan(
     lp.processing_status = "pending"
     lp.sro_extracted_at = None
     lp.extraction_confidence = None
+    # P12d B2: clear pipeline-owned text so stale objectives don't leak
+    # into the popup between re-extract trigger and Phase 3 persist.
+    lp.learning_objectives_text = None
 
     # Create new extraction run
     new_run = ExtractionRun(

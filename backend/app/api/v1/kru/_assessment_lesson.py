@@ -72,11 +72,17 @@ async def _fetch_latest_run_errors(
     latest_by_doc: Dict[str, Optional[str]] = {
         str(doc_id): None for doc_id in document_ids
     }
+    # Rows are ordered by created_at desc, so the FIRST row for each doc_id
+    # is the latest run. Take only that row and skip older runs — otherwise
+    # an older run with a non-null error_message would overwrite a newer
+    # successful run's null error (stale error leak, P12d B1).
+    seen: set = set()
     for doc_id, err_msg, created in rows:
         key = str(doc_id)
-        if key not in latest_by_doc or latest_by_doc[key] is None:
-            # First row for this doc = latest due to desc ordering
-            latest_by_doc[key] = err_msg
+        if key in seen:
+            continue
+        seen.add(key)
+        latest_by_doc[key] = err_msg
     return latest_by_doc
 
 

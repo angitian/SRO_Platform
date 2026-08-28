@@ -174,6 +174,42 @@ class TestLessonPlans:
         assert data["status"] == "queued"
         assert "run_id" in data
 
+    async def test_re_extract_clears_learning_objectives_text(
+        self, kru_client, auth_headers, sample_lesson_plan, sample_school_teacher, db_session
+    ):
+        """P12d B2: re-extract must clear learning_objectives_text so stale
+        objectives don't leak into the popup between trigger and Phase 3."""
+        # Seed stale objectives text (as if a prior extraction wrote it)
+        sample_lesson_plan.learning_objectives_text = "1. เก่า\n2. เก่าๆ"
+        sample_lesson_plan.processing_status = "completed"
+        await db_session.commit()
+
+        # Create a prior extraction run for re-extract
+        run = ExtractionRun(
+            document_id=uuid.uuid4(),
+            plugin_type=PluginType.KRU,
+            provider="gemini",
+            model="gemini-2.5-flash-lite",
+            status=ExtractionStatus.COMPLETED,
+            settings={"lesson_plan_id": str(sample_lesson_plan.id)},
+        )
+        db_session.add(run)
+        await db_session.commit()
+
+        response = await kru_client.post(
+            f"/api/v1/kru/lesson-plans/{sample_lesson_plan.id}/re-extract",
+            headers=auth_headers,
+        )
+        assert response.status_code == 202
+
+        # Verify the lesson plan's learning_objectives_text was cleared
+        await db_session.refresh(sample_lesson_plan)
+        assert sample_lesson_plan.learning_objectives_text is None, (
+            "re-extract must clear learning_objectives_text so stale objectives "
+            "don't show in the popup before Phase 3 re-persists"
+        )
+        assert sample_lesson_plan.processing_status == "pending"
+
     async def test_list_includes_objective_and_assessment_counts(
         self, kru_client, auth_headers, sample_school_teacher, sample_academic_context, db_session
     ):

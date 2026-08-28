@@ -369,6 +369,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [lpPopupData, setLpPopupData] = useState<any>(null);
   const [lpObjectives, setLpObjectives] = useState<any[]>([]);
   const [lpAssessments, setLpAssessments] = useState<any[]>([]);
+  // P12d F3: refs so the polling callback can read current popup state
+  // without re-subscribing (avoids stale closure / re-creating callback).
+  const lpObjectivesRef = useRef<any[]>([]);
+  const lpAssessmentsRef = useRef<any[]>([]);
+  useEffect(() => { lpObjectivesRef.current = lpObjectives; }, [lpObjectives]);
+  useEffect(() => { lpAssessmentsRef.current = lpAssessments; }, [lpAssessments]);
   const [lpIndicatorDetails, setLpIndicatorDetails] = useState<any[]>([]);
   const [lpLoading, setLpLoading] = useState(false);
   const [lpVerifying, setLpVerifying] = useState(false);
@@ -760,10 +766,28 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         if (matched) {
           const prevStatus = lpPopupStatusRef.current;
           const newStatus = matched.processing_status;
-          if (prevStatus !== newStatus) {
+          const statusChanged = prevStatus !== newStatus;
+          // P12d F3: also re-fetch when status is completed/extracted but the
+          // popup's structured data is still empty even though the list
+          // response reports positive counts (race: backend committed, but
+          // the previous popup fetch returned empty). This closes the window
+          // where the popup shows "ยังไม่มีรายการประเมิน" right after the
+          // card already flipped to "รอยืนยัน".
+          const doneStatus = newStatus === "completed" || newStatus === "extracted";
+          const objCount = matched.objective_count ?? 0;
+          const assessCount = matched.assessment_count ?? 0;
+          const structuredEmpty =
+            (objCount > 0 && lpObjectivesRef.current.length === 0) ||
+            (assessCount > 0 && lpAssessmentsRef.current.length === 0);
+          const needsRefetch = statusChanged || (doneStatus && structuredEmpty);
+          if (needsRefetch) {
             // Status changed — extraction finished or state transitioned → refresh popup
             lpPopupStatusRef.current = newStatus;
             setLpPopupData(matched);
+            // P12d F3: set lpLoading while fetching structured data so the
+            // popup shows the analyzing state instead of partial content
+            // (objectives text fallback + "ยังไม่มีรายการประเมิน").
+            setLpLoading(true);
             try {
               const [objRes, assRes] = await Promise.all([
                 kruApi.getLearningObjectives(activeId),
@@ -772,8 +796,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
               setLpObjectives((objRes as any)?.data?.items || []);
               setLpAssessments((assRes as any)?.data?.items || []);
             } catch {}
+            finally {
+              setLpLoading(false);
+            }
           }
-          // Status unchanged — do NOT refresh to avoid wiping existing popup data
+          // Status unchanged and structured data present — do NOT refresh
+          // to avoid wiping existing popup data.
         }
       }
     } catch {

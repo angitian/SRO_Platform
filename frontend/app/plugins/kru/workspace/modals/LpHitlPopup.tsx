@@ -288,11 +288,24 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
   const isCompleted = lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted";
   // P12: processing/pending — show "กำลังวิเคราะห์" state, disable edit/verify
   const isProcessing = lpPopupData.processing_status === "pending" || lpPopupData.processing_status === "processing";
-  const hasNoObjectives = !lpLoading && lpObjectives.length === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description;
-  const hasNoAssessments = lpAssessments.length === 0;
+  const extractionError = lpPopupData.extraction_error;
+
+  // P12d: gate "รอยืนยัน" on actual data presence (counts from list response),
+  // not just status/error — prevents showing "รอยืนยัน" before both
+  // objectives and assessments are persisted.
+  const objCount = lpPopupData?.objective_count ?? 0;
+  const assessCount = lpPopupData?.assessment_count ?? 0;
+  const hasFullData = objCount > 0 && assessCount > 0;
+  const isReviewReady = isCompleted && hasFullData && !extractionError;
+
+  // "ยังไม่มี" = DB truly empty (count=0). "กำลังโหลด" = DB has rows but
+  // structured fetch hasn't populated state yet (race during auto-refresh).
+  const hasNoObjectives = !lpLoading && lpObjectives.length === 0 && objCount === 0 && !lpPopupData.learning_objectives_text && !lpPopupData.description;
+  const hasNoAssessments = lpAssessments.length === 0 && assessCount === 0;
+  const objectivesPending = !lpLoading && lpObjectives.length === 0 && objCount > 0;
+  const assessmentsPending = !lpLoading && lpAssessments.length === 0 && assessCount > 0;
   const hasNoLessonDetails = !lpPopupData.teaching_methods?.length && !lpPopupData.teaching_materials?.length && !lpPopupData.resources_needed?.length;
   const hasNoObec = !lpPopupData.obec_strand_name && (!lpPopupData.obec_indicator_ids || lpPopupData.obec_indicator_ids.length === 0);
-  const extractionError = lpPopupData.extraction_error;
 
   return (
     <div
@@ -327,15 +340,15 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
             <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium border ${
               lpPopupData.processing_status === "verified"
                 ? "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                ? (extractionError
-                  ? "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                  : "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800")
+                : isReviewReady
+                ? "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
+                : isCompleted
+                ? "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
                 : "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800 animate-pulse"
             }`}>
               {lpPopupData.processing_status === "verified" ? "✅ ยืนยันแล้ว"
-                : lpPopupData.processing_status === "completed" || lpPopupData.processing_status === "extracted"
-                ? (extractionError ? "⚠️ สกัดไม่ครบ" : "🔍 รอยืนยัน")
+                : isReviewReady ? "🔍 รอยืนยัน"
+                : isCompleted ? "⚠️ สกัดไม่ครบ"
                 : "⏳ กำลังวิเคราะห์"}
             </span>
             {/* Provenance badge — P12: single full extraction (no wave-1 preview). */}
@@ -770,6 +783,16 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                   </div>
                 )}
 
+                {/* P12d: DB has objectives but structured fetch hasn't populated
+                    state yet (race during auto-refresh) — show loading, not
+                    the empty "ยังไม่มี" warning or the stale (สรุป) fallback. */}
+                {objectivesPending && (
+                  <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground py-3">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>กำลังโหลดวัตถุประสงค์การเรียนรู้…</span>
+                  </div>
+                )}
+
                 {/* Assessment Items */}
                 {lpAssessments.length > 0 && (
                   <div className="mb-5">
@@ -792,6 +815,15 @@ function LpHitlPopupContent(props: LpHitlPopupProps) {
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+                {/* P12d: DB has assessments but structured fetch hasn't populated
+                    state yet (race during auto-refresh) — show loading, not
+                    the empty "ยังไม่มีรายการประเมิน" warning. */}
+                {assessmentsPending && (
+                  <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground py-3">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>กำลังโหลดรายการประเมิน…</span>
                   </div>
                 )}
                 {/* P11: Missing assessments warning */}
