@@ -203,8 +203,13 @@ _RATE_LIMIT_RULES = [
     (re.compile(r"^/api/v1/auth/(login|register)"), 15, 60),
     # AI Ingestion endpoints: max 30 requests per minute per IP
     (re.compile(r"^/api/v1/kru/(scan-metadata|extract|assess|scan-assessment|analyze-exam|upload-scores|generate-ai-diagnostic|generate-ai-narrative)"), 30, 60),
-    # KRU write endpoints: max 60 requests per minute per IP
-    (re.compile(r"^/api/v1/kru/"), 60, 60),
+    # KRU write endpoints: max 60 requests per minute per IP.
+    # P12g: GET/HEAD reads are exempt — the workspace polls lists every ~3s
+    # and the lesson-plan popup fetches objectives/assessment-items. A read
+    # limit on the generic KRU rule starved the popup's assessment-items
+    # fetch with 429s (surfaced as "ยังเตรียมข้อมูลรายการประเมินไม่สำเร็จ").
+    # Writes remain rate-limited; reads are protected by auth + CSRF.
+    (re.compile(r"^/api/v1/kru/"), 60, 60, ("POST", "PUT", "PATCH", "DELETE")),
     # Project/document write endpoints: max 60 requests per minute per IP
     (re.compile(r"^/api/v1/(projects|documents)/"), 60, 60),
     # Admin endpoints: max 30 requests per minute per IP
@@ -235,8 +240,17 @@ async def rate_limit_middleware(request: Request, call_next):
     client_ip = request.client.host if request.client else "unknown"
     path = request.url.path
 
-    for pattern, max_reqs, window in _RATE_LIMIT_RULES:
+    for rule in _RATE_LIMIT_RULES:
+        pattern = rule[0]
+        max_reqs = rule[1]
+        window = rule[2]
+        methods = rule[3] if len(rule) > 3 else None
         if pattern.search(path):
+            # P12g: if the rule specifies HTTP methods, only enforce the limit
+            # for those methods. This lets read endpoints (GET/HEAD) bypass
+            # write-focused rate limits without unlimiting writes.
+            if methods is not None and request.method not in methods:
+                break
             key = f"rl:{client_ip}:{path}"
             try:
                 from app.services.redis_service import get_rate_limiter

@@ -868,6 +868,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const isPollingRef = useRef(false);
 
+  // P12g: prevent /kru/assessment-items 429 flood. The previous behavior fired
+  // one getAssessmentItems(document_id) request per document on every 3s poll
+  // tick (~300 req/min for 15 docs), exhausting the backend's 60 req/min
+  // per-path KRU rate limit and starving the lesson-plan popup's own
+  // assessment-items fetch. We now cache counts per (doc.id, doc.status) and
+  // throttle aggregate refreshes to once per 30s; only documents whose status
+  // changed (e.g. pending → completed) or that are newly seen get re-counted.
+  const countedDocStatusRef = useRef<Record<string, string>>({});
+  const lastCountRefreshRef = useRef(0);
+  const COUNT_REFRESH_MIN_INTERVAL_MS = 30000;
+
   const refreshLessonPlans = useCallback(async () => {
     try {
       const lpRes = await kruApi.getLessonPlans(courseId || undefined);
@@ -979,19 +990,51 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         source_type: doc.source_type ?? null,
       }));
       setDocuments(initialDocs);
-      // Fetch real assessment item counts in parallel and update UI
-      const countPromises = initialDocs.map(async (doc: UploadedFile) => {
-        const actual = await fetchActualItemCount(doc);
-        return { id: doc.id, actual };
-      });
-      const counts = await Promise.all(countPromises);
-      setDocuments(prev => prev.map(doc => {
-        const found = counts.find(c => c.id === doc.id);
-        if (found && found.actual !== null && found.actual !== undefined) {
-          return { ...doc, totalItems: found.actual };
+      // P12g: only re-fetch assessment-item counts for documents whose status
+      // changed since last count (or that are newly seen), and throttle the
+      // whole aggregate refresh to once per 30s. This stops the per-poll
+      // parallel burst of getAssessmentItems(document_id) requests that was
+      // hitting the backend's 60 req/min KRU rate limit and 429-ing the
+      // lesson-plan popup's own assessment-items fetch.
+      const now = Date.now();
+      const throttleOk = now - lastCountRefreshRef.current > COUNT_REFRESH_MIN_INTERVAL_MS;
+      if (throttleOk) {
+        lastCountRefreshRef.current = now;
+        const docsToCount = initialDocs.filter((doc: UploadedFile) => {
+          const prev = countedDocStatusRef.current[doc.id];
+          return prev !== doc.status;
+        });
+        if (docsToCount.length > 0) {
+          // Bounded concurrency: process in small batches to avoid a burst
+          // even when many docs change status at once (e.g. initial load).
+          const BATCH = 3;
+          const counts: Array<{ id: string; actual: number | null }> = [];
+          for (let i = 0; i < docsToCount.length; i += BATCH) {
+            const batch = docsToCount.slice(i, i + BATCH);
+            const batchCounts = await Promise.all(batch.map(async (doc: UploadedFile) => {
+              const actual = await fetchActualItemCount(doc);
+              return { id: doc.id, actual };
+            }));
+            counts.push(...batchCounts);
+          }
+          setDocuments(prev => prev.map(doc => {
+            const found = counts.find(c => c.id === doc.id);
+            if (found && found.actual !== null && found.actual !== undefined) {
+              return { ...doc, totalItems: found.actual };
+            }
+            return doc;
+          }));
+          // Mark counted only for docs whose fetch succeeded (actual !== null);
+          // failed fetches stay un-counted so they can retry on a later tick
+          // (still subject to the 30s throttle).
+          for (const c of counts) {
+            if (c.actual !== null && c.actual !== undefined) {
+              const doc = initialDocs.find((d: UploadedFile) => d.id === c.id);
+              if (doc) countedDocStatusRef.current[c.id] = doc.status;
+            }
+          }
         }
-        return doc;
-      }));
+      }
     } catch (err: any) {
       console.error("[KRU] refreshDocuments failed:", err);
       if (err?.message === "session_expired") return;
