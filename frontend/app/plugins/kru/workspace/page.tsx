@@ -191,6 +191,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     exam_title: string;
     academic_year: string;
     semester: string;
+    exam_type: string;
     linkedPlanId?: string;
   }>({
     subject_area: "",
@@ -199,6 +200,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     exam_title: "",
     academic_year: "",
     semester: "",
+    exam_type: "",
   });
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<number | null>(null);
   const examPreviewUrlRef = useRef<string | null>(null);
@@ -284,17 +286,20 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Initialize editedMetadata when examDetailData changes
   useEffect(() => {
     if (!examDetailData) return;
+    // P13: auto-fill subject_area from course context when missing (exam is already course-bound)
+    const courseSubject = SUBJECT_EN_TO_THAI[course.subject] || course.subject || "";
     setEditedMetadata({
-      subject_area: examDetailData.subject_area || "",
-      grade_label: examDetailData.grade_label || "",
+      subject_area: examDetailData.subject_area || courseSubject || "",
+      grade_label: examDetailData.grade_label || course.grade || "",
       total_items: examDetailData.total_items || 0,
       exam_title: examDetailData.exam_title || "",
-      academic_year: examDetailData.academic_year || "",
-      semester: examDetailData.semester || "",
+      academic_year: examDetailData.academic_year || course.year || "",
+      semester: examDetailData.semester || course.semester || "",
+      exam_type: examDetailData?.examType || examDetailData?.exam_type || "",
       linkedPlanId: examDetailData?.linkedPlanId || examDetailData?.linked_plan_id || undefined,
     });
     setCurrentPage(1);
-  }, [examDetailData]);
+  }, [examDetailData]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateItem = (idx: number, field: string, val: any) =>
     setEditedItems(prev => prev.map((it, i) => i === idx ? { ...it, [field]: val } : it));
@@ -1908,7 +1913,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   const getStatusBadge = (status: UploadedFile["status"]) => {
     if (status === "uploaded") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border"><CheckCircle className="w-3 h-3" />อัพโหลดแล้ว</span>;
-    if (status === "pending_extract") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"><Clock className="w-3 h-3" />รอสกัดข้อมูล</span>;
+    if (status === "pending_extract") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"><Clock className="w-3 h-3" />กำลังวิเคราะห์</span>;
     if (status === "extracted") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"><AlertCircle className="w-3 h-3" />สกัดแล้ว-รอยืนยัน</span>;
     if (status === "completed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><CheckCircle className="w-3 h-3" />บันทึกลงคลังแล้ว</span>;
     if (status === "failed") return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800"><AlertTriangle className="w-3 h-3" />ล้มเหลว</span>;
@@ -2073,7 +2078,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         {/* ════════════════ TAB 2: อัพโหลดข้อสอบ — 2-Column Flat Layout ════════════════ */}
         {activeMode === "assessment" && (
           <TabAssessment
-            course={course}
             examFile={examFile}
             examUploading={examUploading}
             examUploadError={examUploadError}
@@ -2081,12 +2085,6 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             examScanning={examScanning}
             examScanResult={examScanResult}
             examScanError={examScanError}
-            examType={examType}
-            setExamType={setExamType}
-            editedScanFields={editedScanFields}
-            setEditedScanFields={setEditedScanFields}
-            fieldSources={fieldSources}
-            setFieldSources={setFieldSources}
             dragOverExam={dragOverExam}
             handleExamDragOver={handleExamDragOver}
             handleExamDragLeave={handleExamDragLeave}
@@ -2100,13 +2098,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             linkedPlanId={linkedPlanId}
             setLinkedPlanId={setLinkedPlanId}
             lessonPlans={lessonPlans}
-            documents={documents}
             examDocs={examDocs}
             setDocuments={setDocuments}
-            SUBJECT_OPTIONS={SUBJECT_OPTIONS}
-            GRADE_OPTIONS={GRADE_OPTIONS}
-            EXAM_SCAN_FIELDS={EXAM_SCAN_FIELDS}
-            renderSourceBadge={renderSourceBadge}
             getStatusBadge={getStatusBadge}
             setShowPlanSelectorModal={setShowPlanSelectorModal}
             setModalSelectedPlan={setModalSelectedPlan}

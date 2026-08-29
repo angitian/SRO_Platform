@@ -3,7 +3,26 @@
 import React, { useRef } from "react";
 import { FileText, X } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
+import { EXAM_TYPES } from "@/lib/constants/exam-types";
 import { ExamQuestionCard } from "./ExamQuestionCard";
+
+// P13: centralized required-field list for exam metadata
+const REQUIRED_EXAM_FIELDS: { key: string; label: string }[] = [
+  { key: "subject_area", label: "สาระ" },
+  { key: "grade_label", label: "ระดับชั้น" },
+  { key: "exam_title", label: "ชื่อข้อสอบ" },
+  { key: "total_items", label: "จำนวนข้อ" },
+  { key: "semester", label: "ภาคเรียน" },
+  { key: "academic_year", label: "ปีการศึกษา" },
+  { key: "exam_type", label: "ประเภทการสอบ" },
+  { key: "linkedPlanId", label: "แผนการสอน" },
+];
+
+function isEmptyValue(val: any): boolean {
+  if (val === null || val === undefined || val === "") return true;
+  if (typeof val === "number" && val <= 0) return true;
+  return false;
+}
 
 interface LessonPlan {
   id: string;
@@ -118,63 +137,72 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
               {/* Editable metadata fields */}
               <div className="bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-xl p-4 mb-5">
                 <h3 className="text-xs font-bold text-violet-700 dark:text-violet-300 mb-3">ข้อมูลชุดข้อสอบ (แก้ไขได้)</h3>
+                {(() => {
+                  const missing = REQUIRED_EXAM_FIELDS.filter(f => isEmptyValue((editedMetadata as any)[f.key]));
+                  if (missing.length === 0) return null;
+                  return (
+                    <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-lg px-3 py-2 mb-3">
+                      ⚠️ ยังขาดข้อมูลที่จำเป็น: {missing.map(f => f.label).join(", ")} — สามารถบันทึกเป็นร่างได้
+                    </div>
+                  );
+                })()}
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs text-muted-foreground mb-1">สาระ</label>
+                    <label className="block text-xs text-muted-foreground mb-1">สาระ {isEmptyValue(editedMetadata.subject_area) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="text"
                       value={editedMetadata.subject_area}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, subject_area: e.target.value }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.subject_area) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-muted-foreground mb-1">ระดับชั้น</label>
+                    <label className="block text-xs text-muted-foreground mb-1">ระดับชั้น {isEmptyValue(editedMetadata.grade_label) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="text"
                       value={editedMetadata.grade_label}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, grade_label: e.target.value }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.grade_label) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-muted-foreground mb-1">จำนวนข้อ</label>
+                    <label className="block text-xs text-muted-foreground mb-1">จำนวนข้อ {isEmptyValue(editedMetadata.total_items) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="number"
                       value={editedMetadata.total_items || ""}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, total_items: parseFloat(e.target.value) || 0 }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.total_items) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div className="col-span-3">
-                    <label className="block text-xs text-muted-foreground mb-1">ชื่อข้อสอบ</label>
+                    <label className="block text-xs text-muted-foreground mb-1">ชื่อข้อสอบ {isEmptyValue(editedMetadata.exam_title) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="text"
                       value={editedMetadata.exam_title}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, exam_title: e.target.value }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.exam_title) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-muted-foreground mb-1">ปีการศึกษา</label>
+                    <label className="block text-xs text-muted-foreground mb-1">ปีการศึกษา {isEmptyValue(editedMetadata.academic_year) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="text"
                       value={editedMetadata.academic_year}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, academic_year: e.target.value }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.academic_year) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-muted-foreground mb-1">ภาคเรียน</label>
+                    <label className="block text-xs text-muted-foreground mb-1">ภาคเรียน {isEmptyValue(editedMetadata.semester) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <input
                       type="text"
                       value={editedMetadata.semester}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, semester: e.target.value }))}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.semester) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     />
                   </div>
                   <div className="col-span-3">
-                    <label className="block text-xs text-muted-foreground mb-1">ผูกกับแผนการสอน</label>
+                    <label className="block text-xs text-muted-foreground mb-1">ผูกกับแผนการสอน {isEmptyValue(editedMetadata.linkedPlanId) && <span className="text-amber-600 font-bold">*</span>}</label>
                     <select
                       value={editedMetadata.linkedPlanId || ""}
                       onChange={(e) => {
@@ -182,7 +210,7 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                         setEditedMetadata((prev: any) => ({ ...prev, linkedPlanId: planId || undefined }));
                         console.log("[DEBUG] Selected lesson plan:", planId);
                       }}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.linkedPlanId) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
                     >
                       <option value="">-- เลือกแผนการสอน --</option>
                       {lessonPlans.map((lp) => (
@@ -192,13 +220,16 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs text-muted-foreground mb-1">ประเภทการสอบ</label>
-                    <input
-                      type="text"
-                      defaultValue={examDetailData.examType || ""}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                    />
+                  <div className="col-span-3">
+                    <label className="block text-xs text-muted-foreground mb-1">ประเภทการสอบ {isEmptyValue(editedMetadata.exam_type) && <span className="text-amber-600 font-bold">*</span>}</label>
+                    <select
+                      value={editedMetadata.exam_type || ""}
+                      onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, exam_type: e.target.value }))}
+                      className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.exam_type) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
+                    >
+                      <option value="">-- เลือกประเภท --</option>
+                      {EXAM_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
                   </div>
                 </div>
               </div>
@@ -372,15 +403,19 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
         {/* Sticky Footer — Action Buttons */}
         {examDetailData && (
           <div className="bg-card/95 backdrop-blur border-t border-border p-4 shadow-lg shrink-0">
-            {/* Strict pre-save validation */}
-              {!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId) && (
+            {/* P13: missing required fields summary */}
+            {(() => {
+              const missing = REQUIRED_EXAM_FIELDS.filter(f => isEmptyValue((editedMetadata as any)[f.key]));
+              if (missing.length === 0) return null;
+              return (
                 <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 mb-3">
-                  ⚠️ ยังไม่ได้ผูกแผนการสอนหลัก — กรุณาเลือกแผนในคอลัมน์ซ้ายก่อนบันทึก
+                  ⚠️ ยังขาดข้อมูลที่จำเป็น: {missing.map(f => f.label).join(", ")} — บันทึกเป็นร่างได้ แต่ต้องกรอกครบเพื่อยืนยัน
                 </div>
-              )}
+              );
+            })()}
 
               {/* Action buttons */}
-              <div className="flex gap-3">
+              <div className="flex gap-3 flex-wrap">
                 <button
                   onClick={() => { setExamDetailId(null); setExamDetailData(null); }}
                   className="flex-1 bg-muted hover:bg-accent text-muted-foreground font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98]"
@@ -400,15 +435,102 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                 >
                   🔑 ไปบันทึกเฉลย
                 </button>
+                {/* P13: Save as draft — allows incomplete metadata */}
                 <button
-                  disabled={!(examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId)}
+                  onClick={async () => {
+                    const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
+                    if (!planId) {
+                      alert("กรุณาเลือกแผนการสอนก่อนบันทึกเป็นร่าง");
+                      return;
+                    }
+                    try {
+                      if (editedItems.length > 0) {
+                        await kruApi.bulkCreateAssessmentItems({
+                          lesson_plan_id: planId,
+                          academic_context_id: courseId || undefined,
+                          document_id: examDetailId || undefined,
+                          source_type: "exam",
+                          items: editedItems.map((it: any, idx: number) => ({
+                            id: it.id || undefined,
+                            extraction_batch_id: it.extraction_batch_id || undefined,
+                            title: it.title || `Question ${idx + 1}`,
+                            question_text: it.question_text || it.question || "",
+                            question_type: it.question_type || it.type || "multiple_choice",
+                            options: it.options || it.choices || [],
+                            correct_answer: it.correct_answer || it.answer || "",
+                            assessment_type: it.assessment_type || "summative",
+                            max_points: it.max_points || it.max_score || it.points || 1.0,
+                            difficulty_level: it.difficulty_level || "medium",
+                            bloom_level: it.bloom_level || it.cognitive_demand || "understand",
+                            cognitive_demand: it.cognitive_demand || it.bloom_level || "understand",
+                            assessed_skills: it.assessed_skills || it.language_skills || [],
+                            curriculum_standards: it.suggested_indicators || it.curriculum_standards || it.obec_indicators || obecSelection.indicatorIds || [],
+                            position_in_lesson: idx + 1,
+                          })),
+                        });
+                      }
+                      const customExamName = editedMetadata.exam_title || examDetailData?.examName || examDetailData?.exam_title || examDetailData?.exam_name || "";
+                      if (examDetailId) {
+                        try {
+                          await kruApi.updateDocument(examDetailId, {
+                            processing_status: "completed",
+                            metadata: {
+                              exam_name: customExamName,
+                              exam_type: editedMetadata.exam_type || "อื่นๆ",
+                              total_items: editedItems.length,
+                              linked_plan_id: planId,
+                              subject_area: editedMetadata.subject_area || "",
+                              grade_label: editedMetadata.grade_label || "",
+                              exam_title: customExamName,
+                              academic_year: editedMetadata.academic_year || "",
+                              semester: editedMetadata.semester || "",
+                              obec_coverage: wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage || null,
+                            }
+                          });
+                          setDocuments(prev => prev.map(d =>
+                            d.id === examDetailId
+                              ? { ...d, examName: customExamName, examType: editedMetadata.exam_type || "", totalItems: editedItems.length, status: "completed" }
+                              : d
+                          ));
+                        } catch (err) {
+                          console.warn("Failed to update document metadata (draft):", err);
+                        }
+                      }
+                      await refreshDocuments();
+                      setExamDetailId(null);
+                      setExamDetailData(null);
+                    } catch (err: any) {
+                      console.error("Failed to save draft:", err);
+                      alert(err?.response?.data?.detail || "บันทึกร่างไม่สำเร็จ");
+                    }
+                  }}
+                  className="flex-1 bg-violet-500 hover:bg-violet-600 text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-[1.02] active:scale-[0.98] shadow-md"
+                >
+                  💾 บันทึกเป็นร่าง
+                </button>
+                {/* P13: Finalize — requires all required fields + plan + items */}
+                <button
+                  disabled={(() => {
+                    const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
+                    if (!planId) return true;
+                    if (editedItems.length === 0) return true;
+                    return REQUIRED_EXAM_FIELDS.some(f => isEmptyValue((editedMetadata as any)[f.key]));
+                  })()}
                   onClick={async () => {
                     const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
                     if (!planId) return;
+                    if (editedItems.length === 0) {
+                      alert("ยังไม่มีข้อสอบ — กรุณารอการสกัดหรือเพิ่มข้อสอบก่อนยืนยัน");
+                      return;
+                    }
+                    const missing = REQUIRED_EXAM_FIELDS.filter(f => isEmptyValue((editedMetadata as any)[f.key]));
+                    if (missing.length > 0) {
+                      alert(`กรุณากรอกข้อมูลให้ครบ: ${missing.map(f => f.label).join(", ")}`);
+                      return;
+                    }
 
                     try {
-                      // Save assessment items to database via bulk API
-                      console.log("[DEBUG] Saving assessment items with OBEC indicators:", obecSelection.indicatorIds);
+                      console.log("[DEBUG] Finalizing assessment items with OBEC indicators:", obecSelection.indicatorIds);
                       const response = await kruApi.bulkCreateAssessmentItems({
                         lesson_plan_id: planId,
                         academic_context_id: courseId || undefined,
@@ -437,7 +559,6 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                         }),
                       });
 
-                      // Check if all items were saved successfully
                       const savedCount = response?.data?.saved || 0;
                       const totalCount = response?.data?.total || editedItems.length;
                       const errors = response?.data?.errors || [];
@@ -445,65 +566,63 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                       if (savedCount < totalCount) {
                         console.error(`[ERROR] Only ${savedCount}/${totalCount} items saved. Errors:`, errors);
                         alert(`บันทึกข้อสอบไม่สำเร็จบางส่วน: ${savedCount}/${totalCount} ข้อ\n\nรายละเอียด:\n${errors.map((e: any) => `ข้อที่ ${e.index + 1}: ${e.message}`).join('\n')}`);
-                        return; // Don't proceed if save failed
+                        return;
                       }
 
                       console.log(`[DEBUG] Successfully saved ${savedCount}/${totalCount} assessment items`);
 
-                      // Store custom exam name and item count in document metadata (preserve original filename)
                       const customExamName = editedMetadata.exam_title || examDetailData?.examName || examDetailData?.exam_title || examDetailData?.exam_name || "";
-                      if (examDetailId && customExamName) {
+                      if (examDetailId) {
                         try {
                           await kruApi.updateDocument(examDetailId, {
                             processing_status: "completed",
                             metadata: {
                               exam_name: customExamName,
-                              exam_type: examDetailData?.examType || "",
+                              exam_type: editedMetadata.exam_type || "อื่นๆ",
                               total_items: editedItems.length,
                               linked_plan_id: planId,
-                              subject_area: editedMetadata.subject_area || examDetailData?.subject_area || "",
-                              grade_label: editedMetadata.grade_label || examDetailData?.grade_label || "",
+                              subject_area: editedMetadata.subject_area || "",
+                              grade_label: editedMetadata.grade_label || "",
                               exam_title: customExamName,
-                              academic_year: editedMetadata.academic_year || examDetailData?.academic_year || "",
-                              semester: editedMetadata.semester || examDetailData?.semester || "",
+                              academic_year: editedMetadata.academic_year || "",
+                              semester: editedMetadata.semester || "",
                               obec_coverage: wave2Result?.obec_coverage || examDetailData?.wave2Result?.obec_coverage || null,
                             }
                           });
-                          // Optimistically update local state so UI reflects immediately
                           setDocuments(prev => prev.map(d =>
                             d.id === examDetailId
-                              ? { ...d, examName: customExamName, examType: examDetailData?.examType || "", totalItems: editedItems.length, status: "verified" }
+                              ? { ...d, examName: customExamName, examType: editedMetadata.exam_type || "", totalItems: editedItems.length, status: "verified" }
                               : d
                           ));
                         } catch (err) {
-                          console.warn("Failed to update document exam name metadata:", err);
+                          console.warn("Failed to update document metadata (finalize):", err);
                         }
                       }
 
-                      // Clear localStorage draft after successful DB save
                       if (examDetailId) {
                         localStorage.removeItem(`examScan_${examDetailId}`);
                       }
 
-                      // Refresh documents list from all user projects (courseId is academic_context, not project_id)
-                      // refreshDocuments will also fetch real assessment item counts
                       await refreshDocuments();
-
-                      // Close modal
                       setExamDetailId(null);
                       setExamDetailData(null);
                     } catch (err: any) {
-                      console.error("Failed to save assessment items:", err);
+                      console.error("Failed to finalize assessment items:", err);
                       alert(err?.response?.data?.detail || "บันทึกข้อสอบไม่สำเร็จ");
                     }
                   }}
                   className={`flex-1 font-semibold text-sm py-2.5 rounded-xl transition-all ${
-                    (examDetailData?.linkedPlanId || linkedPlanId)
-                      ? "bg-blue-600 hover:bg-blue-700 text-white hover:scale-[1.02] active:scale-[0.98] shadow-md"
-                      : "bg-muted text-muted-foreground cursor-not-allowed"
+                    (() => {
+                      const planId = examDetailData?.linkedPlanId || linkedPlanId || editedMetadata.linkedPlanId;
+                      const hasItems = editedItems.length > 0;
+                      const allFilled = !REQUIRED_EXAM_FIELDS.some(f => isEmptyValue((editedMetadata as any)[f.key]));
+                      return (planId && hasItems && allFilled)
+                        ? "bg-blue-600 hover:bg-blue-700 text-white hover:scale-[1.02] active:scale-[0.98] shadow-md"
+                        : "bg-muted text-muted-foreground cursor-not-allowed";
+                    })()
                   }`}
                 >
-                  {(examDetailData?.linkedPlanId || linkedPlanId) ? "💾 บันทึกชุดข้อสอบลงคลังวิชา" : "🔒 กรุณาผูกแผนการสอนหลักก่อนบันทึก"}
+                  ✅ ยืนยันชุดข้อสอบ (ครบถ้วน)
                 </button>
               </div>
           </div>

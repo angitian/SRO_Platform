@@ -1,22 +1,10 @@
 "use client";
 
-import React, { useRef } from "react";
+import React from "react";
 import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2 } from "lucide-react";
-import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
-import { EXAM_TYPES, getExamTitle } from "@/lib/constants/exam-types";
+import { kruApi } from "@/lib/kru-api";
+import { getExamTitle } from "@/lib/constants/exam-types";
 import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
-
-interface Course {
-  id: string;
-  name: string;
-  subject: string;
-  grade: string;
-  year: string;
-  semester: string;
-  studentCount: number;
-  projectId?: string;
-  color: string;
-}
 
 interface LessonPlan {
   id: string;
@@ -43,23 +31,14 @@ interface UploadedFile {
   [key: string]: any;
 }
 
-type FieldSource = "exam" | "plan" | "course" | "manual";
-
 export interface TabAssessmentProps {
-  course: Course;
   examFile: File | null;
   examUploading: boolean;
   examUploadError: string | null;
   examUploadSuccess: string | null;
   examScanning: boolean;
-  examScanResult: AssessmentScanResponse | null;
+  examScanResult: any | null;
   examScanError: string | null;
-  examType: string;
-  setExamType: (v: string) => void;
-  editedScanFields: Partial<AssessmentScanResponse>;
-  setEditedScanFields: React.Dispatch<React.SetStateAction<Partial<AssessmentScanResponse>>>;
-  fieldSources: Record<string, FieldSource>;
-  setFieldSources: React.Dispatch<React.SetStateAction<Record<string, FieldSource>>>;
   dragOverExam: boolean;
   handleExamDragOver: (e: React.DragEvent) => void;
   handleExamDragLeave: (e: React.DragEvent) => void;
@@ -73,13 +52,8 @@ export interface TabAssessmentProps {
   linkedPlanId: string | null;
   setLinkedPlanId: (v: string | null) => void;
   lessonPlans: LessonPlan[];
-  documents: any[];
   examDocs: any[];
   setDocuments: React.Dispatch<React.SetStateAction<any[]>>;
-  SUBJECT_OPTIONS: string[];
-  GRADE_OPTIONS: string[];
-  EXAM_SCAN_FIELDS: string[];
-  renderSourceBadge: (field: string, value: any) => React.ReactNode;
   getStatusBadge: (status: any) => React.ReactNode;
   setShowPlanSelectorModal: (v: boolean) => void;
   setModalSelectedPlan: (v: string | null) => void;
@@ -110,12 +84,6 @@ export function TabAssessment(props: TabAssessmentProps) {
     examScanning,
     examScanResult,
     examScanError,
-    examType,
-    setExamType,
-    editedScanFields,
-    setEditedScanFields,
-    fieldSources,
-    setFieldSources,
     dragOverExam,
     handleExamDragOver,
     handleExamDragLeave,
@@ -131,10 +99,6 @@ export function TabAssessment(props: TabAssessmentProps) {
     lessonPlans,
     examDocs,
     setDocuments,
-    SUBJECT_OPTIONS,
-    GRADE_OPTIONS,
-    EXAM_SCAN_FIELDS,
-    renderSourceBadge,
     getStatusBadge,
     setShowPlanSelectorModal,
     setModalSelectedPlan,
@@ -208,16 +172,16 @@ export function TabAssessment(props: TabAssessmentProps) {
           )}
         </div>
 
-        {/* Wave 1 Scan Results — Editable SmartPreview */}
+        {/* Wave 1 scan status (non-editable — metadata edited later in exam card) */}
         {examScanning && (
           <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg px-3 py-2.5 mb-3">
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span className="text-sm font-medium">กำลังสกัดข้อมูลเบื้องต้น (Wave 1)...</span>
+            <span className="text-sm font-medium">กำลังสกัดข้อมูลเบื้องต้น...</span>
           </div>
         )}
         {examScanError && !examScanning && (
           <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 mb-3">
-            ⚠️ สกัดข้อมูลเบื้องต้นไม่สำเร็จ: {examScanError}
+            ⚠️ สกัดข้อมูลเบื้องต้นไม่สำเร็จ: {examScanError} — สามารถอัปโหลดได้ แล้วแก้ไข metadata ในการ์ดข้อสอบ
           </div>
         )}
         {examScanResult && !examScanning && examScanResult.is_exam_file === false && (
@@ -227,116 +191,8 @@ export function TabAssessment(props: TabAssessmentProps) {
           </div>
         )}
         {examScanResult && !examScanning && (
-          <div className="bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-xl p-4 mb-3 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-violet-700 dark:text-violet-300">ข้อมูลที่สกัดได้เบื้องต้น (แก้ไขได้)</span>
-              <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                examScanResult.wave_used === 2
-                  ? "bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-300"
-                  : "bg-muted text-muted-foreground"
-              }`}>
-                {examScanResult.wave_used === 2 ? "Regex + LLM" : "Regex"}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">สาระ</label>
-                  {renderSourceBadge("subject_area", editedScanFields.subject_area)}
-                </div>
-                <select
-                  value={editedScanFields.subject_area || ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, subject_area: e.target.value })); setFieldSources(prev => ({ ...prev, subject_area: "manual" })); }}
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                >
-                  <option value="">-- เลือก --</option>
-                  {SUBJECT_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">ระดับชั้น</label>
-                  {renderSourceBadge("grade_label", editedScanFields.grade_label)}
-                </div>
-                <select
-                  value={editedScanFields.grade_label || ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, grade_label: e.target.value })); setFieldSources(prev => ({ ...prev, grade_label: "manual" })); }}
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                >
-                  <option value="">-- เลือก --</option>
-                  {GRADE_OPTIONS.map(g => <option key={g} value={g}>{g}</option>)}
-                </select>
-              </div>
-              <div className="col-span-2">
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">ชื่อข้อสอบ</label>
-                  {renderSourceBadge("exam_title", editedScanFields.exam_title)}
-                </div>
-                <input
-                  type="text"
-                  value={editedScanFields.exam_title || ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, exam_title: e.target.value })); setFieldSources(prev => ({ ...prev, exam_title: "manual" })); }}
-                  placeholder="ชื่อข้อสอบ"
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">จำนวนข้อ</label>
-                  {renderSourceBadge("total_items", editedScanFields.total_items)}
-                </div>
-                <input
-                  type="number"
-                  value={editedScanFields.total_items ?? ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, total_items: parseInt(e.target.value) || 0 })); setFieldSources(prev => ({ ...prev, total_items: "manual" })); }}
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">ภาคเรียน</label>
-                  {renderSourceBadge("semester", editedScanFields.semester)}
-                </div>
-                <select
-                  value={editedScanFields.semester || ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, semester: e.target.value })); setFieldSources(prev => ({ ...prev, semester: "manual" })); }}
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                >
-                  <option value="">-- เลือก --</option>
-                  <option value="1">ภาคเรียนที่ 1</option>
-                  <option value="2">ภาคเรียนที่ 2</option>
-                </select>
-              </div>
-              <div className="col-span-2">
-                <div className="flex items-center justify-between mb-0.5">
-                  <label className="block text-xs text-gray-500 dark:text-muted-foreground">ปีการศึกษา</label>
-                  {renderSourceBadge("academic_year", editedScanFields.academic_year)}
-                </div>
-                <input
-                  type="text"
-                  value={editedScanFields.academic_year || ""}
-                  onChange={(e) => { setEditedScanFields(prev => ({ ...prev, academic_year: e.target.value })); setFieldSources(prev => ({ ...prev, academic_year: "manual" })); }}
-                  placeholder="เช่น 2567"
-                  className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-gray-500 dark:text-muted-foreground">
-                ความมั่นใจ: {Math.round(examScanResult.overall_confidence * 100)}%
-              </span>
-              {(() => {
-                const stillMissing = examScanResult.missing_fields
-                  .filter((field: string) => EXAM_SCAN_FIELDS.includes(field))
-                  .filter((field: string) => {
-                    const val = (editedScanFields as any)[field];
-                    return !val || val === "" || val === null;
-                  });
-                return stillMissing.length > 0 ? (
-                  <span className="text-amber-600">ขาด: {stillMissing.join(", ")}</span>
-                ) : null;
-              })()}
-            </div>
+          <div className="text-xs text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-lg px-3 py-2 mb-3 flex items-center gap-2">
+            <span>✅ สกัดข้อมูลเบื้องต้นแล้ว — กดอัปโหลด แล้วแก้ไข metadata ได้ในการ์ดข้อสอบ</span>
           </div>
         )}
 
@@ -344,18 +200,18 @@ export function TabAssessment(props: TabAssessmentProps) {
         {wave2Loading && (
           <div className="text-xs text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-lg px-3 py-2 flex items-center gap-2">
             <span className="inline-block w-3 h-3 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-            กำลังวิเคราะห์ Wave 2: สกัดรายข้อสอบ + วิเคราะห์ความครอบคลุม OBEC...
+            กำลังวิเคราะห์: สกัดรายข้อสอบ + วิเคราะห์ความครอบคลุม OBEC...
           </div>
         )}
         {wave2Error && (
           <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">
-            ⚠️ Wave 2: {wave2Error}
+            ⚠️ การวิเคราะห์: {wave2Error}
           </div>
         )}
         {wave2Result && !wave2Loading && wave2Result.exam_items !== undefined && (
           <div className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2 space-y-1">
             <div>
-              ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ
+              ✅ วิเคราะห์สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ
               {typeof wave2Result.saved_to_db === "number" && (
                 <span className="ml-1">(บันทึกลงคลัง {wave2Result.saved_to_db} ข้อ)</span>
               )}
@@ -380,19 +236,6 @@ export function TabAssessment(props: TabAssessmentProps) {
               {examUploadSuccess}
             </div>
           )}
-
-          {/* Form inputs */}
-          <div>
-            <label className="block text-xs font-medium text-gray-600 dark:text-muted-foreground mb-1">ประเภทการสอบ</label>
-            <select
-              value={examType}
-              onChange={(e) => setExamType(e.target.value)}
-              className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              <option value="">-- เลือกประเภท --</option>
-              {EXAM_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
 
           {/* Smart Linking — Button or Smart Tag */}
           {linkedPlanId ? (
@@ -434,17 +277,22 @@ export function TabAssessment(props: TabAssessmentProps) {
             </div>
           )}
 
-          {/* Upload button */}
+          {/* Upload button — unified upload + extract (like lesson-plan flow) */}
           <button
             onClick={handleExamUpload}
             disabled={examUploading || !examFile || !linkedPlanId}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition-all hover:scale-105 active:scale-95 shadow-md"
           >
-            {examUploading ? "⏳ กำลังอัปโหลด..." : "📤 อัพโหลด"}
+            {examUploading ? "⏳ กำลังอัปโหลดและสกัด..." : "📤 อัพโหลดและสกัดข้อสอบ"}
           </button>
           {!linkedPlanId && (
             <p className="text-xs text-amber-600 dark:text-amber-400 text-center">
               ⚠️ กรุณาเลือกแผนการสอนก่อนอัปโหลดและสกัดข้อสอบ
+            </p>
+          )}
+          {linkedPlanId && examFile && (
+            <p className="text-xs text-muted-foreground text-center">
+              ระบบจะอัปโหลดและสกัดครั้งเดียว — การ์ดข้อสอบจะแสดง "กำลังวิเคราะห์" จนกว่าข้อมูลครบ
             </p>
           )}
         </div>
