@@ -2118,6 +2118,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             onToggleConsent={handleToggleDocumentConsent}
             examDatasetConsent={examDatasetConsent}
             setExamDatasetConsent={setExamDatasetConsent}
+            courseSubject={course.subject}
+            courseGrade={course.grade}
+            courseYear={course.year}
+            courseSemester={course.semester}
           />
         )}
 

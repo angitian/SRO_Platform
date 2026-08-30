@@ -4,6 +4,7 @@ import React from "react";
 import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { getExamTitle } from "@/lib/constants/exam-types";
+import { SUBJECT_TH } from "@/lib/constants/kru-education";
 import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
 
 interface LessonPlan {
@@ -73,6 +74,12 @@ export interface TabAssessmentProps {
   onToggleConsent?: (docId: string, next: boolean) => void;
   examDatasetConsent?: boolean;
   setExamDatasetConsent?: (v: boolean) => void;
+  // Course context — used as a fallback when exam metadata is missing
+  // (same pattern as LpHitlPopup's "บริบทห้องเรียน (อ้างอิง)" block).
+  courseSubject?: string;
+  courseGrade?: string;
+  courseYear?: string;
+  courseSemester?: string;
 }
 
 export function TabAssessment(props: TabAssessmentProps) {
@@ -117,6 +124,10 @@ export function TabAssessment(props: TabAssessmentProps) {
     onToggleConsent,
     examDatasetConsent = false,
     setExamDatasetConsent,
+    courseSubject,
+    courseGrade,
+    courseYear,
+    courseSemester,
   } = props;
 
   return (
@@ -369,13 +380,30 @@ export function TabAssessment(props: TabAssessmentProps) {
                             onClick={async () => {
                               const planId = item.linkedPlanId || undefined;
                               const docId = item.id;
+                              // Read the localStorage scan draft so we can fall
+                              // back to it when doc_metadata is sparse (same
+                              // source the "ตรวจสอบรายข้อ" path uses).
+                              const scanData = (() => {
+                                try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); }
+                                catch { return null; }
+                              })();
                               try {
                                 const assRes = await kruApi.getAssessmentItems(planId, docId);
                                 const dbItems = (assRes as any)?.data?.items || [];
                                 setPreviewQuestions(dbItems);
+                                // Populate the full metadata for the preview
+                                // header with priority item (doc_metadata) →
+                                // scan draft → course context. No `prev`
+                                // fallback to avoid cross-exam contamination.
                                 setEditedMetadata((prev: any) => ({
                                   ...prev,
-                                  exam_title: getExamTitle(item) || item.filename || ""
+                                  exam_title: getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename || "",
+                                  subject_area: item.subject_area || scanData?.subject_area || SUBJECT_TH[courseSubject || ""] || courseSubject || "",
+                                  grade_label: item.grade_label || scanData?.grade_label || courseGrade || "",
+                                  academic_year: item.academic_year || scanData?.academic_year || courseYear || "",
+                                  semester: item.semester || scanData?.semester || courseSemester || "",
+                                  exam_type: item.examType || scanData?.exam_type || "",
+                                  total_score: item.totalScore ?? scanData?.total_score ?? null,
                                 }));
                                 setIsPreviewOpen(true);
                               } catch (err) {
