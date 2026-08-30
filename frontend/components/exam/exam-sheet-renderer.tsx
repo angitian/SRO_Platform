@@ -1,15 +1,14 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { 
-  Sliders, 
-  Shuffle, 
-  RefreshCw, 
-  Image as ImageIcon, 
-  Calculator, 
-  Check, 
-  FileText, 
-  HelpCircle,
+import {
+  Sliders,
+  Shuffle,
+  RefreshCw,
+  Image as ImageIcon,
+  Calculator,
+  Check,
+  FileText,
   Sparkles
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -37,22 +36,54 @@ interface Question {
   associated_objects?: AssociatedObject[] | string[] | null;
   bloom_level?: string | null;
   difficulty_level?: string | null;
+  // P13-followup: image paths from the deterministic DOCX parser
+  // (e.g. "uploads/images/<doc8>-<hash12>.webp").
+  images?: string[] | null;
+  parent_image_url?: string | null;
 }
 
 interface ExamSheetRendererProps {
   initialQuestions: Question[];
   examName?: string;
   commonChoices?: Record<string, string[] | Record<string, string>> | null;
+  // P13-followup: document id used to build proxied image asset URLs.
+  documentId?: string;
+  // Optional real extracted metadata shown in the sheet header.
+  // When absent, only the question count is shown (no fabricated values).
+  subjectArea?: string;
+  gradeLabel?: string;
+  semester?: string;
+  academicYear?: string;
+  examType?: string;
+  totalScore?: number | null;
 }
 
-export function ExamSheetRenderer({ 
-  initialQuestions, 
-  examName = "Exam Sheet", 
-  commonChoices = null 
+/**
+ * Build a proxied image URL for an asset path returned by the backend.
+ * Mirrors ExamQuestionCard.buildAssetUrl so the preview uses the same
+ * /api/v1/kru/documents/<docId>/assets/<basename> route (cookie auth + CSP).
+ */
+function buildAssetUrl(documentId: string | undefined, rawPath: string): string | null {
+  if (!documentId || !rawPath) return null;
+  const basename = rawPath.split(/[\\/]/).pop();
+  if (!basename) return null;
+  return `/api/v1/kru/documents/${documentId}/assets/${basename}`;
+}
+
+export function ExamSheetRenderer({
+  initialQuestions,
+  examName = "Exam Sheet",
+  commonChoices = null,
+  documentId,
+  subjectArea,
+  gradeLabel,
+  semester,
+  academicYear,
+  examType,
+  totalScore,
 }: ExamSheetRendererProps) {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [showAnswers, setShowAnswers] = useState(false);
-  const [darkSheet, setDarkSheet] = useState(false);
   const [twoColumns, setTwoColumns] = useState(false);
 
   // Normalize questions on load
@@ -156,10 +187,10 @@ export function ExamSheetRenderer({
     <div className="flex flex-col lg:flex-row gap-6 w-full min-h-[75vh]">
       
       {/* Sidebar Controls */}
-      <div className="w-full lg:w-80 flex flex-col gap-4 shrink-0 bg-slate-900 text-slate-100 p-5 rounded-xl border border-slate-800 shadow-2xl">
-        <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
-          <Sliders className="h-5 w-5 text-indigo-400" />
-          <h3 className="font-bold text-sm uppercase tracking-wider text-slate-200">Layout Controls</h3>
+      <div className="w-full lg:w-80 flex flex-col gap-4 shrink-0 bg-card border border-border rounded-2xl p-5 shadow-sm text-card-foreground">
+        <div className="flex items-center gap-2 pb-3 border-b border-border">
+          <Sliders className="h-5 w-5 text-primary" />
+          <h3 className="font-bold text-sm uppercase tracking-wider text-foreground">ตั้งค่าการแสดงผล</h3>
         </div>
 
         {/* Buttons */}
@@ -167,52 +198,45 @@ export function ExamSheetRenderer({
           <Button 
             variant="secondary" 
             size="sm" 
-            className="w-full justify-start gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200"
+            className="w-full justify-start gap-2 bg-muted hover:bg-muted/80 text-foreground"
             onClick={handleShuffleQuestions}
             disabled={questions.length === 0}
           >
-            <Shuffle className="h-4 w-4 text-indigo-400" />
-            Shuffle Questions
+            <Shuffle className="h-4 w-4 text-primary" />
+            สุ่มสลับข้อสอบ
           </Button>
           <Button 
             variant="secondary" 
             size="sm" 
-            className="w-full justify-start gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200"
+            className="w-full justify-start gap-2 bg-muted hover:bg-muted/80 text-foreground"
             onClick={handleShuffleChoices}
             disabled={questions.length === 0}
           >
-            <RefreshCw className="h-4 w-4 text-indigo-400" />
-            Shuffle Choices
+            <RefreshCw className="h-4 w-4 text-primary" />
+            สุ่มสลับตัวเลือก
           </Button>
           <Button 
             variant="ghost" 
             size="sm" 
-            className="w-full justify-start gap-2 hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+            className="w-full justify-start gap-2 hover:bg-muted text-muted-foreground hover:text-foreground"
             onClick={handleReset}
             disabled={questions.length === 0}
           >
-            Reset Layout
+            คืนค่าเริ่มต้น
           </Button>
         </div>
 
         {/* Switches */}
-        <div className="flex flex-col gap-4 mt-4 pt-4 border-t border-slate-800">
+        <div className="flex flex-col gap-4 mt-4 pt-4 border-t border-border">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-300">Show Correct Answers</span>
+            <span className="text-sm font-medium text-foreground">แสดงเฉลย</span>
             <Switch 
               checked={showAnswers} 
               onCheckedChange={setShowAnswers}
             />
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-300">Dark Layout Sheet</span>
-            <Switch 
-              checked={darkSheet} 
-              onCheckedChange={setDarkSheet}
-            />
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-300">Two-Column Layout</span>
+            <span className="text-sm font-medium text-foreground">จัด 2 คอลัมน์</span>
             <Switch 
               checked={twoColumns} 
               onCheckedChange={setTwoColumns}
@@ -221,10 +245,10 @@ export function ExamSheetRenderer({
         </div>
 
         {/* Info Box */}
-        <div className="mt-auto pt-4 border-t border-slate-800 text-xs-minus text-slate-500 leading-relaxed">
-          <div className="flex items-center gap-1.5 mb-1 text-slate-400">
+        <div className="mt-auto pt-4 border-t border-border text-xs-minus text-muted-foreground leading-relaxed">
+          <div className="flex items-center gap-1.5 mb-1 text-foreground">
             <Sparkles className="h-3 w-3 text-amber-500" />
-            <span>SRO Exam Renderer V2 (MVP)</span>
+            <span>SRO — ตัวอย่างกระดาษข้อสอบจำลอง</span>
           </div>
           <p>แสดงตัวอย่างกระดาษข้อสอบจากการวิเคราะห์ภาพเชิงพื้นที่ โดยรูปภาพและสมการที่ยังไม่ได้สกัดจริงจะแสดงเป็นกล่องสัญลักษณ์ Placeholder เพื่อรอการแนบไฟล์ในภายหลัง</p>
         </div>
@@ -232,41 +256,27 @@ export function ExamSheetRenderer({
 
       {/* Main Sheet Canvas */}
       <div 
-        className={cn(
-          "flex-1 p-4 rounded-xl border overflow-y-auto max-h-[85vh] flex justify-center items-start transition-colors duration-300",
-          darkSheet 
-            ? "bg-slate-950 border-slate-800" 
-            : "bg-muted/30 border-border"
-        )}
+        className="flex-1 p-4 rounded-xl border overflow-y-auto max-h-[85vh] flex justify-center items-start transition-colors duration-300 bg-muted/30 border-border"
       >
         <div 
-          className={cn(
-            "w-full max-w-[800px] min-h-[70vh] p-8 md:p-12 rounded shadow-2xl border transition-all duration-300",
-            darkSheet 
-              ? "bg-slate-900 text-slate-100 border-slate-800" 
-              : "bg-card text-foreground border-border"
-          )}
+          className="w-full max-w-[800px] min-h-[70vh] p-8 md:p-12 rounded shadow-2xl border transition-all duration-300 bg-card text-foreground border-border"
         >
           {/* Header */}
-          <div className={cn(
-            "text-center pb-6 mb-8 border-b",
-            darkSheet ? "border-slate-800" : "border-border"
-          )}>
+          <div className="text-center pb-6 mb-8 border-b border-border">
             <h1 className="text-xl md:text-2xl font-bold tracking-tight mb-2 uppercase">
               {examName.replace(/\.(pdf|json|docx)$/i, "")}
             </h1>
-            <p className={cn("text-xs tracking-widest uppercase", darkSheet ? "text-slate-400" : "text-muted-foreground")}>
-              Reconstructed Exam Sheet Template
+            <p className="text-xs tracking-widest uppercase text-muted-foreground">
+              ตัวอย่างกระดาษข้อสอบจำลอง
             </p>
-            <div className={cn(
-              "grid grid-cols-3 gap-2 mt-4 text-xs-minus font-medium py-2 px-4 rounded border",
-              darkSheet 
-                ? "bg-slate-950/40 border-slate-800/80 text-slate-400" 
-                : "bg-muted/50 border-border text-muted-foreground"
-            )}>
-              <div>TOTAL ITEMS: {questions.length} Items</div>
-              <div>SUBJECT AREA: English / general</div>
-              <div>LIMIT TIME: 60 Mins</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 text-xs-minus font-medium py-2 px-4 rounded border bg-muted/50 border-border text-muted-foreground">
+              <div>จำนวนข้อ: {questions.length} ข้อ</div>
+              {subjectArea && <div>สาระ: {subjectArea}</div>}
+              {gradeLabel && <div>ระดับชั้น: {gradeLabel}</div>}
+              {examType && <div>ประเภทการสอบ: {examType}</div>}
+              {semester && <div>ภาคเรียน: {semester}</div>}
+              {academicYear && <div>ปีการศึกษา: {academicYear}</div>}
+              {totalScore != null && <div>เต็ม {totalScore} คะแนน</div>}
             </div>
           </div>
 
@@ -275,8 +285,8 @@ export function ExamSheetRenderer({
             <div className="flex flex-col items-center justify-center py-20 text-center gap-3">
               <FileText className="h-16 w-16 text-muted-foreground/30 animate-pulse" />
               <div>
-                <h4 className="font-semibold text-lg">No Exam Content Loaded</h4>
-                <p className="text-sm text-muted-foreground mt-1">Please process a document first to preview the questions.</p>
+                <h4 className="font-semibold text-lg">ยังไม่มีเนื้อหาข้อสอบ</h4>
+                <p className="text-sm text-muted-foreground mt-1">กรุณาสกัดเอกสารก่อนเพื่อดูตัวอย่างข้อสอบ</p>
               </div>
             </div>
           ) : (
@@ -300,12 +310,7 @@ export function ExamSheetRenderer({
                 return (
                   <div 
                     key={idx} 
-                    className={cn(
-                      "p-4 rounded-lg border transition-all duration-200",
-                      darkSheet 
-                        ? "border-slate-800/50 hover:bg-slate-800/20" 
-                        : "border-border hover:bg-muted/30"
-                    )}
+                    className="p-4 rounded-lg border transition-all duration-200 border-border hover:bg-muted/30"
                   >
                     {/* Question Header */}
                     <div className="flex items-start gap-2 mb-3">
@@ -314,6 +319,34 @@ export function ExamSheetRenderer({
                         {formatQuestionText(qBody)}
                       </div>
                     </div>
+
+                    {/* P13-followup: real images from the original DOCX. */}
+                    {(() => {
+                      const raws: string[] = [];
+                      if (Array.isArray(q.images)) raws.push(...q.images);
+                      if (q.parent_image_url) raws.push(q.parent_image_url);
+                      const urls: string[] = [];
+                      const seen = new Set<string>();
+                      for (const r of raws) {
+                        const u = buildAssetUrl(documentId, r);
+                        if (u && !seen.has(u)) { seen.add(u); urls.push(u); }
+                      }
+                      if (urls.length === 0) return null;
+                      return (
+                        <div className="flex flex-col gap-2 my-3">
+                          {urls.map((url, i) => (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              key={i}
+                              src={url}
+                              alt={`ภาพประกอบข้อ ${qNumber}-${i + 1}`}
+                              className="max-w-full max-h-80 rounded-lg border border-border object-contain mx-auto"
+                              loading="lazy"
+                            />
+                          ))}
+                        </div>
+                      );
+                    })()}
 
                     {/* Associated Objects Placeholders */}
                     {q.associated_objects && q.associated_objects.length > 0 && (
@@ -333,26 +366,21 @@ export function ExamSheetRenderer({
                           return (
                             <div 
                               key={oIdx} 
-                              className={cn(
-                                "flex items-center gap-3 p-3 rounded-lg border border-dashed text-xs transition-colors",
-                                darkSheet 
-                                  ? "bg-slate-950/60 border-slate-800 text-slate-400" 
-                                  : "bg-muted/50 border-border text-muted-foreground"
-                              )}
+                              className="flex items-center gap-3 p-3 rounded-lg border border-dashed text-xs transition-colors bg-muted/50 border-border text-muted-foreground"
                             >
                               {objType === "equation" ? (
                                 <>
                                   <Calculator className="h-4 w-4 text-emerald-500 shrink-0" />
-                                  <span className="font-mono">MATH OBJECT PLACEHOLDER: {objId}</span>
+                                  <span className="font-mono">สมการ (รอแนบไฟล์): {objId}</span>
                                 </>
                               ) : (
                                 <>
-                                  <ImageIcon className="h-4 w-4 text-indigo-400 shrink-0" />
-                                  <span className="font-mono">IMAGE OBJECT PLACEHOLDER: {objId}</span>
+                                  <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                                  <span className="font-mono">ภาพประกอบ (รอแนบไฟล์): {objId}</span>
                                 </>
                               )}
-                              <span className="ml-auto text-xxs bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded">
-                                Pending Upload
+                              <span className="ml-auto text-xxs bg-muted text-muted-foreground px-1.5 py-0.5 rounded">
+                                รอแนบไฟล์
                               </span>
                             </div>
                           );
@@ -395,7 +423,7 @@ export function ExamSheetRenderer({
                                 <span className="flex-1">{cleanChoice}</span>
                                 {isCorrect && (
                                   <span className="text-xxs bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
-                                    <Check className="h-3 w-3" /> Answer Key
+                                    <Check className="h-3 w-3" /> เฉลย
                                   </span>
                                 )}
                               </div>
@@ -422,7 +450,7 @@ export function ExamSheetRenderer({
                                 <span className="flex-1">{choiceText}</span>
                                 {isCorrect && (
                                   <span className="text-xxs bg-emerald-500/20 text-emerald-600 px-2 py-0.5 rounded flex items-center gap-1">
-                                    <Check className="h-3 w-3" /> Answer Key
+                                    <Check className="h-3 w-3" /> เฉลย
                                   </span>
                                 )}
                               </div>
@@ -434,20 +462,20 @@ export function ExamSheetRenderer({
 
                     {/* Question details (Bloom / Difficulty for preview review) */}
                     {showAnswers && (q.bloom_level || q.difficulty_level) && (
-                      <div className="flex gap-2 mt-4 pt-2 border-t border-dashed border-slate-700/20 text-xxs opacity-70">
+                      <div className="flex gap-2 mt-4 pt-2 border-t border-dashed border-border text-xxs opacity-70">
                         {q.bloom_level && (
-                          <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded capitalize">
-                            Bloom: {q.bloom_level}
+                          <span className="bg-muted text-muted-foreground px-2 py-0.5 rounded capitalize">
+                            พุทธิพิสัย: {q.bloom_level}
                           </span>
                         )}
                         {q.difficulty_level && (
-                          <span className="bg-slate-800 text-slate-300 px-2 py-0.5 rounded capitalize">
-                            Diff: {q.difficulty_level}
+                          <span className="bg-muted text-muted-foreground px-2 py-0.5 rounded capitalize">
+                            ความยาก: {q.difficulty_level}
                           </span>
                         )}
                         {q.correct_answer && !choicesData && (
                           <span className="text-emerald-500 font-semibold ml-auto">
-                            Correct: {q.correct_answer}
+                            เฉลย: {q.correct_answer}
                           </span>
                         )}
                       </div>
