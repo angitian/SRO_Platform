@@ -2359,9 +2359,14 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           </ModalHeader>
           
           <div className="flex-1 overflow-y-auto mt-4 pr-1">
-            <ExamSheetRenderer 
-              initialQuestions={previewQuestions} 
+            <ExamSheetRenderer
+              initialQuestions={previewQuestions}
               examName={editedMetadata.exam_title || "Exam Preview"}
+              subjectArea={editedMetadata.subject_area || undefined}
+              gradeLabel={editedMetadata.grade_label || undefined}
+              semester={editedMetadata.semester || undefined}
+              academicYear={editedMetadata.academic_year || undefined}
+              examType={editedMetadata.exam_type || undefined}
             />
           </div>
         </ModalContent>
