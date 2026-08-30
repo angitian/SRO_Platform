@@ -315,15 +315,8 @@ export function TabAssessment(props: TabAssessmentProps) {
 
       {/* ── Right Column (lg:col-span-7): Smart Datatable ── */}
       <div className="lg:col-span-7 bg-card border border-border rounded-xl p-5 shadow-sm text-card-foreground">
-        <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">📊 คลังข้อสอบ</p>
-          <div className="flex items-center gap-3 text-xs-minus text-muted-foreground font-medium flex-wrap">
-            <span className="flex items-center gap-1"><FileText className="w-3.5 h-3.5" /> พรีวิวข้อสอบ</span>
-            <span className="flex items-center gap-1"><ListChecks className="w-3.5 h-3.5" /> ตรวจสอบรายข้อ</span>
-            <span className="flex items-center gap-1"><Key className="w-3.5 h-3.5" /> เฉลย</span>
-            <span className="flex items-center gap-1"><BarChart2 className="w-3.5 h-3.5" /> กรอกคะแนน</span>
-            <span className="flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> ลบ</span>
-          </div>
+        <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
+          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">📊 คลังข้อสอบ ({examDocs.length} ชุด)</p>
         </div>
         {examDocs.length === 0 ? (
           <div className="text-center py-12 text-muted-foreground text-sm">
@@ -333,13 +326,6 @@ export function TabAssessment(props: TabAssessmentProps) {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border bg-muted/40">
-                  <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground">ชื่อชุดข้อสอบ</th>
-                  <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground whitespace-nowrap">วันที่บันทึก</th>
-                  <th className="text-center py-2 px-3 text-xs font-bold text-muted-foreground">สถานะ</th>
-                </tr>
-              </thead>
               <tbody className="divide-y divide-border">
                 {examDocs.map((item) => {
                   const scanData = (() => {

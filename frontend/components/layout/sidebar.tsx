@@ -330,7 +330,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                       <Users className="h-4 w-4 flex-shrink-0" />
                       {!collapsed && (
                         <span className="leading-tight text-left">
-                          👥 จัดการห้องเรียนและรายชื่อ
+                          จัดการห้องเรียนและรายชื่อ
                           <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Student Identity
                           </span>
@@ -430,7 +430,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                       <GraduationCap className="h-4 w-4 flex-shrink-0" />
                       {!collapsed && (
                         <span className="leading-tight text-left">
-                          📚 คลังวิชาเรียน
+                          คลังวิชาเรียน
                           <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Course Asset
                           </span>
@@ -536,7 +536,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                       <BarChart2 className="h-4.5 w-4.5 flex-shrink-0" />
                       {!collapsed && (
                         <span className="leading-tight text-left">
-                          📊 ศูนย์สารสนเทศอัจฉริยะ
+                          ศูนย์สารสนเทศอัจฉริยะ
                           <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             SRO Hub
                           </span>
@@ -648,7 +648,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                       <BookOpen className="h-4 w-4 flex-shrink-0" />
                       {!collapsed && (
                         <span className="leading-tight text-left">
-                          📋 เครื่องมือหลักสูตร OBEC
+                          เครื่องมือหลักสูตร OBEC
                           <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
                             Curriculum Tools
                           </span>

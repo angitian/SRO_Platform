@@ -27,7 +27,7 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
           }`}
         >
           <Upload className="w-4 h-4" />
-          📋 อัพโหลดแผนการสอน
+          อัพโหลดแผนการสอน
         </button>
         <button
           onClick={() => onTabChange('assessment')}
@@ -40,7 +40,7 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
           }`}
         >
           <FileText className="w-4 h-4" />
-          📝 อัพโหลดข้อสอบ
+          อัพโหลดข้อสอบ
         </button>
         <button
           onClick={() => onTabChange('answer_key')}
@@ -53,7 +53,7 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
           }`}
         >
           <KeyRound className="w-4 h-4" />
-          🔑 บันทึกเฉลย
+          บันทึกเฉลย
         </button>
         <button
           onClick={() => onTabChange('performance')}
@@ -66,7 +66,7 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
           }`}
         >
           <BarChart3 className="w-4 h-4" />
-          📊 อัพโหลดคะแนนสอบ
+          อัพโหลดคะแนนสอบ
         </button>
         <button
           onClick={() => onTabChange('analytics')}
@@ -79,7 +79,7 @@ export function WorkspaceTabs({ activeTab, onTabChange }: WorkspaceTabsProps) {
           }`}
         >
           <Sparkles className="w-4 h-4" />
-          ✨ วิเคราะห์สรุปผลรายเทอม
+          วิเคราะห์สรุปผลรายเทอม
         </button>
       </div>
     </div>
