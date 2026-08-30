@@ -989,6 +989,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         academic_year: doc.metadata?.academic_year || doc.doc_metadata?.academic_year || "",
         semester: doc.metadata?.semester || doc.doc_metadata?.semester || "",
         obec_coverage: doc.metadata?.obec_coverage || doc.doc_metadata?.obec_coverage || null,
+        parts: doc.metadata?.parts || doc.doc_metadata?.parts || null,
         metadata: doc.metadata || doc.doc_metadata || {},
         // P9: dataset consent + source_type from backend
         consent_for_training: !!doc.consent_for_training,

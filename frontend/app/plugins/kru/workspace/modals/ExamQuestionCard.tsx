@@ -44,7 +44,17 @@ export function ExamQuestionCard(props: ExamQuestionCardProps) {
       <div className="bg-muted/30 border border-border rounded-xl p-4">
         {/* ── Card Header ── */}
         <div className="flex items-center justify-between mb-3">
-          <span className="text-xs font-bold text-muted-foreground">ข้อ {idx + 1}</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-muted-foreground">ข้อ {idx + 1}</span>
+            {item.part_no != null && (
+              <span
+                className="px-1.5 py-0.5 rounded text-xxs font-medium bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300"
+                title={item.part_instruction || undefined}
+              >
+                {item.part_title || `Part ${item.part_no}`}
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <span className={`px-2 py-0.5 rounded text-xs font-medium ${typeBadgeClass}`}>
               {typeLabel}

@@ -40,6 +40,12 @@ interface Question {
   // (e.g. "uploads/images/<doc8>-<hash12>.webp").
   images?: string[] | null;
   parent_image_url?: string | null;
+  // Exam section (Part N) — backfilled from ExamBatch.structured_json.parts
+  // by the assessment-items API. Used to group questions and render section
+  // headings (e.g. "Part 1 : Choose the correct answer.").
+  part_no?: number | null;
+  part_title?: string | null;
+  part_instruction?: string | null;
 }
 
 interface ExamSheetRendererProps {
@@ -289,27 +295,47 @@ export function ExamSheetRenderer({
                 <p className="text-sm text-muted-foreground mt-1">กรุณาสกัดเอกสารก่อนเพื่อดูตัวอย่างข้อสอบ</p>
               </div>
             </div>
-          ) : (
-            /* Questions Grid */
-            <div className={cn(
-              "grid gap-6",
-              twoColumns ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
-            )}>
-              {questions.map((q, idx) => {
-                const qNumber = q.question_number || q.question_no || (idx + 1);
-                const qBody = q.question_body || q.question_text || "";
-                const qType = q.question_type_v2 || q.question_type || "MULTIPLE_CHOICE";
-                
-                // Resolve choices
-                let choicesData = q.choices || q.options || null;
-                if (!choicesData && q.choices_reference && commonChoices && commonChoices[q.choices_reference]) {
-                  choicesData = commonChoices[q.choices_reference];
-                }
+          ) : (() => {
+            // Group questions by part_no. Questions without part info form
+            // a single implicit group (no header) so legacy/upload previews
+            // are unaffected.
+            type Group = { partNo: number | null; partTitle: string; partInstr: string; items: { q: Question; idx: number }[] };
+            const groups: Group[] = [];
+            const groupByKey = (q: Question): string => (q.part_no != null ? `p${q.part_no}` : "__nopart");
+            for (let i = 0; i < questions.length; i++) {
+              const q = questions[i];
+              if (!q) continue;
+              const key = groupByKey(q);
+              const last = groups[groups.length - 1];
+              const lastItem = last?.items[0];
+              if (last && lastItem && groupByKey(lastItem.q) === key) {
+                last.items.push({ q, idx: i });
+              } else {
+                groups.push({
+                  partNo: q.part_no ?? null,
+                  partTitle: q.part_title || "",
+                  partInstr: q.part_instruction || "",
+                  items: [{ q, idx: i }],
+                });
+              }
+            }
+            const hasAnyPart = groups.some((g) => g.partNo != null);
 
-                // Render specific layout blocks
-                return (
-                  <div 
-                    key={idx} 
+            const renderQuestion = ({ q, idx }: { q: Question; idx: number }) => {
+              const qNumber = q.question_number || q.question_no || (idx + 1);
+              const qBody = q.question_body || q.question_text || "";
+              const qType = q.question_type_v2 || q.question_type || "MULTIPLE_CHOICE";
+
+              // Resolve choices
+              let choicesData = q.choices || q.options || null;
+              if (!choicesData && q.choices_reference && commonChoices && commonChoices[q.choices_reference]) {
+                choicesData = commonChoices[q.choices_reference] ?? null;
+              }
+
+              // Render specific layout blocks
+              return (
+                  <div
+                    key={idx}
                     className="p-4 rounded-lg border transition-all duration-200 border-border hover:bg-muted/30"
                   >
                     {/* Question Header */}
@@ -481,10 +507,47 @@ export function ExamSheetRenderer({
                       </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          )}
+              );
+            };
+
+            // Render groups — part header before each group that has part info.
+            // When no question carries part info, render flat (legacy behavior).
+            if (!hasAnyPart) {
+              return (
+                <div className={cn(
+                  "grid gap-6",
+                  twoColumns ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
+                )}>
+                  {groups.flatMap((g) => g.items.map(renderQuestion))}
+                </div>
+              );
+            }
+            return (
+              <div className="flex flex-col gap-6">
+                {groups.map((g, gIdx) => (
+                  <div key={gIdx} className="flex flex-col gap-4">
+                    {g.partNo != null && (
+                      <div className="pt-2">
+                        <h3 className="text-base md:text-lg font-bold text-foreground">
+                          {g.partTitle || `Part ${g.partNo}`}
+                          {g.partInstr && (
+                            <span className="text-muted-foreground font-medium"> : {g.partInstr}</span>
+                          )}
+                        </h3>
+                        <div className="mt-1 h-px bg-border" />
+                      </div>
+                    )}
+                    <div className={cn(
+                      "grid gap-6",
+                      twoColumns ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
+                    )}>
+                      {g.items.map(renderQuestion)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

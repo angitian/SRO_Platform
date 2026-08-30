@@ -357,6 +357,15 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 {((item.totalItems && item.totalItems > 0 ? item.totalItems : null) ?? scanData?.total_items ?? "—")} ข้อ
                               </span>
                             </div>
+                            {Array.isArray(item.parts) && item.parts.length > 0 && (
+                              <div className="mt-1 flex flex-col gap-0.5">
+                                {item.parts.map((p: any, pi: number) => (
+                                  <span key={pi} className="text-xxs text-muted-foreground truncate" title={p.instructions || undefined}>
+                                    {p.part_title || `Part ${p.part_no || pi + 1}`}{p.instructions ? ` : ${p.instructions}` : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
