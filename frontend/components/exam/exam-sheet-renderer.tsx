@@ -327,15 +327,15 @@ export function ExamSheetRenderer({
               const qType = q.question_type_v2 || q.question_type || "MULTIPLE_CHOICE";
 
               // Resolve choices
-              let choicesData = q.choices || q.options || null;
-              if (!choicesData && q.choices_reference && commonChoices && commonChoices[q.choices_reference]) {
-                choicesData = commonChoices[q.choices_reference] ?? null;
-              }
+                let choicesData = q.choices || q.options || null;
+                if (!choicesData && q.choices_reference && commonChoices && commonChoices[q.choices_reference]) {
+                  choicesData = commonChoices[q.choices_reference] ?? null;
+                }
 
-              // Render specific layout blocks
-              return (
-                  <div
-                    key={idx}
+                // Render specific layout blocks
+                return (
+                  <div 
+                    key={idx} 
                     className="p-4 rounded-lg border transition-all duration-200 border-border hover:bg-muted/30"
                   >
                     {/* Question Header */}
@@ -380,7 +380,7 @@ export function ExamSheetRenderer({
                         {q.associated_objects.map((obj, oIdx) => {
                           let objType = "image";
                           let objId = "";
-                          
+
                           if (typeof obj === "string") {
                             objType = obj.toLowerCase().includes("equation") ? "equation" : "image";
                             objId = obj.replace(/[\[\]]/g, "");
@@ -389,9 +389,21 @@ export function ExamSheetRenderer({
                             objId = obj.id || "";
                           }
 
+                          // P13-followup: skip image placeholders when real
+                          // images are already rendered above (q.images /
+                          // q.parent_image_url). The legacy associated_objects
+                          // entry (e.g. "img_0") is a stub from the old
+                          // pipeline — showing it alongside the real image is
+                          // redundant. Equation placeholders are kept since
+                          // equations are not yet rendered as images.
+                          const hasRealImages =
+                            (Array.isArray(q.images) && q.images.length > 0) ||
+                            !!q.parent_image_url;
+                          if (objType === "image" && hasRealImages) return null;
+
                           return (
-                            <div 
-                              key={oIdx} 
+                            <div
+                              key={oIdx}
                               className="flex items-center gap-3 p-3 rounded-lg border border-dashed text-xs transition-colors bg-muted/50 border-border text-muted-foreground"
                             >
                               {objType === "equation" ? (
