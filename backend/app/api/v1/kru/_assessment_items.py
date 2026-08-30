@@ -4,19 +4,23 @@
 import logging
 import uuid
 import hashlib
+import json
+import os
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, File
+from fastapi.responses import FileResponse
 from sqlalchemy import select, and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_database_session
+from app.api.deps import get_current_user, get_database_session, validate_project_access
 from app.models.user import User
 from app.models.document import Document
 from plugins.kru.models import (
     LessonPlan, AssessmentItem, ExamBatch,
     Student, StudentPerformance, AssessmentType,
+    DocumentAsset,
 )
 from app.api.dependencies.rbac import _inject_user_context
 
@@ -379,6 +383,12 @@ async def get_assessment_items(
             "associated_objects": getattr(a, 'associated_objects', None),
             "question_type_v2": getattr(a, 'question_type_v2', None),
             "source_type": a.source_type,
+            # P13-followup: image provenance for rendering in card/preview.
+            # ``raw_extracted_json`` carries the full wave2 item dict (including
+            # ``images`` from the deterministic parser). ``parent_image_url`` is
+            # set by ``_save_wave2_exam_items`` when the first image is present.
+            "images": ((a.raw_extracted_json or {}).get("images") or []),
+            "parent_image_url": getattr(a, 'parent_image_url', None),
             # Part/section info — backfilled from ExamBatch.structured_json.parts
             # below when available. None when the exam has no detected parts.
             "part_no": None,
@@ -387,6 +397,64 @@ async def get_assessment_items(
         }
         for a in items_db
     ]
+
+    # P13-followup: backfill images for legacy items extracted before this
+    # change. Walk the most recent ExamBatch for the document and merge
+    # ``structured_json.questions[].images`` by ``question_no`` (fallback to
+    # ``position_in_lesson``). Only fills items that have no images yet.
+    if document_id and items:
+        try:
+            # ExamBatch.document_id is UUID(as_uuid=True) but stored in plain
+            # hex format in SQLite. Use raw SQL to bypass ORM type conversion.
+            doc_uuid_bf = uuid.UUID(document_id)
+            from sqlalchemy import text as sa_text
+            batch_res = await db.execute(
+                sa_text(
+                    "SELECT structured_json FROM exam_batches "
+                    "WHERE document_id IN (:dashed, :plain) "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"dashed": str(doc_uuid_bf), "plain": doc_uuid_bf.hex},
+            )
+            batch_row = batch_res.fetchone()
+            if batch_row and batch_row[0]:
+                sj = batch_row[0] if isinstance(batch_row[0], dict) else json.loads(batch_row[0])
+                structured_qs = (sj or {}).get("questions") or []
+                # Index by question_no then by position for fallback matching
+                by_qno: Dict[Any, Dict[str, Any]] = {}
+                by_pos: Dict[int, Dict[str, Any]] = {}
+                for sq in structured_qs:
+                    imgs = sq.get("images") or []
+                    if not imgs:
+                        continue
+                    qno = sq.get("no") or sq.get("part_q_no") or sq.get("global_q")
+                    pos = sq.get("global_q") or qno
+                    if qno is not None:
+                        by_qno[qno] = sq
+                    if pos is not None:
+                        try:
+                            by_pos[int(pos)] = sq
+                        except (TypeError, ValueError):
+                            pass
+                for it in items:
+                    if it.get("images"):
+                        continue
+                    qno = it.get("question_no")
+                    pos = it.get("position_in_lesson")
+                    src = by_qno.get(qno) if qno is not None else None
+                    if not src and pos is not None:
+                        try:
+                            src = by_pos.get(int(pos))
+                        except (TypeError, ValueError):
+                            pass
+                    if src:
+                        imgs = src.get("images") or []
+                        if imgs:
+                            it["images"] = imgs
+                            if not it.get("parent_image_url") and imgs:
+                                it["parent_image_url"] = imgs[0]
+        except Exception as e:
+            logger.warning("KRU: get_assessment_items image backfill failed: %s", e)
 
     obec_coverage = None
     parts_summary = None
@@ -412,26 +480,24 @@ async def get_assessment_items(
     # preview paper, review cards, and exam table.
     if document_id and items:
         try:
-            # ExamBatch.document_id is a String column and may be stored in
-            # either dashed (36-char) or plain (32-char) form depending on
-            # the writer. Match both formats — same pattern used by the item
-            # query above (lines 286/835). Without both formats, the batch
-            # lookup silently returns 0 rows and part fields never reach the
-            # frontend (verified against test.db: all 42 exam_batches rows
-            # use plain format).
+            # ExamBatch.document_id is a UUID(as_uuid=True) column, but the
+            # data is stored in plain hex format (32 chars, no dashes) in
+            # SQLite. The ORM's UUID type normalizes query params to dashed
+            # format, which doesn't match. Use raw SQL to compare strings.
             doc_uuid_bf = uuid.UUID(document_id)
+            from sqlalchemy import text as sa_text
             batch_res = await db.execute(
-                select(ExamBatch)
-                .where(ExamBatch.document_id.in_([str(doc_uuid_bf), doc_uuid_bf.hex]))
-                .order_by(ExamBatch.created_at.desc())
-                .limit(1)
+                sa_text(
+                    "SELECT structured_json FROM exam_batches "
+                    "WHERE document_id IN (:dashed, :plain) "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"dashed": str(doc_uuid_bf), "plain": doc_uuid_bf.hex},
             )
-            batch = batch_res.scalar_one_or_none()
-            if batch and batch.structured_json:
-                structured = batch.structured_json or {}
+            batch_row = batch_res.fetchone()
+            if batch_row and batch_row[0]:
+                structured = batch_row[0] if isinstance(batch_row[0], dict) else json.loads(batch_row[0])
                 structured_parts = structured.get("parts") or []
-                # Build question_no → part info map by walking each part's
-                # questions (each carries no/part_q_no/global_q).
                 qno_to_part: Dict[Any, Dict[str, Any]] = {}
                 for p in structured_parts:
                     part_info = {
@@ -453,8 +519,6 @@ async def get_assessment_items(
                         it["part_no"] = part_info.get("part_no")
                         it["part_title"] = part_info.get("part_title")
                         it["part_instruction"] = part_info.get("part_instruction")
-                # Expose a compact parts summary for the frontend (from
-                # structured_json when available, otherwise from doc_metadata).
                 if not parts_summary and structured_parts:
                     parts_summary = [
                         {
@@ -482,6 +546,79 @@ async def get_assessment_items(
         "obec_coverage": obec_coverage,
         "parts": parts_summary,
     }
+
+
+# ── Document image asset serving (P13-followup) ──────────────────────────────
+# Serves optimized image files extracted from DOCX/PDF so the frontend can
+# render them in the exam card / preview via the Next.js proxy without a
+# separate StaticFiles mount. Auth is the same cookie/Bearer flow used by the
+# rest of the KRU endpoints; access is scoped through the document's project.
+
+@router.get("/documents/{document_id}/assets/{filename}")
+async def get_document_asset(
+    document_id: str,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+):
+    """Serve an optimized image asset belonging to a document.
+
+    Security:
+    - ``filename`` is sanitized via ``os.path.basename`` so path traversal
+      (e.g. ``../../etc/passwd``) is rejected.
+    - The document must exist and the caller must have access to its project
+      (``validate_project_access``).
+    - A ``DocumentAsset`` row matching the document (both UUID formats) and
+      filename must exist — this prevents serving arbitrary files from the
+      uploads directory.
+    """
+    # Path traversal guard: filename must be a bare basename
+    if not filename or os.path.basename(filename) != filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid document_id")
+
+    doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+    doc = doc_res.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    # Scope check via project ownership
+    if doc.project_id:
+        await validate_project_access(str(doc.project_id), current_user, db)
+
+    # Look up the DocumentAsset row. DocumentAsset.document_id is a UUID
+    # column, so a single equality query suffices (no both-format dance needed
+    # — that's only for AssessmentItem.document_id which is String(36)).
+    asset_res = await db.execute(
+        select(DocumentAsset).where(
+            and_(
+                DocumentAsset.document_id == doc_uuid,
+                DocumentAsset.file_path.like(f"%/{filename}"),
+            )
+        ).limit(1)
+    )
+    asset = asset_res.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found for this document")
+
+    # Resolve the on-disk file. Asset file_path is stored as
+    # ``uploads/images/<filename>`` (forward slashes) relative to the backend
+    # working directory.
+    rel_path = asset.file_path
+    # Normalize to OS path and guard again against escaping uploads/
+    abs_path = os.path.abspath(rel_path)
+    uploads_root = os.path.abspath("uploads")
+    if not abs_path.startswith(uploads_root + os.sep) and abs_path != uploads_root:
+        raise HTTPException(status_code=400, detail="Invalid asset path")
+    if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+        raise HTTPException(status_code=404, detail="Asset file missing on disk")
+
+    media_type = asset.mime_type or "application/octet-stream"
+    return FileResponse(abs_path, media_type=media_type, filename=filename)
 
 
 @router.get("/assessments")
