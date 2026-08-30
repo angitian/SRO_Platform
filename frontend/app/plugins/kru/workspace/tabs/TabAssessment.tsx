@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2 } from "lucide-react";
+import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2, ListChecks } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { getExamTitle } from "@/lib/constants/exam-types";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
@@ -19,6 +19,7 @@ interface UploadedFile {
   filename: string;
   examName?: string;
   totalItems?: number;
+  totalScore?: number | null;
   linkedPlanId?: string;
   uploadTime: string;
   status: "uploaded" | "pending_extract" | "extracted" | "verified" | "completed" | "failed";
@@ -70,6 +71,8 @@ export interface TabAssessmentProps {
   setPreviewQuestions: React.Dispatch<React.SetStateAction<any[]>>;
   setEditedMetadata: React.Dispatch<React.SetStateAction<any>>;
   setIsPreviewOpen: (v: boolean) => void;
+  // P13-followup: document id for the previewed exam (image URL building)
+  setPreviewDocumentId?: (v: string | null) => void;
   // P9: dataset consent
   onToggleConsent?: (docId: string, next: boolean) => void;
   examDatasetConsent?: boolean;
@@ -121,6 +124,7 @@ export function TabAssessment(props: TabAssessmentProps) {
     setPreviewQuestions,
     setEditedMetadata,
     setIsPreviewOpen,
+    setPreviewDocumentId,
     onToggleConsent,
     examDatasetConsent = false,
     setExamDatasetConsent,
@@ -313,10 +317,11 @@ export function TabAssessment(props: TabAssessmentProps) {
       <div className="lg:col-span-7 bg-card border border-border rounded-xl p-5 shadow-sm text-card-foreground">
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
           <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">📊 คลังข้อสอบ</p>
-          <div className="flex items-center gap-3 text-xs-minus text-muted-foreground font-medium">
-            <span className="flex items-center gap-1"><Eye className="w-3.5 h-3.5" /> ตรวจ/ดูข้อมูล</span>
-            <span className="flex items-center gap-1"><Key className="w-3.5 h-3.5" /> บันทึกเฉลย</span>
-            <span className="flex items-center gap-1"><BarChart2 className="w-3.5 h-3.5" /> นำเข้าคะแนน</span>
+          <div className="flex items-center gap-3 text-xs-minus text-muted-foreground font-medium flex-wrap">
+            <span className="flex items-center gap-1"><FileText className="w-3.5 h-3.5" /> พรีวิวข้อสอบ</span>
+            <span className="flex items-center gap-1"><ListChecks className="w-3.5 h-3.5" /> ตรวจสอบรายข้อ</span>
+            <span className="flex items-center gap-1"><Key className="w-3.5 h-3.5" /> เฉลย</span>
+            <span className="flex items-center gap-1"><BarChart2 className="w-3.5 h-3.5" /> กรอกคะแนน</span>
             <span className="flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> ลบ</span>
           </div>
         </div>
@@ -333,8 +338,6 @@ export function TabAssessment(props: TabAssessmentProps) {
                   <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground">ชื่อชุดข้อสอบ</th>
                   <th className="text-left py-2 px-3 text-xs font-bold text-muted-foreground whitespace-nowrap">วันที่บันทึก</th>
                   <th className="text-center py-2 px-3 text-xs font-bold text-muted-foreground">สถานะ</th>
-                  <th className="text-center py-2 px-3 text-xs font-bold text-muted-foreground whitespace-nowrap">AI Dataset</th>
-                  <th className="text-right py-2 px-3 text-xs font-bold text-muted-foreground">การจัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -344,7 +347,8 @@ export function TabAssessment(props: TabAssessmentProps) {
                     catch { return null; }
                   })();
                   return (
-                    <tr key={item.id} className="hover:bg-muted/30 transition-colors">
+                    <React.Fragment key={item.id}>
+                      <tr className="hover:bg-muted/30 transition-colors">
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
                           <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
@@ -354,8 +358,19 @@ export function TabAssessment(props: TabAssessmentProps) {
                               {(scanData?.examType || item.examType) && <span>{scanData?.examType || item.examType}</span>}
                               {(scanData?.examType || item.examType) && <span>·</span>}
                               <span>
-                                {((item.totalItems && item.totalItems > 0 ? item.totalItems : null) ?? scanData?.total_items ?? "—")} ข้อ
+                                {/* P13-followup: prefer the real extracted item
+                                    count over the Wave-1 scan total_items
+                                    (scan may report 30 while 34 questions were
+                                    actually extracted). */}
+                                {(scanData?.exam_items?.length ?? (item.totalItems && item.totalItems > 0 ? item.totalItems : null) ?? scanData?.total_items ?? "—")} ข้อ
                               </span>
+                              {/* P14: show declared total_score if present */}
+                              {(scanData?.total_score != null || item.totalScore != null) && (
+                                <>
+                                  <span>·</span>
+                                  <span>เต็ม {scanData?.total_score ?? item.totalScore} คะแนน</span>
+                                </>
+                              )}
                             </div>
                             {Array.isArray(item.parts) && item.parts.length > 0 && (
                               <div className="mt-1 flex flex-col gap-0.5">
@@ -371,20 +386,15 @@ export function TabAssessment(props: TabAssessmentProps) {
                       </td>
                       <td className="py-3 px-3 text-xs text-muted-foreground whitespace-nowrap">{item.uploadTime}</td>
                       <td className="text-center py-3 px-3">{getStatusBadge(item.status)}</td>
-                      <td className="text-center py-3 px-3">
-                        {/* P9: per-exam dataset consent toggle */}
-                        {onToggleConsent ? (
-                          <DatasetConsentToggle
-                            checked={!!item.consent_for_training}
-                            onChange={(next) => onToggleConsent(item.id, next)}
-                            compact
-                          />
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="flex items-center justify-end gap-1.5">
+                    </tr>
+                    {/* Action Bar row — buttons span all 3 columns.
+                        Consent toggle moved to ExamDetailModal (PDPA: still
+                        revocable from the detail view; upload form keeps its
+                        own opt-in). */}
+                    <tr className="hover:bg-muted/30 transition-colors">
+                      <td colSpan={3} className="py-2 px-3 border-t border-border/50">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             onClick={async () => {
                               const planId = item.linkedPlanId || undefined;
@@ -400,6 +410,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 const assRes = await kruApi.getAssessmentItems(planId, docId);
                                 const dbItems = (assRes as any)?.data?.items || [];
                                 setPreviewQuestions(dbItems);
+                                if (setPreviewDocumentId) setPreviewDocumentId(docId);
                                 // Populate the full metadata for the preview
                                 // header with priority item (doc_metadata) →
                                 // scan draft → course context. No `prev`
@@ -422,7 +433,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                             className="px-2 py-1.5 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-xs-minus font-bold rounded-lg transition-all border border-blue-200 dark:border-blue-800 flex items-center gap-1 shrink-0 whitespace-nowrap"
                             title="พรีวิวข้อสอบ"
                           >
-                            <Eye className="w-3.5 h-3.5" />
+                            <FileText className="w-3.5 h-3.5" />
                             <span>พรีวิวข้อสอบ</span>
                           </button>
                           <button
@@ -482,6 +493,16 @@ export function TabAssessment(props: TabAssessmentProps) {
                                         curriculum_standards: it.curriculum_standards || [],
                                         obec_indicators: it.curriculum_standards || [],
                                         suggested_indicators: it.curriculum_standards || [],
+                                        // P13-followup: image provenance from backend
+                                        images: it.images || [],
+                                        parent_image_url: it.parent_image_url || null,
+                                        // Part/section info — shown as violet
+                                        // "Part N" chip on each card so the
+                                        // teacher knows which section each
+                                        // question belongs to.
+                                        part_no: it.part_no ?? null,
+                                        part_title: it.part_title ?? null,
+                                        part_instruction: it.part_instruction ?? null,
                                       })),
                                       total_items: dbItems.length,
                                     });
@@ -509,10 +530,11 @@ export function TabAssessment(props: TabAssessmentProps) {
                               setExamDetailData(scanData);
                               setWave2Result(scanData?.wave2Result || null);
                             }}
-                            className="p-2 bg-muted hover:bg-accent text-muted-foreground rounded-lg transition-all"
-                            title="ตรวจ/ดูข้อมูล"
+                            className="px-2 py-1.5 bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-900/40 text-violet-700 dark:text-violet-300 text-xs-minus font-bold rounded-lg transition-all border border-violet-200 dark:border-violet-800 flex items-center gap-1 shrink-0 whitespace-nowrap"
+                            title="ตรวจสอบรายข้อ"
                           >
-                            <Eye className="w-4 h-4" />
+                            <ListChecks className="w-3.5 h-3.5" />
+                            <span>ตรวจสอบรายข้อ</span>
                           </button>
                           <button
                             onClick={() => {
@@ -521,10 +543,11 @@ export function TabAssessment(props: TabAssessmentProps) {
                               setAnswerKeySaved(false);
                               setActiveMode("answer_key");
                             }}
-                            className="p-2 bg-amber-100 dark:bg-amber-950/40 hover:bg-amber-200 dark:hover:bg-amber-900/40 text-amber-700 dark:text-amber-300 rounded-lg transition-all"
-                            title="บันทึกเฉลย"
+                            className="px-2 py-1.5 bg-amber-100 dark:bg-amber-950/40 hover:bg-amber-200 dark:hover:bg-amber-900/40 text-amber-700 dark:text-amber-300 text-xs-minus font-bold rounded-lg transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
+                            title="เฉลย"
                           >
-                            <Key className="w-4 h-4" />
+                            <Key className="w-3.5 h-3.5" />
+                            <span>เฉลย</span>
                           </button>
                           <button
                             onClick={() => {
@@ -532,11 +555,13 @@ export function TabAssessment(props: TabAssessmentProps) {
                               setSelectedExamCheckboxes([item.id]);
                               setActiveMode("performance");
                             }}
-                            className="p-2 bg-emerald-100 dark:bg-emerald-950/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 rounded-lg transition-all"
-                            title="นำเข้าคะแนน"
+                            className="px-2 py-1.5 bg-emerald-100 dark:bg-emerald-950/40 hover:bg-emerald-200 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-xs-minus font-bold rounded-lg transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
+                            title="กรอกคะแนน"
                           >
-                            <BarChart2 className="w-4 h-4" />
+                            <BarChart2 className="w-3.5 h-3.5" />
+                            <span>กรอกคะแนน</span>
                           </button>
+                          </div>
                           <button
                             onClick={async () => {
                               if (!confirm(`ลบข้อสอบ "${getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename}" ออกจากคลัง?`)) return;
@@ -548,7 +573,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 alert("ไม่สามารถลบข้อสอบได้");
                               }
                             }}
-                            className="p-2 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-lg transition-all"
+                            className="p-2 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-lg transition-all shrink-0 ml-auto"
                             title="ลบ"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -556,6 +581,7 @@ export function TabAssessment(props: TabAssessmentProps) {
                         </div>
                       </td>
                     </tr>
+                    </React.Fragment>
                   );
                 })}
               </tbody>
