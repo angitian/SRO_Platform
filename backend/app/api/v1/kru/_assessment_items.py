@@ -412,10 +412,17 @@ async def get_assessment_items(
     # preview paper, review cards, and exam table.
     if document_id and items:
         try:
+            # ExamBatch.document_id is a String column and may be stored in
+            # either dashed (36-char) or plain (32-char) form depending on
+            # the writer. Match both formats — same pattern used by the item
+            # query above (lines 286/835). Without both formats, the batch
+            # lookup silently returns 0 rows and part fields never reach the
+            # frontend (verified against test.db: all 42 exam_batches rows
+            # use plain format).
             doc_uuid_bf = uuid.UUID(document_id)
             batch_res = await db.execute(
                 select(ExamBatch)
-                .where(ExamBatch.document_id == doc_uuid_bf)
+                .where(ExamBatch.document_id.in_([str(doc_uuid_bf), doc_uuid_bf.hex]))
                 .order_by(ExamBatch.created_at.desc())
                 .limit(1)
             )
