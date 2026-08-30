@@ -117,6 +117,176 @@ class TestExamPayload:
         assert len(structured["questions"]) == 1
         assert structured["questions"][0]["options"] == ["a. 3", "b. 4", "c. 5", "d. 6"]
 
+    def test_parts_detected_with_titles_and_instructions(self):
+        """A multi-part exam (Part 1 : Choose the correct answer. / Part 2 :
+        Write the word / Part 3 : จงเติม ...) must produce one entry per part
+        in structured_json.parts, each carrying part_no, part_title, and
+        instructions. Questions must be grouped under their part.
+        """
+        html = (
+            "<p>โรงเรียน X</p>"
+            "<p>Part 1 : Choose the correct answer.</p>"
+            "<p>1. Q1</p><p>a. x</p><p>b. y</p>"
+            "<p>2. Q2</p><p>a. x</p><p>b. y</p>"
+            "<p>Part 2 : Write the word</p>"
+            "<p>journalist accountant</p>"
+            "<p>3. Q3</p>"
+            "<p>Part 3 : จงเติม is, am, are</p>"
+            "<p>4. Q4</p>"
+        )
+        structured = parse_exam_structure(html)
+        assert len(structured["parts"]) == 3
+        p1, p2, p3 = structured["parts"]
+        assert p1["part_no"] == 1
+        assert p1["part_title"] == "Part 1"
+        assert p1["instructions"] == "Choose the correct answer."
+        assert len(p1["questions"]) == 2
+        assert p2["part_no"] == 2
+        assert p2["part_title"] == "Part 2"
+        assert p2["instructions"] == "Write the word"
+        assert p3["part_no"] == 3
+        assert "จงเติม" in p3["instructions"]
+        # All 4 questions are present in the flat list too
+        assert len(structured["questions"]) == 4
+
+    def test_image_path_attached_to_question(self):
+        """When the optimized image handler emits ``<img src="uploads/images/...">``
+        (a relative path, not a data URI), the parser must record it on the
+        question's ``images`` list and set ``has_image=True``.
+
+        Regression for the bug where ``_img_base64`` only accepted
+        ``data:image`` URIs and silently dropped path-based assets, leaving
+        ``document_assets`` empty and the frontend unable to render images.
+        """
+        html = (
+            '<p>1. Look at the picture.</p>'
+            '<p><img src="uploads/images/abc123-xyz.webp" /></p>'
+            '<p>a. cat</p><p>b. dog</p><p>c. fish</p><p>d. bird</p>'
+        )
+        structured = parse_exam_structure(html)
+        assert len(structured["questions"]) == 1
+        q = structured["questions"][0]
+        assert q["has_image"] is True
+        assert q["images"] == ["uploads/images/abc123-xyz.webp"]
+        assert q["image_base64"] == "uploads/images/abc123-xyz.webp"
+
+    def test_standalone_image_question_with_path(self):
+        """An image-only block (no text) creates a standalone question whose
+        ``images`` contains the path."""
+        html = (
+            '<p>1. First question?</p><p>a. x</p><p>b. y</p>'
+            '<p><img src="uploads/images/standalone.webp" /></p>'
+        )
+        structured = parse_exam_structure(html)
+        # The standalone image becomes its own question
+        img_qs = [q for q in structured["questions"] if q.get("images")]
+        assert len(img_qs) >= 1
+        assert any("uploads/images/standalone.webp" in q["images"] for q in img_qs)
+
+    def test_external_http_url_ignored(self):
+        """External http(s) image URLs are not owned assets and must be ignored."""
+        html = (
+            '<p>1. Question?</p>'
+            '<p><img src="https://example.com/external.png" /></p>'
+            '<p>a. x</p><p>b. y</p>'
+        )
+        structured = parse_exam_structure(html)
+        q = structured["questions"][0]
+        assert q["has_image"] is False
+        assert q["images"] == []
+
+
+# ── P14: parser fixes (dialogue MC, "b ." spacing, dialogue labels) ─────────
+
+class TestP14ParserFixes:
+    """Tests for the P14 deterministic parser fixes that reduce
+    pseudo-question splits on dialogue/broken-choice exams."""
+
+    def test_dialogue_option_with_question_mark_merges(self):
+        """A letter-prefixed option containing '?' (dialogue MC like
+        'a. Blue whale?') must merge as an option, NOT become a new
+        question. Before P14, ``is_fill`` (triggered by '?') promoted
+        these to pseudo-questions, inflating the count."""
+        html = (
+            '<p>5. A: …… B: I\'ve got a fever.</p>'
+            '<p>a. Blue whale?</p>'
+            '<p>b. I have a headache?</p>'
+            '<p>c. She is tired?</p>'
+            '<p>d. help us learn?</p>'
+        )
+        structured = parse_exam_structure(html)
+        assert len(structured["questions"]) == 1
+        q = structured["questions"][0]
+        assert len(q["options"]) == 4
+        assert q["options"][0] == "a. Blue whale?"
+
+    def test_space_before_dot_option_parsed(self):
+        """'b .How much' (space before dot) must be recognized as an
+        option via the updated ``INLINE_OPTION_RE``/``LETTER_PREFIX_RE``."""
+        from plugins.kru.docx_payload import LETTER_PREFIX_RE, _split_inline_options
+        # LETTER_PREFIX_RE now allows \s* before the separator
+        assert LETTER_PREFIX_RE.match("b .How much") is not None
+        # Inline split should catch it too
+        parts = _split_inline_options("a. cat b .How much c. dog")
+        assert len(parts) == 3
+
+    def test_dialogue_label_stripped_from_option(self):
+        """Dialogue labels like 'A: ……' / 'B: I've got a fever' inside an
+        option block are appended to the question stem, not recorded as
+        options. This prevents the dialogue stem from being split into
+        pseudo-questions."""
+        html = (
+            '<p>5. A: …… B: I\'ve got a fever.</p>'
+            '<p>A: What\'s the matter?</p>'
+            '<p>B: I have a headache.</p>'
+            '<p>a. Go to bed.</p>'
+            '<p>b. See a doctor.</p>'
+            '<p>c. Take medicine.</p>'
+            '<p>d. Drink water.</p>'
+        )
+        structured = parse_exam_structure(html)
+        # Should be 1 question with 4 options — the A:/B: lines merge into stem
+        assert len(structured["questions"]) == 1
+        q = structured["questions"][0]
+        assert len(q["options"]) == 4
+        # The dialogue content should appear in the question stem
+        assert "fever" in q["question"] or "headache" in q["question"]
+
+    def test_li_fill_blank_creates_new_question(self):
+        """A ``<li>`` without a letter prefix and with fill-blank markers
+        (Part 3 fill-in-the-blank) must still create a new question."""
+        html = (
+            '<p>21. Fill in the blank.</p>'
+            '<ul><li>The ___ is blue.</li></ul>'
+            '<ul><li>The ___ is red.</li></ul>'
+        )
+        structured = parse_exam_structure(html)
+        # Q21 + 2 fill-blank items
+        assert len(structured["questions"]) >= 2
+
+    def test_dialogue_exam_40_questions(self):
+        """Reproduces the T.2 Final P.5 Conver structure: a dialogue MC
+        exam where Q5 has a dialogue stem + 4 options with '?'. Before P14
+        the parser split this into 4 pseudo-questions (44 total); after P14
+        it should be 1 question with 4 options (40 total)."""
+        # Build a minimal 5-question exam with a dialogue Q5
+        parts = ["<p>1. Q1</p><p>a. x</p><p>b. y</p><p>c. z</p><p>d. w</p>"]
+        for n in range(2, 6):
+            parts.append(f"<p>{n}. Q{n}</p><p>a. x</p><p>b. y</p><p>c. z</p><p>d. w</p>")
+        # Q5 is dialogue-style
+        parts[4] = (
+            '<p>5. A: …… B: I\'ve got a fever.</p>'
+            '<p>a. Blue whale?</p>'
+            '<p>b. I have a headache?</p>'
+            '<p>c. She is tired?</p>'
+            '<p>d. help us learn?</p>'
+        )
+        html = "".join(parts)
+        structured = parse_exam_structure(html)
+        assert len(structured["questions"]) == 5
+        q5 = structured["questions"][4]
+        assert len(q5["options"]) == 4
+
 
 # ── lesson-plan mode ────────────────────────────────────────────────────────
 

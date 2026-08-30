@@ -379,11 +379,17 @@ async def get_assessment_items(
             "associated_objects": getattr(a, 'associated_objects', None),
             "question_type_v2": getattr(a, 'question_type_v2', None),
             "source_type": a.source_type,
+            # Part/section info — backfilled from ExamBatch.structured_json.parts
+            # below when available. None when the exam has no detected parts.
+            "part_no": None,
+            "part_title": None,
+            "part_instruction": None,
         }
         for a in items_db
     ]
 
     obec_coverage = None
+    parts_summary = None
     if document_id:
         try:
             doc_uuid = uuid.UUID(document_id)
@@ -391,11 +397,69 @@ async def get_assessment_items(
             doc = doc_res.scalar_one_or_none()
             if doc and doc.doc_metadata:
                 obec_coverage = doc.doc_metadata.get("obec_coverage")
+                parts_summary = doc.doc_metadata.get("parts")
                 logger.info("KRU: get_assessment_items - doc found=%s, doc_metadata_keys=%s", doc is not None, list(doc.doc_metadata.keys()) if doc.doc_metadata else None)
             else:
                 logger.warning("KRU: get_assessment_items - doc not found or no metadata, doc=%s, has_metadata=%s", doc is not None, doc.doc_metadata is not None if doc else False)
         except Exception as e:
             logging.warning(f"Failed to load obec_coverage from document metadata: {e}")
+
+    # Backfill part_no/part_title/part_instruction on each item from the most
+    # recent ExamBatch.structured_json for this document. The deterministic
+    # parser groups questions into parts (Part 1 : Choose the correct answer.)
+    # but that info is not stored on AssessmentItem directly — we reconstruct
+    # the mapping here so the frontend can render section headings in the
+    # preview paper, review cards, and exam table.
+    if document_id and items:
+        try:
+            doc_uuid_bf = uuid.UUID(document_id)
+            batch_res = await db.execute(
+                select(ExamBatch)
+                .where(ExamBatch.document_id == doc_uuid_bf)
+                .order_by(ExamBatch.created_at.desc())
+                .limit(1)
+            )
+            batch = batch_res.scalar_one_or_none()
+            if batch and batch.structured_json:
+                structured = batch.structured_json or {}
+                structured_parts = structured.get("parts") or []
+                # Build question_no → part info map by walking each part's
+                # questions (each carries no/part_q_no/global_q).
+                qno_to_part: Dict[Any, Dict[str, Any]] = {}
+                for p in structured_parts:
+                    part_info = {
+                        "part_no": p.get("part_no"),
+                        "part_title": p.get("part_title"),
+                        "part_instruction": p.get("instructions"),
+                    }
+                    for sq in (p.get("questions") or []):
+                        qno = sq.get("no") or sq.get("part_q_no") or sq.get("global_q")
+                        if qno is not None and qno not in qno_to_part:
+                            qno_to_part[qno] = part_info
+                for it in items:
+                    qno = it.get("question_no")
+                    pos = it.get("position_in_lesson")
+                    part_info = qno_to_part.get(qno) if qno is not None else None
+                    if not part_info and pos is not None:
+                        part_info = qno_to_part.get(pos)
+                    if part_info:
+                        it["part_no"] = part_info.get("part_no")
+                        it["part_title"] = part_info.get("part_title")
+                        it["part_instruction"] = part_info.get("part_instruction")
+                # Expose a compact parts summary for the frontend (from
+                # structured_json when available, otherwise from doc_metadata).
+                if not parts_summary and structured_parts:
+                    parts_summary = [
+                        {
+                            "part_no": p.get("part_no"),
+                            "part_title": p.get("part_title"),
+                            "instructions": p.get("instructions"),
+                        }
+                        for p in structured_parts
+                        if p.get("part_title") or p.get("instructions")
+                    ]
+        except Exception as e:
+            logger.warning("KRU: get_assessment_items part backfill failed: %s", e)
 
     logger.info(
         "KRU: get_assessment_items - document_id=%s, items_count=%d, obec_coverage_present=%s, sample_item=%s",
@@ -403,7 +467,14 @@ async def get_assessment_items(
         items[0] if items else "(empty)"
     )
 
-    return {"items": items, "total": total, "page": page, "size": size, "obec_coverage": obec_coverage}
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "size": size,
+        "obec_coverage": obec_coverage,
+        "parts": parts_summary,
+    }
 
 
 @router.get("/assessments")

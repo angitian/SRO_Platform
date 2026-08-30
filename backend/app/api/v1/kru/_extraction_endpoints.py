@@ -656,6 +656,34 @@ async def scan_assessment_wave2(
         await db.flush()
         batch_id = str(batch.id)
 
+        # Persist a compact parts summary on doc_metadata so the exam table
+        # can show section headings (Part N : instruction) without joining
+        # ExamBatch.structured_json on every list call. Full parts (with
+        # questions) remain on structured_json for the preview/review paths.
+        if document_id and structured_json and isinstance(structured_json, dict):
+            try:
+                from app.models.document import Document
+                doc_uuid = uuid.UUID(document_id)
+                doc_row = (await db.execute(
+                    select(Document).where(Document.id == doc_uuid)
+                )).scalar_one_or_none()
+                if doc_row:
+                    if doc_row.doc_metadata is None:
+                        doc_row.doc_metadata = {}
+                    parts_summary = [
+                        {
+                            "part_no": p.get("part_no"),
+                            "part_title": p.get("part_title"),
+                            "instructions": p.get("instructions"),
+                        }
+                        for p in (structured_json.get("parts") or [])
+                        if p.get("part_title") or p.get("instructions")
+                    ]
+                    if parts_summary:
+                        doc_row.doc_metadata["parts"] = parts_summary
+            except Exception as e:
+                logger.warning("KRU: wave2 doc_metadata.parts persist failed (non-fatal): %s", e)
+
         user_prompt = build_exam_structure_user_prompt(payload_to_llm)
 
         # Diagnostic: Log LLM request details
