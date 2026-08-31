@@ -188,3 +188,136 @@ class TestScoresJsonUpload:
             headers=auth_headers,
         )
         assert resp.status_code == 400
+
+    async def test_list_exam_batches_returns_document_id(
+        self, kru_client, auth_headers, sample_school_teacher, db_session
+    ):
+        """Regression: ``GET /scores/exam-batches`` must include
+        ``document_id`` for each batch so the frontend can pre-select the
+        batch when the teacher clicks "กรอกคะแนน" on an exam card (which
+        only knows the document id)."""
+        import uuid as _uuid
+
+        teacher = sample_school_teacher["teacher"]
+        # Use a random UUID as document_id — we don't need a real
+        # Document row for this contract test (the endpoint reads
+        # ExamBatch.document_id directly).
+        doc_id = _uuid.uuid4()
+        batch = ExamBatch(
+            source_filename="linked_exam.pdf",
+            document_id=doc_id,
+            teacher_id=sample_school_teacher["teacher"].user_id,
+            total_items_extracted=1,
+            status="completed",
+        )
+        db_session.add(batch)
+        await db_session.flush()
+        db_session.add(AssessmentItem(
+            extraction_batch_id=batch.id,
+            teacher_id=teacher.id,
+            title="Q1",
+            question_text="?",
+            assessment_type=AssessmentType.FORMATIVE,
+            question_type="short_answer",
+            max_points=1.0,
+            question_no=1,
+            difficulty_level=1,
+            is_active=True,
+        ))
+        # Also create a batch with NO document_id — should return null
+        batch_no_doc = ExamBatch(
+            source_filename="legacy_exam.pdf",
+            document_id=None,
+            teacher_id=sample_school_teacher["teacher"].user_id,
+            total_items_extracted=1,
+            status="completed",
+        )
+        db_session.add(batch_no_doc)
+        await db_session.flush()
+        db_session.add(AssessmentItem(
+            extraction_batch_id=batch_no_doc.id,
+            teacher_id=teacher.id,
+            title="Q1",
+            question_text="?",
+            assessment_type=AssessmentType.FORMATIVE,
+            question_type="short_answer",
+            max_points=1.0,
+            question_no=1,
+            difficulty_level=1,
+            is_active=True,
+        ))
+        await db_session.commit()
+
+        resp = await kru_client.get("/api/v1/kru/scores/exam-batches", headers=auth_headers)
+        assert resp.status_code == 200
+        data = resp.json()
+        items = data.get("items", [])
+        # Find our two batches
+        linked = next((b for b in items if b["id"] == str(batch.id)), None)
+        legacy = next((b for b in items if b["id"] == str(batch_no_doc.id)), None)
+        assert linked is not None, "linked batch missing from response"
+        assert legacy is not None, "legacy batch missing from response"
+        # The linked batch must report its document_id as a string
+        assert linked["document_id"] == str(doc_id), (
+            f"Expected document_id={doc_id}, got {linked.get('document_id')}"
+        )
+        # The legacy batch must report null (None → JSON null)
+        assert legacy["document_id"] is None
+
+    async def test_list_report_cards_exposes_full_stats_and_grouping(
+        self, kru_client, auth_headers, sample_school_teacher, db_session
+    ):
+        """``GET /scores/report-cards`` must expose the full statistics
+        (sd/max/min/count) and grouping payload, plus ``classroom_id``,
+        so the workspace's right-side report cards can render rich
+        summaries without an extra round-trip to the detail endpoint."""
+        classroom, students = await _make_classroom_with_students(
+            db_session, sample_school_teacher, n_students=3
+        )
+
+        scores_payload = json.dumps([
+            {"student_id": str(students[0].id), "scores": [80]},
+            {"student_id": str(students[1].id), "scores": [60]},
+            {"student_id": str(students[2].id), "scores": [40]},
+        ])
+
+        resp = await kru_client.post(
+            "/api/v1/kru/scores/upload",
+            data={
+                "scores_json": scores_payload,
+                "classroom_id": str(classroom.id),
+                "encryption_key": "dummy",
+                "title": "Stats Exposure Test",
+                "assessment_type": "เก็บคะแนน",
+                "exam_date": "2026-01-15",
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+
+        list_resp = await kru_client.get(
+            f"/api/v1/kru/scores/report-cards?classroom_id={classroom.id}",
+            headers=auth_headers,
+        )
+        assert list_resp.status_code == 200
+        items = list_resp.json().get("items", [])
+        assert items, "expected at least one report card in the list"
+        rc = next((it for it in items if it["title"] == "Stats Exposure Test"), None)
+        assert rc is not None, "uploaded report card missing from list"
+
+        # classroom_id is exposed for cross-referencing with classroomList
+        assert rc["classroom_id"] == str(classroom.id)
+
+        # Full statistics are exposed (not just mean/pass_rate)
+        assert rc["count"] == 3
+        assert rc["max"] == 80.0
+        assert rc["min"] == 40.0
+        assert rc["sd"] is not None and isinstance(rc["sd"], (int, float))
+        # pass_rate: 2 of 3 students scored >= 50% of max_score (100) → 66.7%
+        assert rc["pass_rate"] == 66.7
+
+        # Grouping payload is exposed with high/medium/low counts
+        grouping = rc.get("grouping") or {}
+        assert grouping.get("high", {}).get("count") == 1  # 80 >= 80%
+        assert grouping.get("medium", {}).get("count") == 1  # 60 in [50, 80)
+        assert grouping.get("low", {}).get("count") == 1  # 40 < 50%
