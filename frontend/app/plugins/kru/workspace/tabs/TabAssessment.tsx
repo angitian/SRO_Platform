@@ -6,6 +6,7 @@ import { kruApi } from "@/lib/kru-api";
 import { getExamTitle } from "@/lib/constants/exam-types";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
 import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
+import { CourseMismatchBanner, type CourseMismatch } from "@/components/kru/CourseMismatchBanner";
 
 interface LessonPlan {
   id: string;
@@ -83,6 +84,10 @@ export interface TabAssessmentProps {
   courseGrade?: string;
   courseYear?: string;
   courseSemester?: string;
+  // P14-followup: scan-vs-course mismatch banner (one-time dismissible).
+  scanMismatches?: CourseMismatch[];
+  scanMismatchDismissed?: boolean;
+  onDismissScanMismatch?: () => void;
 }
 
 export function TabAssessment(props: TabAssessmentProps) {
@@ -132,6 +137,9 @@ export function TabAssessment(props: TabAssessmentProps) {
     courseGrade,
     courseYear,
     courseSemester,
+    scanMismatches,
+    scanMismatchDismissed,
+    onDismissScanMismatch,
   } = props;
 
   return (
@@ -209,6 +217,16 @@ export function TabAssessment(props: TabAssessmentProps) {
           <div className="text-xs text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-lg px-3 py-2 mb-3 flex items-center gap-2">
             <span>✅ สกัดข้อมูลเบื้องต้นแล้ว — กดอัปโหลด แล้วแก้ไข metadata ได้ในการ์ดข้อสอบ</span>
           </div>
+        )}
+        {/* P14-followup: warn when extracted fields disagree with the course
+            card. Course-first metadata hides the disagreement, so this banner
+            is the only signal that the teacher may have uploaded the wrong
+            file. One-time dismissal (session-only). */}
+        {examScanResult && !examScanning && scanMismatches && scanMismatches.length > 0 && !scanMismatchDismissed && (
+          <CourseMismatchBanner
+            mismatches={scanMismatches}
+            onDismiss={() => onDismissScanMismatch?.()}
+          />
         )}
 
         {/* Wave 2 analysis status */}
@@ -398,16 +416,18 @@ export function TabAssessment(props: TabAssessmentProps) {
                                 setPreviewQuestions(dbItems);
                                 if (setPreviewDocumentId) setPreviewDocumentId(docId);
                                 // Populate the full metadata for the preview
-                                // header with priority item (doc_metadata) →
-                                // scan draft → course context. No `prev`
+                                // header with priority course context →
+                                // doc_metadata → scan draft. Course-first is
+                                // consistent with subject_area and the scan
+                                // merge in page.tsx handleExamScan. No `prev`
                                 // fallback to avoid cross-exam contamination.
                                 setEditedMetadata((prev: any) => ({
                                   ...prev,
                                   exam_title: getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename || "",
-                                  subject_area: item.subject_area || scanData?.subject_area || SUBJECT_TH[courseSubject || ""] || courseSubject || "",
-                                  grade_label: item.grade_label || scanData?.grade_label || courseGrade || "",
-                                  academic_year: item.academic_year || scanData?.academic_year || courseYear || "",
-                                  semester: item.semester || scanData?.semester || courseSemester || "",
+                                  subject_area: SUBJECT_TH[courseSubject || ""] || courseSubject || item.subject_area || scanData?.subject_area || "",
+                                  grade_label: courseGrade || item.grade_label || scanData?.grade_label || "",
+                                  academic_year: courseYear || item.academic_year || scanData?.academic_year || "",
+                                  semester: courseSemester || item.semester || scanData?.semester || "",
                                   exam_type: item.examType || scanData?.exam_type || "",
                                   total_score: item.totalScore ?? scanData?.total_score ?? null,
                                 }));

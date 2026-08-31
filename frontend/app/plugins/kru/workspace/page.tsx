@@ -49,6 +49,7 @@ import { PopupModal } from "./modals/PopupModal";
 import { LpHitlPopup } from "./modals/LpHitlPopup";
 import { PlanSelectorModal } from "./modals/PlanSelectorModal";
 import { ExamDetailModal } from "./modals/ExamDetailModal";
+import { CourseMismatchBanner, type CourseMismatch } from "@/components/kru/CourseMismatchBanner";
 import { PDPAKeyModal } from "./modals/PDPAKeyModal";
 
 // ── Bilingual Mappings ───────────────────────────────────────────────────────
@@ -162,6 +163,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   type FieldSource = "exam" | "plan" | "course" | "manual";
   const [fieldSources, setFieldSources] = useState<Record<string, FieldSource>>({});
   const [dragOverExam, setDragOverExam] = useState(false);
+  // P14-followup: course-vs-exam mismatch warnings. Course-first metadata
+  // hides scan disagreements, so we surface them as a one-time dismissible
+  // banner in both the upload tab and the exam detail modal. Dismissal is
+  // session-only — reset when a new file is selected or a different exam
+  // detail is opened.
+  const [scanMismatches, setScanMismatches] = useState<CourseMismatch[]>([]);
+  const [scanMismatchDismissed, setScanMismatchDismissed] = useState(false);
+  const [detailMismatches, setDetailMismatches] = useState<CourseMismatch[]>([]);
+  const [detailMismatchDismissed, setDetailMismatchDismissed] = useState(false);
 
   // ── Wave 2 analysis state ──
   const [wave2Loading, setWave2Loading] = useState(false);
@@ -179,15 +189,20 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Preview States for Exam Renderer
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [previewQuestions, setPreviewQuestions] = useState<any[]>([]);
+  // P13-followup: document id for the previewed exam so ExamSheetRenderer can
+  // build proxied image URLs.
+  const [previewDocumentId, setPreviewDocumentId] = useState<string | null>(null);
 
   const handlePreviewExam = () => {
     setPreviewQuestions(editedItems);
+    setPreviewDocumentId(examDetailId);
     setIsPreviewOpen(true);
   };
   const [editedMetadata, setEditedMetadata] = useState<{
     subject_area: string;
     grade_label: string;
     total_items: number;
+    total_score: number | null;
     exam_title: string;
     academic_year: string;
     semester: string;
@@ -197,6 +212,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     subject_area: "",
     grade_label: "",
     total_items: 0,
+    total_score: null,
     exam_title: "",
     academic_year: "",
     semester: "",
@@ -286,19 +302,47 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Initialize editedMetadata when examDetailData changes
   useEffect(() => {
     if (!examDetailData) return;
-    // P13: auto-fill subject_area from course context when missing (exam is already course-bound)
+    // P13-followup: subject_area priority is course → plan → scan (normalized).
+    // The exam is already bound to a course (subject), so the course's subject
+    // wins over a raw scan code like "foreign_language" — the scan value is
+    // normalized through normalizeSubjectName so legacy codes map to the OBEC
+    // canonical Thai name (e.g. "foreign_language" → "ภาษาต่างประเทศ").
     const courseSubject = SUBJECT_EN_TO_THAI[course.subject] || course.subject || "";
+    const normalizedScanSubject = normalizeSubjectName(examDetailData.subject_area || "");
     setEditedMetadata({
-      subject_area: examDetailData.subject_area || courseSubject || "",
-      grade_label: examDetailData.grade_label || course.grade || "",
-      total_items: examDetailData.total_items || 0,
+      subject_area: courseSubject || normalizedScanSubject || "",
+      grade_label: course.grade || examDetailData.grade_label || "",
+      // P13-followup: sync total_items with the actual extracted item count
+      // (Wave-1 scan may report 30 while Wave-2 extracted 34 real questions).
+      total_items: (examDetailData.exam_items?.length || examDetailData?.wave2Result?.exam_items?.length) || examDetailData.total_items || 0,
+      // P14: total_score from declared metadata (doc_metadata or wave2 response)
+      total_score: examDetailData?.total_score ?? examDetailData?.doc_metadata?.total_score ?? null,
       exam_title: examDetailData.exam_title || "",
-      academic_year: examDetailData.academic_year || course.year || "",
-      semester: examDetailData.semester || course.semester || "",
+      academic_year: course.year || examDetailData.academic_year || "",
+      semester: course.semester || examDetailData.semester || "",
       exam_type: examDetailData?.examType || examDetailData?.exam_type || "",
       linkedPlanId: examDetailData?.linkedPlanId || examDetailData?.linked_plan_id || undefined,
     });
     setCurrentPage(1);
+    // P14-followup: surface exam-vs-course disagreements in the detail modal
+    // too. Persisted metadata may have been saved with the old (extracted)
+    // value, so we compare the extracted fields directly (no confidence gate
+    // here — the values were already trusted enough to persist).
+    setDetailMismatches(detectMismatches(
+      {
+        subject_area: examDetailData.subject_area,
+        grade_label: examDetailData.grade_label,
+        academic_year: examDetailData.academic_year,
+        semester: examDetailData.semester,
+      },
+      {
+        subject_area: SUBJECT_EN_TO_THAI[course.subject] || course.subject || null,
+        grade_label: course.grade || null,
+        academic_year: course.year || null,
+        semester: course.semester || null,
+      }
+    ));
+    setDetailMismatchDismissed(false);
   }, [examDetailData]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateItem = (idx: number, field: string, val: any) =>
@@ -732,6 +776,39 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // Only show missing-field warnings for fields that have UI inputs in the exam scan preview
   const EXAM_SCAN_FIELDS = ["subject_area", "grade_label", "academic_year", "semester", "exam_title", "total_items"];
 
+  // P14-followup: detect fields where the extracted exam value disagrees
+  // with the bound course card. Only flag a mismatch when both sides have a
+  // value and (for the scan path) the extraction confidence is high enough
+  // to trust the extracted value as a real signal rather than noise. The
+  // subject_area is normalized on both sides before comparison so legacy
+  // codes ("foreign_language") map to the OBEC canonical Thai name.
+  const detectMismatches = (
+    examValues: { subject_area?: string | null; grade_label?: string | null; academic_year?: string | null; semester?: string | null },
+    courseValues: { subject_area?: string | null; grade_label?: string | null; academic_year?: string | null; semester?: string | null },
+    conf?: Record<string, number>
+  ): CourseMismatch[] => {
+    const out: CourseMismatch[] = [];
+    const fields: Array<{ field: keyof typeof examValues; label: string; normalize?: boolean }> = [
+      { field: "subject_area", label: "สาระวิชา", normalize: true },
+      { field: "grade_label", label: "ระดับชั้น" },
+      { field: "academic_year", label: "ปีการศึกษา" },
+      { field: "semester", label: "ภาคเรียน" },
+    ];
+    for (const f of fields) {
+      let examVal = (examValues as any)[f.field] as string | null | undefined;
+      const courseVal = (courseValues as any)[f.field] as string | null | undefined;
+      if (f.normalize && examVal) examVal = normalizeSubjectName(examVal);
+      const normCourse = courseVal && f.normalize ? normalizeSubjectName(courseVal) : courseVal;
+      if (!examVal || !normCourse) continue;
+      // Skip low-confidence scan values — they may be hallucinated.
+      if (conf && (conf[f.field] ?? 0) < 0.75) continue;
+      if (String(examVal).trim() !== String(normCourse).trim()) {
+        out.push({ field: String(f.field), label: f.label, examValue: String(examVal), courseValue: String(normCourse) });
+      }
+    }
+    return out;
+  };
+
   // Source badge helper for exam metadata fields
   const renderSourceBadge = (field: string, value: any) => {
     const src = fieldSources[field];
@@ -972,6 +1049,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
         examName: doc.metadata?.exam_name || doc.doc_metadata?.exam_name || "",
         totalItems: doc.metadata?.total_items || doc.doc_metadata?.total_items || 0,
+        // P14: declared total_score from doc_metadata (set by wave2)
+        totalScore: doc.doc_metadata?.total_score ?? doc.metadata?.total_score ?? null,
         linkedPlanId: doc.metadata?.linked_plan_id || doc.doc_metadata?.linked_plan_id || "",
         uploadTime: doc.created_at ? new Date(doc.created_at).toLocaleDateString("th-TH") : "",
         uploader: "",
@@ -1362,6 +1441,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setEditedScanFields({});
     setFieldSources({});
     setWave2Result(null);
+    setScanMismatches([]);
+    setScanMismatchDismissed(false);
     // Re-apply plan auto-fill if a plan is already linked
     if (linkedPlanId) {
       applyPlanAutoFill(linkedPlanId);
@@ -1398,7 +1479,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const res = await kruApi.scanAssessment(file);
       const data = res.data as AssessmentScanResponse;
       setExamScanResult(data);
-      // Priority merge: scan (exam) → linked plan → course card → empty (manual)
+      // Priority merge: course card → linked plan → scan (exam) → empty (manual).
+      // Course-first is consistent with subject_area: the exam is already bound
+      // to a course (grade/year/semester), so the course's context wins over a
+      // raw scan value. A separate mismatch banner surfaces when the scan
+      // disagrees with the course so the teacher can spot a wrong-file upload.
       const planRaw = linkedPlanId ? lessonPlansRaw.find((lp: any) => lp.id === linkedPlanId) : null;
       const planValues = {
         subject_area: planRaw?.subject_area ? (SUBJECT_EN_TO_THAI[planRaw.subject_area] || planRaw.subject_area) : null,
@@ -1415,14 +1500,29 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       const newSrc: Record<string, FieldSource> = {};
       const conf = data.confidence || {};
       const resolve = (field: string, scanVal: any, planVal: any, courseVal: any) => {
+        if (courseVal) { newSrc[field] = "course"; return courseVal; }
+        if (planVal) { newSrc[field] = "plan"; return planVal; }
         const scanConf = conf[field] ?? 0;
         if (scanVal && scanConf >= 0.75) { newSrc[field] = "exam"; return scanVal; }
-        if (planVal) { newSrc[field] = "plan"; return planVal; }
-        if (courseVal) { newSrc[field] = "course"; return courseVal; }
         newSrc[field] = "manual"; return null;
       };
+      // P13-followup: subject_area uses a different priority — course → plan →
+      // scan (normalized) — because the exam is already bound to the course's
+      // subject and a raw scan code (e.g. "foreign_language") should not
+      // override the canonical Thai name from the course.
+      const resolveSubject = () => {
+        if (courseValues.subject_area) { newSrc.subject_area = "course"; return courseValues.subject_area; }
+        if (planValues.subject_area) { newSrc.subject_area = "plan"; return planValues.subject_area; }
+        const scanSubj = data.subject_area ? normalizeSubjectName(data.subject_area) : null;
+        if (scanSubj) {
+          const scanConf = conf.subject_area ?? 0;
+          newSrc.subject_area = scanConf >= 0.75 ? "exam" : "manual";
+          return scanSubj;
+        }
+        newSrc.subject_area = "manual"; return null;
+      };
       setEditedScanFields({
-        subject_area: resolve("subject_area", data.subject_area, planValues.subject_area, courseValues.subject_area),
+        subject_area: resolveSubject(),
         grade_label: resolve("grade_label", data.grade_label, planValues.grade_label, courseValues.grade_label),
         academic_year: resolve("academic_year", data.academic_year, planValues.academic_year, courseValues.academic_year),
         semester: resolve("semester", data.semester, planValues.semester, courseValues.semester),
@@ -1434,6 +1534,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       newSrc.exam_title = data.exam_title && examTitleConf >= 0.75 ? "exam" : "manual";
       newSrc.total_items = data.total_items && totalItemsConf >= 0.75 ? "exam" : "manual";
       setFieldSources(newSrc);
+      // P14-followup: surface scan-vs-course disagreements as a one-time
+      // dismissible banner. Only fields with confidence ≥ 0.75 are flagged
+      // so low-confidence hallucinations don't trigger false alarms.
+      setScanMismatches(detectMismatches(
+        { subject_area: data.subject_area, grade_label: data.grade_label, academic_year: data.academic_year, semester: data.semester },
+        courseValues,
+        conf as Record<string, number>
+      ));
+      setScanMismatchDismissed(false);
     } catch (err: any) {
       setExamScanError(err?.response?.data?.detail || err.message || "สกัดข้อมูลไม่สำเร็จ");
     } finally {
@@ -1495,8 +1604,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             exam_title: (editedScanFields.exam_title || getExamTitle({ exam_title: editedScanFields.exam_title || undefined }, examFile.name.replace(/\.[^/.]+$/, "")) || undefined),
             exam_type: examType || "อื่นๆ",
             linked_plan_id: linkedPlanId,
-            // Wire user-edited fields from TabAssessment to backend metadata
-            subject_area: editedScanFields.subject_area || existingMetadata.subject_area || undefined,
+            // Wire user-edited fields from TabAssessment to backend metadata.
+            // P13-followup: normalize subject_area so raw scan codes (e.g.
+            // "foreign_language") are persisted as the OBEC canonical Thai
+            // name ("ภาษาต่างประเทศ") to match what the card displays.
+            subject_area: normalizeSubjectName(editedScanFields.subject_area || "") || existingMetadata.subject_area || undefined,
             grade_label: editedScanFields.grade_label || existingMetadata.grade_label || undefined,
             academic_year: editedScanFields.academic_year || existingMetadata.academic_year || undefined,
             semester: editedScanFields.semester || existingMetadata.semester || undefined,
@@ -1529,7 +1641,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         refreshDocuments();
       });
 
-      setExamUploadSuccess("✅ อัปโหลดข้อสอบสำเร็จ — กำลังสกัดข้อสอบ (Wave 2)...");
+      setExamUploadSuccess("✅ อัปโหลดข้อสอบสำเร็จ — กำลังวิเคราะห์รายข้อสอบ...");
       setExamFile(null);
       setExamScanResult(null);
       setExamScanError(null);
@@ -1538,6 +1650,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       // Note: Do NOT clear wave2Result here — Wave 2 runs async in background
       setEditedScanFields({});
       setFieldSources({});
+      setScanMismatches([]);
+      setScanMismatchDismissed(false);
       setExamType("");
       setLinkedPlanId(null);
       if (examFileInputRef.current) examFileInputRef.current.value = "";
@@ -1800,6 +1914,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setExamScanError(null);
       setEditedScanFields({});
       setFieldSources({});
+      setScanMismatches([]);
+      setScanMismatchDismissed(false);
       handleExamScan(file);
     }
   };
@@ -1878,7 +1994,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         setExamScanResult(prev => prev ? { ...prev, exam_items: data.exam_items } : prev);
       }
     } catch (err: any) {
-      setWave2Error(err?.response?.data?.detail || err.message || "วิเคราะห์ Wave 2 ไม่สำเร็จ");
+      setWave2Error(err?.response?.data?.detail || err.message || "วิเคราะห์รายข้อสอบไม่สำเร็จ");
     } finally {
       setWave2Loading(false);
     }
@@ -2116,6 +2232,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             setPreviewQuestions={setPreviewQuestions}
             setEditedMetadata={setEditedMetadata}
             setIsPreviewOpen={setIsPreviewOpen}
+            setPreviewDocumentId={setPreviewDocumentId}
             onToggleConsent={handleToggleDocumentConsent}
             examDatasetConsent={examDatasetConsent}
             setExamDatasetConsent={setExamDatasetConsent}
@@ -2123,6 +2240,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             courseGrade={course.grade}
             courseYear={course.year}
             courseSemester={course.semester}
+            scanMismatches={scanMismatches}
+            scanMismatchDismissed={scanMismatchDismissed}
+            onDismissScanMismatch={() => setScanMismatchDismissed(true)}
           />
         )}
 
@@ -2339,6 +2459,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           insertQuestionAfter={insertQuestionAfter}
           duplicateQuestion={duplicateQuestion}
           deleteQuestion={deleteQuestion}
+          consentChecked={!!documents.find(d => d.id === examDetailId)?.consent_for_training}
+          onToggleConsent={handleToggleDocumentConsent}
+          mismatches={detailMismatches}
+          mismatchDismissed={detailMismatchDismissed}
+          onDismissMismatch={() => setDetailMismatchDismissed(true)}
         />
       )}
 
@@ -2367,11 +2492,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             <ExamSheetRenderer
               initialQuestions={previewQuestions}
               examName={editedMetadata.exam_title || "Exam Preview"}
+              documentId={previewDocumentId || undefined}
               subjectArea={editedMetadata.subject_area || undefined}
               gradeLabel={editedMetadata.grade_label || undefined}
               semester={editedMetadata.semester || undefined}
               academicYear={editedMetadata.academic_year || undefined}
               examType={editedMetadata.exam_type || undefined}
+              totalScore={editedMetadata.total_score}
             />
           </div>
         </ModalContent>

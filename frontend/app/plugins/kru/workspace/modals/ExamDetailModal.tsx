@@ -5,6 +5,8 @@ import { FileText, X } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { EXAM_TYPES } from "@/lib/constants/exam-types";
 import { ExamQuestionCard } from "./ExamQuestionCard";
+import DatasetConsentToggle from "@/components/kru/dataset/DatasetConsentToggle";
+import { CourseMismatchBanner, type CourseMismatch } from "@/components/kru/CourseMismatchBanner";
 
 // P13: centralized required-field list for exam metadata
 const REQUIRED_EXAM_FIELDS: { key: string; label: string }[] = [
@@ -68,6 +70,14 @@ export interface ExamDetailModalProps {
   insertQuestionAfter: (afterIdx: number) => void;
   duplicateQuestion: (idx: number) => void;
   deleteQuestion: (idx: number) => void;
+  // P14-followup: dataset consent moved here from the table row (PDPA —
+  // teacher can still opt in / revoke at any time from the detail view).
+  consentChecked?: boolean;
+  onToggleConsent?: (docId: string, next: boolean) => void;
+  // P14-followup: exam-vs-course mismatch banner (one-time dismissible).
+  mismatches?: CourseMismatch[];
+  mismatchDismissed?: boolean;
+  onDismissMismatch?: () => void;
 }
 
 export function ExamDetailModal(props: ExamDetailModalProps) {
@@ -108,6 +118,11 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
     insertQuestionAfter,
     duplicateQuestion,
     deleteQuestion,
+    consentChecked,
+    onToggleConsent,
+    mismatches,
+    mismatchDismissed,
+    onDismissMismatch,
   } = props;
 
   if (!examDetailId) return null;
@@ -134,9 +149,33 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
         <div className="flex-1 overflow-y-auto px-6 pb-4">
           {examDetailData ? (
             <>
+              {/* P14-followup: warn when persisted exam metadata disagrees
+                  with the bound course card. Course-first metadata hides
+                  the disagreement, so this banner is the only signal that
+                  the teacher may have uploaded the wrong file. One-time
+                  dismissal (session-only). */}
+              {mismatches && mismatches.length > 0 && !mismatchDismissed && (
+                <CourseMismatchBanner
+                  mismatches={mismatches}
+                  onDismiss={() => onDismissMismatch?.()}
+                />
+              )}
               {/* Editable metadata fields */}
               <div className="bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-xl p-4 mb-5">
-                <h3 className="text-xs font-bold text-violet-700 dark:text-violet-300 mb-3">ข้อมูลชุดข้อสอบ (แก้ไขได้)</h3>
+                <div className="flex items-start justify-between gap-3 mb-3 flex-wrap">
+                  <h3 className="text-xs font-bold text-violet-700 dark:text-violet-300">ข้อมูลชุดข้อสอบ (แก้ไขได้)</h3>
+                  {/* P14-followup: dataset consent moved here from the table row.
+                      PDPA — teacher can opt in / revoke at any time. */}
+                  {onToggleConsent && examDetailId && (
+                    <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/50 rounded-lg px-2.5 py-1.5">
+                      <DatasetConsentToggle
+                        checked={!!consentChecked}
+                        onChange={(next) => onToggleConsent(examDetailId, next)}
+                        compact
+                      />
+                    </div>
+                  )}
+                </div>
                 {(() => {
                   const missing = REQUIRED_EXAM_FIELDS.filter(f => isEmptyValue((editedMetadata as any)[f.key]));
                   if (missing.length === 0) return null;
@@ -172,6 +211,17 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                       value={editedMetadata.total_items || ""}
                       onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, total_items: parseFloat(e.target.value) || 0 }))}
                       className={`w-full border bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400 ${isEmptyValue(editedMetadata.total_items) ? "border-amber-400 dark:border-amber-600" : "border-input"}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-muted-foreground mb-1">คะแนนเต็ม</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={editedMetadata.total_score ?? ""}
+                      onChange={(e) => setEditedMetadata((prev: any) => ({ ...prev, total_score: e.target.value === "" ? null : parseFloat(e.target.value) }))}
+                      className="w-full border border-input bg-background text-foreground rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-violet-400"
+                      placeholder="ไม่ระบุ"
                     />
                   </div>
                   <div className="col-span-3">
@@ -323,6 +373,7 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                         key={idx}
                         item={item}
                         idx={idx}
+                        documentId={examDetailId || undefined}
                         updateItem={updateItem}
                         setEditedItems={setEditedItems}
                         duplicateQuestion={duplicateQuestion}
@@ -370,11 +421,11 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
               ) : wave2Loading ? (
                 <div className="text-center py-8 text-violet-600 dark:text-violet-400 text-sm bg-violet-50 dark:bg-violet-950/40 rounded-xl border border-violet-100 dark:border-violet-900 mb-5 flex items-center justify-center gap-2">
                   <span className="inline-block w-4 h-4 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-                  กำลังวิเคราะห์รายข้อสอบ (Wave 2)...
+                  กำลังวิเคราะห์รายข้อสอบ...
                 </div>
               ) : (
                 <div className="text-center py-8 text-muted-foreground text-sm bg-muted/30 rounded-xl border border-border mb-5">
-                  📋 ยังไม่มีข้อมูลรายข้อสอบ — ผูกแผนการสอนเพื่อเริ่มวิเคราะห์ Wave 2
+                  📋 ยังไม่มีข้อมูลรายข้อสอบ — ผูกแผนการสอนเพื่อเริ่มวิเคราะห์
                 </div>
               )}
 
