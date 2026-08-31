@@ -24,6 +24,7 @@ from plugins.kru.models import (
     AcademicContext,
 )
 from ._shared import _get_or_create_teacher
+from .analytics import _content_disposition
 
 from app.services.score_extractor import (
     parse_score_file,
@@ -538,19 +539,15 @@ async def download_score_template(
         import os as _os
         safe_exam = _os.path.splitext(safe_exam)[0]
     filename = f"แบบฟอร์มคะแนน_{safe_classroom}_{safe_exam or 'รวม'}_{academic_year or ''}.xlsx"
-    # RFC 5987: Thai characters can't be in the raw header — provide an ASCII
-    # fallback plus a UTF-8 percent-encoded filename* parameter.
-    from urllib.parse import quote
-    ascii_fallback = f"score_template_{safe_classroom}_{safe_exam or 'total'}_{academic_year or ''}.xlsx"
-    filename_star = quote(filename)
-    disposition = (
-        f'attachment; filename="{ascii_fallback}"; '
-        f"filename*=UTF-8''{filename_star}"
-    )
+    # RFC 5987: Thai characters can't be in the raw header (Starlette encodes
+    # header values as latin-1 → UnicodeEncodeError). Reuse the canonical
+    # _content_disposition helper from analytics.py which emits an ASCII-only
+    # ``filename=`` fallback plus a UTF-8 percent-encoded ``filename*`` that
+    # modern browsers honor for the real Thai name.
     return StreamingResponse(
         iter([file_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": disposition},
+        headers={"Content-Disposition": _content_disposition(filename)},
     )
 
 

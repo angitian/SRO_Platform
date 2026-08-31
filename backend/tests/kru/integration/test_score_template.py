@@ -420,3 +420,96 @@ class TestScoreTemplate:
         assert metadata.get("exam_batch_id") == str(batch.id)
         assert metadata.get("ชุดข้อสอบ") == "roundtrip_exam.pdf"
         assert metadata.get("จำนวนข้อ") == 2
+
+    async def test_template_thai_classroom_and_exam_filename_returns_200(
+        self, kru_client, auth_headers, sample_school_teacher, db_session
+    ):
+        """Regression: ดาวน์โหลดแบบฟอร์มคะแนน returned 500 when the classroom
+        name (e.g. "ป.2/1") or exam filename (e.g. "T.2 Final P.5 Conver
+        สอบในห้อง.docx") contained Thai characters. Starlette encodes header
+        values as latin-1, so a non-ASCII Content-Disposition crashed the
+        response. The fix reuses the canonical _content_disposition helper
+        (ASCII ``filename=`` fallback + RFC 5987 ``filename*``).
+        """
+        school = sample_school_teacher["school"]
+        teacher = sample_school_teacher["teacher"]
+
+        # Classroom with a Thai name (the real-world failing case)
+        classroom = Classroom(
+            school_id=school.id,
+            teacher_id=teacher.id,
+            name="ป.2/1",
+            grade_level=2,
+            semester="1",
+            academic_year="2569",
+            class_size=2,
+        )
+        db_session.add(classroom)
+        await db_session.flush()
+        for i in range(1, 3):
+            db_session.add(Student(
+                school_id=school.id,
+                teacher_id=teacher.id,
+                first_name="",
+                last_name="",
+                classroom=classroom.name,
+                anonymized_id=f"THAI{i:03d}",
+                encrypted_name=f"enc(name{i})",
+                encrypted_student_id=f"enc(id{i})",
+                encryption_key_version=1,
+                is_active=True,
+            ))
+        # ExamBatch with a Thai source filename (the real-world failing case)
+        batch = ExamBatch(
+            source_filename="T.2 Final P.5 Conver สอบในห้อง.docx",
+            teacher_id=sample_school_teacher["teacher"].user_id,
+            total_items_extracted=2,
+            status="completed",
+        )
+        db_session.add(batch)
+        await db_session.flush()
+        for i in range(1, 3):
+            db_session.add(AssessmentItem(
+                extraction_batch_id=batch.id,
+                teacher_id=teacher.id,
+                title=f"Q{i}",
+                question_text="?",
+                assessment_type=AssessmentType.FORMATIVE,
+                question_type="short_answer",
+                max_points=2.0,
+                question_no=i,
+                difficulty_level=1,
+                is_active=True,
+            ))
+        await db_session.commit()
+        await db_session.refresh(classroom)
+        await db_session.refresh(batch)
+
+        resp = await kru_client.post(
+            "/api/v1/kru/scores/template",
+            data={
+                "classroom_id": str(classroom.id),
+                "encryption_key": "dummy",
+                "exam_batch_id": str(batch.id),
+            },
+            headers=auth_headers,
+        )
+        # Must NOT be 500 — the bug crashed here with UnicodeEncodeError
+        assert resp.status_code == 200, resp.text
+        assert "spreadsheetml" in resp.headers.get("content-type", "")
+        # Content-Disposition header must be present and latin-1 safe
+        cd = resp.headers.get("content-disposition", "")
+        assert "attachment" in cd
+        assert "filename=" in cd  # ASCII fallback
+        assert "filename*=UTF-8''" in cd  # RFC 5987 Thai name
+        # Workbook is valid and carries the per-item columns
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        assert "คะแนน" in wb.sheetnames
+        ws = wb["คะแนน"]
+        row1 = [c.value for c in ws[1]]
+        assert row1[0] == "เลขที่"
+        assert row1[1] == "ชื่อ-สกุล"
+        assert "ข้อ 1" in row1
+        assert "ข้อ 2" in row1
+        # 2 student rows + 2 header rows = 4
+        assert ws.max_row == 4
