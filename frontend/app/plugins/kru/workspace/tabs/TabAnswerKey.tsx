@@ -22,6 +22,31 @@ interface UploadedFile {
   [key: string]: any;
 }
 
+// P14-followup: Wave-2 extraction produces question_type values beyond the
+// 4 UI types the answer-key matrix supports (MULTIPLE_CHOICE, FILL_BLANK,
+// MATCHING, UNSCRAMBLE, SHORT_ANSWER, ESSAY, TRUE_FALSE…). Without
+// normalization, fill-in/matching/unscramble questions fall through to the
+// essay score-button branch and the type <select> shows the wrong option.
+// Map any extracted type to one of the 4 supported UIs:
+//   fill_blank / matching / unscramble / short_answer → short_answer (text input)
+//   essay / writing / long_answer                    → essay (score buttons)
+//   true_false                                       → true_false (ถูก/ผิด)
+//   everything else                                  → multiple_choice (A/B/C/D)
+const normalizeAnswerType = (t?: string | null): string => {
+  const v = (t || "").toLowerCase().trim().replace(/[\s-]+/g, "_");
+  if (!v) return "multiple_choice";
+  if (v.includes("true") || v.includes("tf") || v === "ถูกผิด") return "true_false";
+  if (v.includes("essay") || v.includes("writing") || v.includes("long") || v.includes("อัตนัย")) return "essay";
+  if (
+    v.includes("fill") || v.includes("blank") || v.includes("match") ||
+    v.includes("unscramble") || v.includes("short") ||
+    v.includes("เติม") || v.includes("จับคู่") || v.includes("เรียง")
+  ) {
+    return "short_answer";
+  }
+  return "multiple_choice";
+};
+
 export interface TabAnswerKeyProps {
   answerKeyExamId: string | null;
   setAnswerKeyExamId: (v: string | null) => void;
@@ -197,13 +222,21 @@ export function TabAnswerKey(props: TabAnswerKeyProps) {
         (() => {
           const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${answerKeyExamId}`) || "null"); } catch { return null; } })();
           const localItems = sd?.wave2Result?.exam_items || sd?.exam_items || [];
+          // P14-followup: normalize question_type to one of the 4 UI types
+          // (multiple_choice / true_false / short_answer / essay) so the
+          // matrix renders the right input and the type <select> value
+          // matches an option. Falls back to question_type_v2 (DB rows often
+          // store the canonical type there when question_type is empty).
           const items = answerKeyDbItems.length > 0
             ? answerKeyDbItems.map((it: any) => ({
                 ...it,
-                question_type: it.question_type || "multiple_choice",
+                question_type: normalizeAnswerType(it.question_type || it.question_type_v2),
                 choices: it.options || {},
               }))
-            : localItems;
+            : (localItems || []).map((it: any) => ({
+                ...it,
+                question_type: normalizeAnswerType(it.question_type || it.question_type_v2),
+              }));
           if (items.length === 0) {
             return (
               <div className="text-center py-12 text-muted-foreground text-sm bg-card rounded-xl border border-border">
