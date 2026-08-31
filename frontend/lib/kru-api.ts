@@ -689,14 +689,14 @@ export const kruApi = {
 
   previewScores: (
     file: File,
-    classroomId: string,
+    classroomId?: string,
     encryptionKey: string,
     assessmentId?: string,
     examBatchId?: string,
   ) => {
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("classroom_id", classroomId);
+    if (classroomId) fd.append("classroom_id", classroomId);
     fd.append("encryption_key", encryptionKey);
     if (assessmentId) fd.append("assessment_id", assessmentId);
     if (examBatchId) fd.append("exam_batch_id", examBatchId);
@@ -706,9 +706,27 @@ export const kruApi = {
     });
   },
 
+  downloadScoreTemplate: (
+    classroomId: string,
+    encryptionKey: string,
+    examBatchId?: string,
+    documentId?: string,
+  ) => {
+    const fd = new FormData();
+    fd.append("classroom_id", classroomId);
+    fd.append("encryption_key", encryptionKey);
+    if (examBatchId) fd.append("exam_batch_id", examBatchId);
+    if (documentId) fd.append("document_id", documentId);
+    return postgresApi.post('kru/scores/template', fd, {
+      responseType: 'blob',
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
   uploadScores: (
     file: File,
-    classroomId: string,
+    classroomId?: string,
     encryptionKey: string,
     overrides?: Record<string, string>,
     assessmentId?: string,
@@ -722,7 +740,7 @@ export const kruApi = {
   ) => {
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("classroom_id", classroomId);
+    if (classroomId) fd.append("classroom_id", classroomId);
     fd.append("encryption_key", encryptionKey);
     if (assessmentId) fd.append("assessment_id", assessmentId);
     if (examBatchId) fd.append("exam_batch_id", examBatchId);
@@ -737,6 +755,35 @@ export const kruApi = {
     if (itemColumnMappings && Object.keys(itemColumnMappings).length > 0) {
       fd.append("item_column_mappings", JSON.stringify(itemColumnMappings));
     }
+    return postgresApi.post('kru/scores/upload', fd, {
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
+  // P14-followup: upload scores from the web paste-grid (no Excel file).
+  // scoresJson is a JSON string: [{"student_id":"<uuid>","scores":[2,3,...]}, ...]
+  uploadScoresJson: (
+    scoresJson: string,
+    encryptionKey: string,
+    classroomId: string,
+    examBatchId?: string,
+    title?: string,
+    assessmentType?: string,
+    examDate?: string,
+    academicYear?: string,
+    academicContextId?: string,
+  ) => {
+    const fd = new FormData();
+    fd.append("scores_json", scoresJson);
+    fd.append("encryption_key", encryptionKey);
+    fd.append("classroom_id", classroomId);
+    if (examBatchId) fd.append("exam_batch_id", examBatchId);
+    if (title) fd.append("title", title);
+    if (assessmentType) fd.append("assessment_type", assessmentType);
+    if (examDate) fd.append("exam_date", examDate);
+    if (academicYear) fd.append("academic_year", academicYear);
+    if (academicContextId) fd.append("academic_context_id", academicContextId);
     return postgresApi.post('kru/scores/upload', fd, {
       timeout: 60000,
       headers: { 'Content-Type': 'multipart/form-data' },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import {
   X,
   Loader2,
@@ -66,6 +66,17 @@ export interface ScoreMappingModalProps {
     assessment_items?: AssessmentItemInfo[];
     suggested_mappings?: Record<string, string>;
     all_score_columns?: string[];
+    /** P14-followup: metadata parsed from the template file's info sheet */
+    file_metadata?: {
+      classroom_id?: string;
+      exam_batch_id?: string;
+      title?: string;
+      assessment_type?: string;
+      exam_date?: string;
+      exam_name?: string;
+      total_items?: number | string;
+      is_template_file?: boolean;
+    };
   } | null;
   loading: boolean;
   onConfirm: (overrides: Record<string, string>, itemColumnMappings: Record<string, string>) => void;
@@ -124,6 +135,44 @@ export function ScoreMappingModal({
   const [itemMappings, setItemMappings] = useState<Record<string, string>>({});
   const [studentSearch, setStudentSearch] = useState<string>("");
   const [decryptedDbStudents, setDecryptedDbStudents] = useState<DbStudent[]>([]);
+  const [showFullReview, setShowFullReview] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const previouslyFocused = useRef<HTMLElement | null>(null);
+
+  // Focus trap: focus the modal on open, restore focus on close, cycle Tab within
+  useEffect(() => {
+    if (!open) return;
+    previouslyFocused.current = document.activeElement as HTMLElement;
+    const modal = modalRef.current;
+    if (!modal) return;
+    // Focus first focusable element
+    const focusables = modal.querySelectorAll<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    );
+    focusables[0]?.focus();
+
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const els = modal.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      if (els.length === 0) return;
+      const first = els[0];
+      const last = els[els.length - 1];
+      if (e.shiftKey && document.activeElement === first && last) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last && first) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("keydown", handleKey);
+      previouslyFocused.current?.focus?.();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (previewData?.suggested_mappings) {
@@ -295,9 +344,23 @@ export function ScoreMappingModal({
   const totalItems = previewData?.assessment_items?.length || 0;
   const itemMappingRate = totalItems > 0 ? Math.round((mappedItemCount / totalItems) * 100) : 0;
 
+  // Fast path: 100% student match AND 100% item mapping (or no items to map)
+  const allItemsMapped = totalItems === 0 || mappedItemCount === totalItems;
+  const isFastPath = !showFullReview
+    && effectiveMatchRate === 100
+    && allItemsMapped
+    && allRows.length > 0;
+
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="score-mapping-modal-title"
+      onClick={onClose}
+    >
       <div
+        ref={modalRef}
         className="bg-card text-card-foreground rounded-2xl shadow-2xl w-full max-w-5xl mx-4 max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
@@ -308,7 +371,7 @@ export function ScoreMappingModal({
               <FileSpreadsheet className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-foreground">ตรวจสอบและจับคู่ข้อมูลคะแนนสอบ</h3>
+              <h3 id="score-mapping-modal-title" className="text-base font-bold text-foreground">ตรวจสอบและจับคู่ข้อมูลคะแนนสอบ</h3>
               <p className="text-xs text-muted-foreground">
                 ตรวจสอบการจับคู่ชื่อนักเรียนและคอลัมน์ข้อสอบก่อนบันทึกลงระบบ SRO
               </p>
@@ -364,8 +427,70 @@ export function ScoreMappingModal({
               )}
             </div>
 
+            {/* ════════════════ Fast-Path Summary (100% match) ════════════════ */}
+            {isFastPath && (
+              <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center gap-3">
+                  <CheckCircle className="w-8 h-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
+                      จับคู่ครบ 100% — ยืนยันเพื่อบันทึก
+                    </p>
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      จับคู่นักเรียน {effectiveMatchedCount}/{previewData.total_rows} รายการ
+                      {totalItems > 0 && ` · แมปข้อสอบ ${mappedItemCount}/${totalItems} ข้อ`} — พร้อมบันทึก
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowFullReview(true)}
+                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-900 dark:hover:text-emerald-200 underline underline-offset-2"
+                >
+                  ตรวจสอบการจับคู่อีกครั้ง
+                </button>
+              </div>
+            )}
+
+            {/* ════════════════ P14-followup: Template file metadata chips ════════════════ */}
+            {previewData.file_metadata?.is_template_file && (
+              <div className="bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-xl p-3">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 mb-2">
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  ข้อมูลจากไฟล์แบบฟอร์ม (อัตโนมัติ)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {previewData.file_metadata.exam_name && (
+                    <span className="text-xxs bg-white dark:bg-card border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-full px-2 py-0.5">
+                      ข้อสอบ: {previewData.file_metadata.exam_name}
+                    </span>
+                  )}
+                  {previewData.file_metadata.total_items != null && previewData.file_metadata.total_items !== "" && (
+                    <span className="text-xxs bg-white dark:bg-card border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-full px-2 py-0.5">
+                      {previewData.file_metadata.total_items} ข้อ
+                    </span>
+                  )}
+                  {previewData.file_metadata.title && (
+                    <span className="text-xxs bg-white dark:bg-card border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-full px-2 py-0.5">
+                      ชื่อชุด: {previewData.file_metadata.title}
+                    </span>
+                  )}
+                  {previewData.file_metadata.assessment_type && (
+                    <span className="text-xxs bg-white dark:bg-card border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-full px-2 py-0.5">
+                      ประเภท: {previewData.file_metadata.assessment_type}
+                    </span>
+                  )}
+                  {previewData.file_metadata.exam_date && (
+                    <span className="text-xxs bg-white dark:bg-card border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 rounded-full px-2 py-0.5">
+                      วันที่: {previewData.file_metadata.exam_date}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* ════════════════ Zone 1: Assessment Item Mapping Panel ════════════════ */}
-            {previewData.assessment_items && previewData.assessment_items.length > 0 && (
+            {!isFastPath && previewData.assessment_items && previewData.assessment_items.length > 0 && (
               <div className="bg-gradient-to-br from-indigo-50/50 to-purple-50/30 dark:from-indigo-950/20 dark:to-purple-950/10 border border-indigo-100 dark:border-indigo-900/40 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -428,7 +553,7 @@ export function ScoreMappingModal({
             )}
 
             {/* ════════════════ Zone 2: Student Score Mapping Table ════════════════ */}
-            <div className="bg-gradient-to-br from-slate-50/80 to-blue-50/30 dark:from-muted/30 dark:to-blue-950/20 border border-slate-200 dark:border-border rounded-2xl p-4 space-y-3">
+            {!isFastPath && <div className="bg-gradient-to-br from-slate-50/80 to-blue-50/30 dark:from-muted/30 dark:to-blue-950/20 border border-slate-200 dark:border-border rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 bg-slate-700 dark:bg-slate-800 rounded-lg flex items-center justify-center">
@@ -527,7 +652,7 @@ export function ScoreMappingModal({
                   </tbody>
                 </table>
               </div>
-            </div>
+            </div>}
 
             {/* Action Buttons */}
             <div className="flex items-center justify-between pt-2 sticky bottom-0 bg-card pb-2">

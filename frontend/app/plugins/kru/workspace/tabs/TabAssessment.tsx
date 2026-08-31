@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2, ListChecks } from "lucide-react";
+import { Upload, FileText, Loader2, X, Key, BarChart2, Eye, Trash2, ListChecks, FileSpreadsheet } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { getExamTitle } from "@/lib/constants/exam-types";
 import { SUBJECT_TH } from "@/lib/constants/kru-education";
@@ -88,6 +88,10 @@ export interface TabAssessmentProps {
   scanMismatches?: CourseMismatch[];
   scanMismatchDismissed?: boolean;
   onDismissScanMismatch?: () => void;
+  // P14-followup: per-exam template download (button in the exam card).
+  // Opens a classroom picker modal in the parent so the backend can
+  // resolve the exam batch via document_id and emit per-question columns.
+  onDownloadExamTemplate?: (docId: string, docName: string) => void;
 }
 
 export function TabAssessment(props: TabAssessmentProps) {
@@ -140,6 +144,7 @@ export function TabAssessment(props: TabAssessmentProps) {
     scanMismatches,
     scanMismatchDismissed,
     onDismissScanMismatch,
+    onDownloadExamTemplate,
   } = props;
 
   return (
@@ -555,6 +560,23 @@ export function TabAssessment(props: TabAssessmentProps) {
                             <Key className="w-3.5 h-3.5" />
                             <span>เฉลย</span>
                           </button>
+                          {/* P14-followup: per-exam template download — between
+                              เฉลย and กรอกคะแนน. Emits a pre-filled Excel
+                              with the classroom roster + per-question columns
+                              matching this exam set. */}
+                          {onDownloadExamTemplate && (
+                            <button
+                              onClick={() => onDownloadExamTemplate(
+                                item.id,
+                                getExamTitle(item, scanData?.exam_title || scanData?.examName) || item.filename,
+                              )}
+                              className="px-2 py-1.5 bg-sky-100 dark:bg-sky-950/40 hover:bg-sky-200 dark:hover:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-xs-minus font-bold rounded-lg transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
+                              title="ดาวน์โหลดแบบฟอร์มคะแนน (พร้อมชื่อนักเรียนและจำนวนข้อตามชุดข้อสอบ)"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              <span>แบบฟอร์มคะแนน</span>
+                            </button>
+                          )}
                           <button
                             onClick={() => {
                               setPrefilledAssessmentId(item.id);

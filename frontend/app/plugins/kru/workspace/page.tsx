@@ -50,6 +50,7 @@ import { LpHitlPopup } from "./modals/LpHitlPopup";
 import { PlanSelectorModal } from "./modals/PlanSelectorModal";
 import { ExamDetailModal } from "./modals/ExamDetailModal";
 import { CourseMismatchBanner, type CourseMismatch } from "@/components/kru/CourseMismatchBanner";
+import { ClassroomPickerModal } from "@/components/kru/upload/ClassroomPickerModal";
 import { PDPAKeyModal } from "./modals/PDPAKeyModal";
 
 // ── Bilingual Mappings ───────────────────────────────────────────────────────
@@ -1255,6 +1256,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // ── Score preview & analytics state ──
   const [scorePreviewData, setScorePreviewData] = useState<any>(null);
   const [scorePreviewLoading, setScorePreviewLoading] = useState(false);
+  // P14-followup: metadata parsed from the uploaded template file's
+  // "ข้อมูลแบบฟอร์ม" sheet. When present, the 5 manual fields are
+  // auto-filled from the file instead of requiring the teacher to enter them.
+  const [scoreFileMetadata, setScoreFileMetadata] = useState<any>(null);
   const [scorePreviewOpen, setScorePreviewOpen] = useState(false);
   const [scoreAnalytics, setScoreAnalytics] = useState<ScoreAnalyticsData | null>(null);
   const [scoreAnalyticsLoading, setScoreAnalyticsLoading] = useState(false);
@@ -1262,6 +1267,13 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [templateDownloading, setTemplateDownloading] = useState(false);
   const [templateError, setTemplateError] = useState<string | null>(null);
   const [templateSuccess, setTemplateSuccess] = useState<string | null>(null);
+  // P14-followup: per-exam template download (button in the exam card).
+  // The teacher picks a classroom in a modal first because the template
+  // needs a roster; the backend resolves the exam batch via document_id.
+  const [examTemplateDocId, setExamTemplateDocId] = useState<string | null>(null);
+  const [examTemplateDocName, setExamTemplateDocName] = useState<string>("");
+  const [examTemplateDownloading, setExamTemplateDownloading] = useState(false);
+  const [examTemplateError, setExamTemplateError] = useState<string | null>(null);
   const [selectedClassroomId, setSelectedClassroomId] = useState<string>("");
   const [classroomList, setClassroomList] = useState<any[]>([]);
   const [teacherIdState, setTeacherIdState] = useState<string | null>(null);
@@ -1729,11 +1741,108 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     }
   };
 
+  // P14-followup: paste-grid save handler — calls /scores/upload with
+  // scores_json instead of a file. Reuses the same analytics + report
+  // pipeline as the file upload path.
+  const [gridSaving, setGridSaving] = useState(false);
+  const handleSaveGridScores = async (scoresJson: string) => {
+    if (!selectedClassroomId || !teacherIdState) {
+      setScoreUploadError("กรุณาเลือกห้องเรียนก่อนบันทึกคะแนน");
+      return;
+    }
+    const keyEntry = getDecryptionKeyEntry(teacherIdState);
+    if (!keyEntry) {
+      setScoreUploadError("ไม่พบ encryption key กรุณานำเข้า key ก่อน");
+      return;
+    }
+    setGridSaving(true);
+    setScoreUploadError(null);
+    try {
+      const res = await kruApi.uploadScoresJson(
+        scoresJson,
+        keyEntry.key,
+        selectedClassroomId,
+        selectedExamBatchId || undefined,
+        scoreTitle || undefined,
+        assessmentType || undefined,
+        examDate || undefined,
+        course.year || undefined,
+        undefined, // academicContextId
+      );
+      const data = (res as any)?.data;
+      setScoreUploadSuccess(`✅ บันทึกคะแนน ${data?.saved_count || 0} รายการ และสร้างรายงานแล้ว`);
+      // Refresh report card list
+      if (data?.report_card_id) {
+        try {
+          const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
+          setReportCardList((rRes as any)?.data?.items || []);
+        } catch {}
+      }
+    } catch (err: any) {
+      setScoreUploadError(err?.response?.data?.detail || err.message || "บันทึกคะแนนไม่สำเร็จ");
+    } finally {
+      setGridSaving(false);
+    }
+  };
+
+  // P14-followup: per-exam template download flow. The teacher clicks
+  // "ดาวน์โหลดแบบฟอร์ม" on an exam card → we open a classroom picker
+  // modal (the template needs a roster) → on confirm we call the template
+  // endpoint with document_id so the backend resolves the exam batch and
+  // emits per-question columns matching that exam.
+  const handleOpenExamTemplate = (docId: string, docName: string) => {
+    setExamTemplateDocId(docId);
+    setExamTemplateDocName(docName);
+    setExamTemplateError(null);
+  };
+
+  const handleConfirmExamTemplate = async (classroomId: string) => {
+    if (!examTemplateDocId || !teacherIdState) {
+      setExamTemplateError("ไม่พบข้อมูลที่จำเป็น กรุณาลองอีกครั้ง");
+      return;
+    }
+    const keyEntry = getDecryptionKeyEntry(teacherIdState);
+    if (!keyEntry) {
+      setExamTemplateError("ไม่พบ encryption key กรุณานำเข้า key ก่อนดาวน์โหลดแบบฟอร์ม");
+      return;
+    }
+    setExamTemplateDownloading(true);
+    setExamTemplateError(null);
+    try {
+      const res = await kruApi.downloadScoreTemplate(
+        classroomId,
+        keyEntry.key,
+        undefined, // examBatchId — let the backend resolve via document_id
+        examTemplateDocId,
+      );
+      const blob = new Blob([res.data], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const disp = (res as any)?.headers?.["content-disposition"] || "";
+      const m = /filename\*=UTF-8''([^";]+)/.exec(disp) || /filename="?([^";]+)"?/.exec(disp);
+      a.download = (m && m[1]) ? decodeURIComponent(m[1]) : `score_template_${examTemplateDocId.slice(0, 8)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setExamTemplateDocId(null); // close modal on success
+    } catch (err: any) {
+      setExamTemplateError(err?.response?.data?.detail || err.message || "ดาวน์โหลดแบบฟอร์มไม่สำเร็จ");
+    } finally {
+      setExamTemplateDownloading(false);
+    }
+  };
+
   const handleScoreUpload = async () => {
     if (!scoreFile) { setScoreUploadError("⚠️ กรุณาเลือกไฟล์คะแนนสอบก่อนทำรายการ"); return; }
-    if (!selectedExamBatchId) { setScoreUploadError("⚠️ กรุณาเลือกชุดข้อสอบ (ตัวชี้วัด/Bloom)"); return; }
-    if (!assessmentType) { setScoreUploadError("⚠️ กรุณาเลือกประเภทการสอบ"); return; }
-    if (!examDate) { setScoreUploadError("⚠️ กรุณาเลือกวันที่สอบ"); return; }
+    // P14-followup: the 5 manual fields are only required for non-template
+    // files. For template files, the backend reads metadata from the Excel
+    // "ข้อมูลแบบฟอร์ม" sheet, so we skip the client-side validation.
+    // We still require classroom_id here because the preview endpoint
+    // needs it for non-template files (template files carry it in metadata).
     if (!selectedClassroomId) { setScoreUploadError("กรุณาเลือกห้องเรียนก่อนอัปโหลด"); return; }
     if (!teacherIdState) { setScoreUploadError("ไม่พบข้อมูลครู กรุณาเข้าสู่ระบบใหม่"); return; }
     const keyEntry = getDecryptionKeyEntry(teacherIdState);
@@ -1743,8 +1852,34 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setScorePreviewLoading(true);
     setScorePreviewOpen(true);
     try {
-      const res = await kruApi.previewScores(scoreFile, selectedClassroomId, keyEntry.key, undefined, selectedExamBatchId || undefined);
-      setScorePreviewData((res as any)?.data ?? null);
+      // P14-followup: pass undefined for exam_batch_id so the backend can
+      // resolve it from the template file's metadata sheet when present.
+      const res = await kruApi.previewScores(
+        scoreFile,
+        selectedClassroomId || undefined,
+        keyEntry.key,
+        undefined,
+        selectedExamBatchId || undefined,
+      );
+      const data = (res as any)?.data ?? null;
+      setScorePreviewData(data);
+
+      // P14-followup: autofill the 5 fields from the template file's
+      // metadata so the upload confirmation uses the right values
+      // without the teacher re-entering them.
+      const fm = data?.file_metadata;
+      if (fm) {
+        setScoreFileMetadata(fm);
+        if (fm.classroom_id && fm.classroom_id !== selectedClassroomId) {
+          setSelectedClassroomId(fm.classroom_id);
+        }
+        if (fm.exam_batch_id) setSelectedExamBatchId(fm.exam_batch_id);
+        if (fm.title) setScoreTitle(fm.title);
+        if (fm.assessment_type) setAssessmentType(fm.assessment_type);
+        if (fm.exam_date) setExamDate(fm.exam_date);
+      } else {
+        setScoreFileMetadata(null);
+      }
     } catch (err: any) {
       setScoreUploadError(err?.response?.data?.detail || err.message || "เกิดข้อผิดพลาดในการประมวลผลไฟล์");
       setScorePreviewOpen(false);
@@ -2243,6 +2378,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             scanMismatches={scanMismatches}
             scanMismatchDismissed={scanMismatchDismissed}
             onDismissScanMismatch={() => setScanMismatchDismissed(true)}
+            onDownloadExamTemplate={handleOpenExamTemplate}
           />
         )}
 
@@ -2306,6 +2442,10 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             templateDownloading={templateDownloading}
             templateError={templateError}
             templateSuccess={templateSuccess}
+            fileMetadata={scoreFileMetadata}
+            encryptionKey={teacherIdState ? getDecryptionKeyEntry(teacherIdState)?.key : undefined}
+            onSaveGridScores={handleSaveGridScores}
+            gridSaving={gridSaving}
           />
         )}
 
@@ -2466,6 +2606,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           onDismissMismatch={() => setDetailMismatchDismissed(true)}
         />
       )}
+
+      {/* ════════════════ Per-exam template download (classroom picker) ════════════════ */}
+      <ClassroomPickerModal
+        open={!!examTemplateDocId}
+        onOpenChange={(o) => { if (!o) setExamTemplateDocId(null); }}
+        classrooms={classroomList}
+        courseGrade={course.grade}
+        examName={examTemplateDocName}
+        onConfirm={handleConfirmExamTemplate}
+        downloading={examTemplateDownloading}
+        error={examTemplateError}
+      />
 
       {/* PDPA Key Modal */}
       {showKeyModal && (

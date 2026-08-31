@@ -27,8 +27,10 @@ from ._shared import _get_or_create_teacher
 
 from app.services.score_extractor import (
     parse_score_file,
+    parse_score_file_with_metadata,
     match_students,
     extract_scores_with_overrides,
+    build_records_from_scores_json,
     decrypt_student_name,
     clean_name,
     _resolve_key_for_student,
@@ -184,7 +186,7 @@ def _build_keyring(
 @router.post("/scores/preview")
 async def preview_scores(
     file: UploadFile = File(...),
-    classroom_id: str = Form(...),
+    classroom_id: Optional[str] = Form(None),
     encryption_key: Optional[str] = Form(None),
     encryption_keys: Optional[str] = Form(None),
     assessment_id: Optional[str] = Form(None),
@@ -195,21 +197,42 @@ async def preview_scores(
     """Preview score file: extract columns, decrypt student names, fuzzy match.
 
     Returns detected columns, matched students with confidence, unmatched rows.
-    If exam_batch_id is provided, also returns assessment items and suggested column mappings.
+    If exam_batch_id is provided, also returns assessment items and suggested
+    column mappings.
+
+    P14-followup: ``classroom_id`` and ``exam_batch_id`` are now optional.
+    When omitted, the endpoint falls back to metadata embedded in the
+    uploaded template file (sheet "ข้อมูลแบบฟอร์ม"). The resolved values
+    are echoed back in ``file_metadata`` so the frontend can autofill the
+    upload form.
     """
     await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
-    students = await _get_classroom_students(db, teacher, classroom_id)
+
+    file_bytes = await file.read()
+    df, columns, file_metadata = await run_in_threadpool(
+        parse_score_file_with_metadata, file_bytes, file.filename or "scores.xlsx"
+    )
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="File has no data")
+
+    # Resolve classroom_id / exam_batch_id from form params first, then
+    # fall back to template metadata so a template-generated file can be
+    # re-uploaded without the teacher re-selecting anything.
+    resolved_classroom_id = classroom_id or str(file_metadata.get("classroom_id") or "")
+    resolved_exam_batch_id = exam_batch_id or str(file_metadata.get("exam_batch_id") or "")
+    if not resolved_classroom_id:
+        raise HTTPException(
+            status_code=400,
+            detail="กรุณาเลือกห้องเรียน หรืออัปโหลดไฟล์แบบฟอร์มที่มีข้อมูลห้องเรียนฝังอยู่",
+        )
+
+    students = await _get_classroom_students(db, teacher, resolved_classroom_id)
 
     keyring = _build_keyring(encryption_keys, encryption_key)
     if not keyring:
         raise HTTPException(status_code=400, detail="No encryption key provided")
-
-    file_bytes = await file.read()
-    df, columns = await run_in_threadpool(parse_score_file, file_bytes, file.filename or "scores.xlsx")
-
-    if df.empty:
-        raise HTTPException(status_code=400, detail="File has no data")
 
     match_result = await run_in_threadpool(match_students, df, columns, students, keyring)
 
@@ -229,10 +252,23 @@ async def preview_scores(
     # Fetch exam batch items and suggest column mappings
     assessment_items: List[Dict[str, Any]] = []
     suggested_mappings: Dict[str, str] = {}
-    if exam_batch_id:
-        assessment_items = await _get_exam_batch_items(db, teacher, exam_batch_id)
+    if resolved_exam_batch_id:
+        assessment_items = await _get_exam_batch_items(db, teacher, resolved_exam_batch_id)
         if assessment_items and columns.get("scores"):
             suggested_mappings = _suggest_mappings(columns["scores"], assessment_items)
+
+    # Echo resolved metadata so the frontend can autofill the upload form
+    # and show the teacher what the file carried.
+    resolved_metadata = {
+        "classroom_id": resolved_classroom_id,
+        "exam_batch_id": resolved_exam_batch_id,
+        "title": str(file_metadata.get("ชื่อชุดคะแนน") or "").strip(),
+        "assessment_type": str(file_metadata.get("ประเภทการสอบ") or "").strip(),
+        "exam_date": str(file_metadata.get("วันที่สอบ") or "").strip(),
+        "exam_name": str(file_metadata.get("ชุดข้อสอบ") or "").strip(),
+        "total_items": file_metadata.get("จำนวนข้อ"),
+        "is_template_file": bool(file_metadata),
+    }
 
     return {
         "columns_detected": columns,
@@ -245,13 +281,283 @@ async def preview_scores(
         "assessment_items": assessment_items,
         "suggested_mappings": suggested_mappings,
         "all_score_columns": columns.get("scores", []),
+        "file_metadata": resolved_metadata,
     }
+
+
+@router.post("/scores/template")
+async def download_score_template(
+    classroom_id: str = Form(...),
+    encryption_key: Optional[str] = Form(None),
+    encryption_keys: Optional[str] = Form(None),
+    exam_batch_id: Optional[str] = Form(None),
+    document_id: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> StreamingResponse:
+    """Generate a downloadable Excel score template pre-filled with the
+    classroom's decrypted student roster.
+
+    When ``exam_batch_id`` is provided (or resolvable from ``document_id``),
+    one column per AssessmentItem is emitted (``ข้อ {question_no}``) with a
+    second header row carrying ``คะแนนเต็ม: {max_points}`` (handled by
+    ``_flatten_merged_headers`` on re-upload). When no exam batch is
+    selected, a single ``คะแนนรวม`` column is emitted.
+
+    The info sheet ("ข้อมูลแบบฟอร์ม") also carries editable metadata cells
+    (``ชื่อชุดคะแนน``, ``ประเภทการสอบ``, ``วันที่สอบ``) plus the resolved
+    ``exam_batch_id`` / ``classroom_id`` so that ``parse_score_file`` on
+    re-upload can recover these without the teacher re-entering them in the
+    upload form.
+
+    The generated file is never persisted. An audit event is emitted because
+    the response exposes decrypted student names (PDPA).
+    """
+    from app.core.audit import audit_log, AuditAction
+
+    await _inject_user_context(db, current_user.id)
+    teacher = await _get_or_create_teacher(db, current_user)
+    students = await _get_classroom_students(db, teacher, classroom_id)
+
+    if not students:
+        raise HTTPException(
+            status_code=400,
+            detail="ห้องเรียนนี้ยังไม่มีนักเรียนในระบบ กรุณาเพิ่มนักเรียนก่อนดาวน์โหลดแบบฟอร์ม",
+        )
+
+    keyring = _build_keyring(encryption_keys, encryption_key)
+    if not keyring:
+        raise HTTPException(status_code=400, detail="No encryption key provided")
+
+    # Resolve classroom + academic context for the header block
+    classroom_name = ""
+    academic_year = ""
+    semester = ""
+    subject_area = ""
+    try:
+        from plugins.kru.models import Classroom
+        cls_res = await db.execute(
+            select(Classroom).where(Classroom.id == UUID(classroom_id))
+        )
+        cls = cls_res.scalar_one_or_none()
+        if cls:
+            classroom_name = cls.name or ""
+            academic_year = cls.academic_year or ""
+            semester = cls.semester or ""
+    except Exception:
+        pass
+
+    # Optional: pull subject area from ClassroomSubject if available
+    if not subject_area:
+        try:
+            from plugins.kru.models import ClassroomSubject
+            cs_res = await db.execute(
+                select(ClassroomSubject.subject_area).where(
+                    ClassroomSubject.classroom_id == UUID(classroom_id)
+                ).limit(1)
+            )
+            subject_area = cs_res.scalar() or ""
+        except Exception:
+            pass
+
+    # Resolve exam_batch_id from document_id when not provided directly.
+    # ``ExamBatch.document_id`` links a Wave-2 extraction batch to the
+    # uploaded exam document, so the per-exam "ดาวน์โหลดแบบฟอร์ม" button can
+    # pass document_id and let the backend find the matching batch.
+    resolved_exam_batch_id = exam_batch_id
+    exam_source_filename = ""
+    if not resolved_exam_batch_id and document_id:
+        try:
+            doc_uuid = UUID(document_id)
+            eb_res = await db.execute(
+                select(ExamBatch).where(
+                    and_(
+                        ExamBatch.document_id == doc_uuid,
+                        ExamBatch.teacher_id == teacher.user_id,
+                        ExamBatch.status == "completed",
+                    )
+                ).order_by(ExamBatch.created_at.desc()).limit(1)
+            )
+            eb = eb_res.scalar_one_or_none()
+            if eb:
+                resolved_exam_batch_id = str(eb.id)
+                exam_source_filename = eb.source_filename or ""
+        except (ValueError, TypeError):
+            pass
+
+    # Build decrypted roster rows
+    roster_rows: List[Dict[str, Any]] = []
+    for s in students:
+        key_b64 = _resolve_key_for_student(s, keyring)
+        raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
+        anon_id = s.get("anonymized_id", "")
+        display_name = raw_name if raw_name else (
+            f"นักเรียน ({anon_id})" if anon_id else f"นักเรียน ({s['id'][:8]})"
+        )
+        roster_rows.append({
+            "เลขที่": anon_id or "",
+            "ชื่อ-สกุล": display_name,
+        })
+
+    # Optional: per-item columns from exam batch
+    assessment_items: List[Dict[str, Any]] = []
+    if resolved_exam_batch_id:
+        assessment_items = await _get_exam_batch_items(db, teacher, resolved_exam_batch_id)
+        if not exam_source_filename and assessment_items:
+            # Best-effort: pull source filename from the batch row for the
+            # info-sheet label and the generated filename.
+            try:
+                eb_res = await db.execute(
+                    select(ExamBatch.source_filename).where(
+                        ExamBatch.id == UUID(resolved_exam_batch_id)
+                    )
+                )
+                exam_source_filename = eb_res.scalar() or ""
+            except Exception:
+                pass
+
+    # Build the DataFrame. Use a two-row header so ``_flatten_merged_headers``
+    # on re-upload can recover the max-points hint per item.
+    import pandas as pd
+    from io import BytesIO
+
+    if assessment_items:
+        # Header row 1: เลขที่ | ชื่อ-สกุล | ข้อ 1 | ข้อ 2 | ...
+        # Header row 2: ""     | ""       | คะแนนเต็ม: 2 | คะแนนเต็ม: 3 | ...
+        header_row_1 = ["เลขที่", "ชื่อ-สกุล"] + [
+            f"ข้อ {ai.get('question_no') or (idx + 1)}" for idx, ai in enumerate(assessment_items)
+        ]
+        header_row_2 = ["", ""] + [
+            f"คะแนนเต็ม: {float(ai.get('max_points') or 1.0):g}" for ai in assessment_items
+        ]
+        data_rows = [
+            [r["เลขที่"], r["ชื่อ-สกุล"]] + [None] * len(assessment_items)
+            for r in roster_rows
+        ]
+        body_df = pd.DataFrame([header_row_1, header_row_2] + data_rows)
+    else:
+        # Single total column
+        body_df = pd.DataFrame(
+            [
+                {"เลขที่": r["เลขที่"], "ชื่อ-สกุล": r["ชื่อ-สกุล"], "คะแนนรวม": None}
+                for r in roster_rows
+            ]
+        )
+
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        # Info sheet (header block) — carries both read-only context AND
+        # editable metadata cells that ``parse_score_file`` reads back on
+        # re-upload so the teacher doesn't have to re-enter them in the
+        # upload form.
+        info_rows = [
+            {"หัวข้อ": "วิชา", "ค่า": subject_area or "-"},
+            {"หัวข้อ": "ห้องเรียน", "ค่า": classroom_name or "-"},
+            {"หัวข้อ": "ปีการศึกษา", "ค่า": academic_year or "-"},
+            {"หัวข้อ": "ภาคเรียน", "ค่า": semester or "-"},
+            {"หัวข้อ": "จำนวนนักเรียน", "ค่า": len(roster_rows)},
+            # Read-only linkage — written by the backend so re-upload can
+            # recover classroom/batch without the teacher re-selecting.
+            {"หัวข้อ": "classroom_id", "ค่า": classroom_id},
+            {"หัวข้อ": "exam_batch_id", "ค่า": resolved_exam_batch_id or ""},
+            {"หัวข้อ": "ชุดข้อสอบ", "ค่า": exam_source_filename or "-"},
+            {"หัวข้อ": "จำนวนข้อ", "ค่า": len(assessment_items) if assessment_items else "-"},
+            # Editable metadata cells — teacher fills these in Excel
+            # instead of in the upload form.
+            {"หัวข้อ": "ชื่อชุดคะแนน", "ค่า": ""},
+            {"หัวข้อ": "ประเภทการสอบ", "ค่า": ""},
+            {"หัวข้อ": "วันที่สอบ", "ค่า": ""},
+            {"หัวข้อ": "คำแนะนำ", "ค่า": "กรอกคะแนนในช่องที่กำหนดเท่านั้น แล้วอัปโหลดไฟล์นี้กลับเข้าระบบ"},
+        ]
+        info_df = pd.DataFrame(info_rows)
+        info_df.to_excel(writer, sheet_name="ข้อมูลแบบฟอร์ม", index=False)
+        # exam-batch case: header=False (two custom header rows are in the DataFrame)
+        # no-exam-batch case: header=True (DataFrame columns are the headers)
+        body_df.to_excel(
+            writer,
+            sheet_name="คะแนน",
+            index=False,
+            header=not bool(assessment_items),
+        )
+
+        # Add a dropdown validation for ประเภทการสอบ on the info sheet so
+        # the teacher picks from the canonical EXAM_TYPES list instead of
+        # typing free text (keeps the value aligned with the frontend
+        # EXAM_TYPES constant and the backend's accepted values).
+        try:
+            from openpyxl.worksheet.datavalidation import DataValidation
+            info_ws = writer.sheets["ข้อมูลแบบฟอร์ม"]
+            # Find the row index of "ประเภทการสอบ" (1-based in Excel)
+            type_row = None
+            for r in range(1, info_ws.max_row + 1):
+                if info_ws.cell(row=r, column=1).value == "ประเภทการสอบ":
+                    type_row = r
+                    break
+            if type_row is not None:
+                # Quote each option so commas inside values don't break the
+                # comma-joined formula list.
+                options = [
+                    "Pre-test", "Post-test", "สอบกลางภาค", "สอบปลายภาค",
+                    "แบบทดสอบก่อนเรียน", "แบบทดสอบหลังเรียน",
+                    "เก็บคะแนน", "อื่นๆ",
+                ]
+                formula = '"{}"'.format(",".join(options))
+                dv = DataValidation(
+                    type="list", formula1=formula, allow_blank=True,
+                    showErrorMessage=False,
+                )
+                info_ws.add_data_validation(dv)
+                dv.add(info_ws.cell(row=type_row, column=2))
+        except Exception:
+            # Validation is a nicety — never fail the download if openpyxl
+            # raises on an edge case.
+            pass
+
+    file_bytes = output.getvalue()
+
+    # Audit: roster read exposes decrypted names (PDPA)
+    audit_log(
+        AuditAction.DATA_EXPORT,
+        resource_type="score_template",
+        resource_id=classroom_id,
+        user_id=str(current_user.id),
+        success=True,
+        details={
+            "classroom_id": classroom_id,
+            "student_count": len(roster_rows),
+            "exam_batch_id": resolved_exam_batch_id,
+            "document_id": document_id,
+            "has_per_item_columns": bool(assessment_items),
+        },
+    )
+
+    safe_classroom = (classroom_name or classroom_id[:8]).replace("/", "-")
+    safe_exam = (exam_source_filename or "").replace("/", "-").replace("\\", "-")
+    if safe_exam:
+        # Strip the file extension for a cleaner filename.
+        import os as _os
+        safe_exam = _os.path.splitext(safe_exam)[0]
+    filename = f"แบบฟอร์มคะแนน_{safe_classroom}_{safe_exam or 'รวม'}_{academic_year or ''}.xlsx"
+    # RFC 5987: Thai characters can't be in the raw header — provide an ASCII
+    # fallback plus a UTF-8 percent-encoded filename* parameter.
+    from urllib.parse import quote
+    ascii_fallback = f"score_template_{safe_classroom}_{safe_exam or 'total'}_{academic_year or ''}.xlsx"
+    filename_star = quote(filename)
+    disposition = (
+        f'attachment; filename="{ascii_fallback}"; '
+        f"filename*=UTF-8''{filename_star}"
+    )
+    return StreamingResponse(
+        iter([file_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": disposition},
+    )
 
 
 @router.post("/scores/upload")
 async def upload_scores(
-    file: UploadFile = File(...),
-    classroom_id: str = Form(...),
+    file: Optional[UploadFile] = File(None),
+    classroom_id: Optional[str] = Form(None),
     encryption_key: Optional[str] = Form(None),
     encryption_keys: Optional[str] = Form(None),
     assessment_id: Optional[str] = Form(None),
@@ -263,6 +569,7 @@ async def upload_scores(
     academic_context_id: Optional[str] = Form(None),
     assessment_type: Optional[str] = Form(None),
     exam_date: Optional[str] = Form(None),
+    scores_json: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session),
 ) -> Dict[str, Any]:
@@ -272,10 +579,68 @@ async def upload_scores(
     item_column_mappings: JSON string {"assessment_item_id": "excel_column_name", ...}
     assessment_type: e.g. เก็บคะแนน, สอบกลางภาค, สอบปลายภาค, Pre-test, Post-test
     exam_date: ISO date string e.g. 2026-07-16
+
+    P14-followup: ``classroom_id``, ``exam_batch_id``, ``title``,
+    ``assessment_type`` and ``exam_date`` are now optional. When omitted,
+    they fall back to metadata embedded in the uploaded template file
+    (sheet "ข้อมูลแบบฟอร์ม") so a template-generated file can be
+    re-uploaded without the teacher re-entering anything.
+
+    P14-followup: ``scores_json`` is an alternative to ``file`` for the
+    web paste-grid. When present, the endpoint skips file parsing and
+    builds records directly from the JSON payload (a list of
+    ``{"student_id", "scores"}`` objects). Either ``file`` or
+    ``scores_json`` must be provided.
     """
     await _inject_user_context(db, current_user.id)
     teacher = await _get_or_create_teacher(db, current_user)
-    students = await _get_classroom_students(db, teacher, classroom_id)
+
+    # P14-followup: two input modes — Excel file or scores_json (web grid).
+    # Validate that at least one is present.
+    if not file and not scores_json:
+        raise HTTPException(
+            status_code=400,
+            detail="กรุณาเลือกไฟล์คะแนน หรือกรอกคะแนนผ่านตาราง",
+        )
+
+    file_metadata: Dict[str, Any] = {}
+    if scores_json:
+        # Web paste-grid mode — no file to parse. Metadata comes from
+        # form params (the frontend autofills them from the selected
+        # exam batch / classroom / template metadata).
+        resolved_classroom_id = classroom_id or ""
+        resolved_exam_batch_id = exam_batch_id or ""
+        resolved_title = title or ""
+        resolved_assessment_type = assessment_type or ""
+        resolved_exam_date = exam_date or ""
+        if not resolved_classroom_id:
+            raise HTTPException(
+                status_code=400,
+                detail="กรุณาเลือกห้องเรียนก่อนบันทึกคะแนน",
+            )
+    else:
+        file_bytes = await file.read()
+        df, columns, file_metadata = await run_in_threadpool(
+            parse_score_file_with_metadata, file_bytes, file.filename or "scores.xlsx"
+        )
+
+        if df.empty:
+            raise HTTPException(status_code=400, detail="File has no data")
+
+        # Resolve form params with template-metadata fallback so a template
+        # file can be re-uploaded without re-entering classroom/batch/type/date.
+        resolved_classroom_id = classroom_id or str(file_metadata.get("classroom_id") or "")
+        resolved_exam_batch_id = exam_batch_id or str(file_metadata.get("exam_batch_id") or "")
+        resolved_title = title or str(file_metadata.get("ชื่อชุดคะแนน") or "").strip()
+        resolved_assessment_type = assessment_type or str(file_metadata.get("ประเภทการสอบ") or "").strip()
+        resolved_exam_date = exam_date or str(file_metadata.get("วันที่สอบ") or "").strip()
+    if not resolved_classroom_id:
+        raise HTTPException(
+            status_code=400,
+            detail="กรุณาเลือกห้องเรียน หรืออัปโหลดไฟล์แบบฟอร์มที่มีข้อมูลห้องเรียนฝังอยู่",
+        )
+
+    students = await _get_classroom_students(db, teacher, resolved_classroom_id)
 
     keyring = _build_keyring(encryption_keys, encryption_key)
     if not keyring:
@@ -296,30 +661,35 @@ async def upload_scores(
             raise HTTPException(status_code=400, detail="Invalid item_column_mappings JSON")
 
     assessment_items: List[Dict[str, Any]] = []
-    if exam_batch_id:
-        assessment_items = await _get_exam_batch_items(db, teacher, exam_batch_id)
+    if resolved_exam_batch_id:
+        assessment_items = await _get_exam_batch_items(db, teacher, resolved_exam_batch_id)
 
-    file_bytes = await file.read()
-    df, columns = await run_in_threadpool(parse_score_file, file_bytes, file.filename or "scores.xlsx")
-
-    if df.empty:
-        raise HTTPException(status_code=400, detail="File has no data")
-
-    records = await run_in_threadpool(
-        extract_scores_with_overrides,
-        df, columns, overrides, students, keyring,
-        item_column_mappings=icm if icm else None,
-        assessment_items=assessment_items if assessment_items else None,
-    )
+    # P14-followup: two extraction modes — Excel file or scores_json.
+    if scores_json:
+        try:
+            records = await run_in_threadpool(
+                build_records_from_scores_json,
+                scores_json, students, keyring,
+                assessment_items=assessment_items if assessment_items else None,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        records = await run_in_threadpool(
+            extract_scores_with_overrides,
+            df, columns, overrides, students, keyring,
+            item_column_mappings=icm if icm else None,
+            assessment_items=assessment_items if assessment_items else None,
+        )
 
     if not records:
         raise HTTPException(status_code=400, detail="Could not match any students. Please check the mapping.")
 
     now = datetime.now(timezone.utc)
     # Use exam_date as assessment_date if provided, so Pre-test/Post-test create separate records
-    if exam_date:
+    if resolved_exam_date:
         try:
-            parsed = datetime.fromisoformat(exam_date)
+            parsed = datetime.fromisoformat(resolved_exam_date)
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=timezone.utc)
             now = parsed
@@ -384,7 +754,7 @@ async def upload_scores(
 
     # Enrich item_analysis with OBEC/Bloom metadata at save time
     item_analysis = analytics.get("item_analysis", [])
-    if item_analysis and (exam_batch_id or academic_context_id):
+    if item_analysis and (resolved_exam_batch_id or academic_context_id):
         try:
             from ._score_helpers import (
                 _fetch_assessment_items_tiered,
@@ -395,7 +765,7 @@ async def upload_scores(
             class _ReportStub:
                 pass
             stub = _ReportStub()
-            stub.exam_batch_id = UUID(exam_batch_id) if exam_batch_id else None
+            stub.exam_batch_id = UUID(resolved_exam_batch_id) if resolved_exam_batch_id else None
             stub.academic_context_id = UUID(academic_context_id) if academic_context_id else None
             ai_list = await _fetch_assessment_items_tiered(db, stub)
             course_indicators = []
@@ -407,7 +777,7 @@ async def upload_scores(
         except Exception as e:
             logger.warning(f"Save-time item_analysis enrichment failed: {e}")
 
-    report_title = title or f"Score Report - {classroom_token} - {academic_year_val}"
+    report_title = resolved_title or f"Score Report - {classroom_token} - {academic_year_val}"
     enriched_records = [
         {
             "student_name": r["student_name"],
@@ -416,21 +786,21 @@ async def upload_scores(
             "max_score": r["max_score"],
             "scores": r["scores"],
             "classroom": r["classroom"],
-            "assessment_type": assessment_type or "",
-            "exam_date": exam_date or "",
+            "assessment_type": resolved_assessment_type or "",
+            "exam_date": resolved_exam_date or "",
         }
         for r in records
     ]
 
     report = ScoreAnalysisReport(
         teacher_id=teacher.id,
-        exam_batch_id=UUID(exam_batch_id) if exam_batch_id else None,
-        classroom_id=UUID(classroom_id) if classroom_id else None,
+        exam_batch_id=UUID(resolved_exam_batch_id) if resolved_exam_batch_id else None,
+        classroom_id=UUID(resolved_classroom_id) if resolved_classroom_id else None,
         academic_context_id=UUID(academic_context_id) if academic_context_id else None,
         classroom_name=classroom_token,
         academic_year=academic_year_val,
         title=report_title,
-        source_filename=file.filename or "scores.xlsx",
+        source_filename=(file.filename if file else "scores_json") or "scores.xlsx",
         saved_count=saved_count,
         statistics_json=analytics["statistics"],
         grouping_json=analytics["grouping"],
