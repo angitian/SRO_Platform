@@ -2,6 +2,7 @@
 
 import React, { useRef } from "react";
 import { kruApi } from "@/lib/kru-api";
+import { getExamTitle } from "@/lib/constants/exam-types";
 
 interface UploadedFile {
   id: string;
@@ -86,9 +87,17 @@ export function TabAnswerKey(props: TabAnswerKeyProps) {
             <option value="">— เลือกข้อสอบ —</option>
             {examDocs.map((item) => {
               const sd = (() => { try { return JSON.parse(localStorage.getItem(`examScan_${item.id}`) || "null"); } catch { return null; } })();
+              // Prefer the real extracted exam title (doc_metadata) with the
+              // filename as a secondary disambiguator: "ชื่อข้อสอบ (ชื่อไฟล์)".
+              // When no title was extracted (or it equals the filename), show
+              // just the filename to avoid duplication.
+              const title = getExamTitle(item, sd?.exam_title || sd?.examName) || item.filename;
+              const label = item.filename && title !== item.filename
+                ? `${title} (${item.filename})`
+                : title;
               return (
                 <option key={item.id} value={item.id}>
-                  {sd?.examName || item.examName || item.filename}
+                  {label}
                 </option>
               );
             })}
