@@ -29,7 +29,8 @@
 
 - [ ] `ALTER TABLE ... FORCE ROW LEVEL SECURITY` ทุกตารางที่มี policy
 - [ ] App DB role **ไม่เป็น table owner** และไม่มี `BYPASSRLS` (แยก role สำหรับ app)
-- [ ] `set_db_user_context` middleware ใน `backend/app/api/middleware/db_context.py` ปัจจุบันเป็น **no-op** — ต้อง inject `app.current_user_id` ให้ทุก request
+- [ ] `set_db_user_context` middleware ใน `backend/app/api/middleware/db_context.py` ปัจจุบันเป็น **no-op** — ต้อง inject `app.current_user_id` **และ `app.current_school_id`** ให้ทุก request
+- [ ] **Admin school-switching / impersonation (session context):** เมื่อ inject `app.current_school_id` แล้ว ต้องเขียน logic ให้ superadmin/`admin` สลับหรือ impersonate เข้าไปตรวจงานของโรงเรียนใดโรงเรียนหนึ่งได้ — RLS policy ของ admin ต้องอ่าน `current_school_id` ที่ตั้งไว้ (แทนการ bypass ทั้งหมด) เพื่อให้คำสั่ง SQL ของ admin สลับ context ตามโรงเรียนที่เลือกถูกต้อง ดู endpoint ที่เกี่ยวข้อง: `frontend/app/admin/usage/page.tsx`, `frontend/components/admin/usage/UserUsageDrawer.tsx` (ตัวเลือกสลับโรงเรียน)
 - [ ] เพิ่ม policy ให้ตารางที่ยังไม่มี: `students`, `assessment_items`, `exam_batches`, `score_analysis_reports`, `ai_narrative_dataset`, `classrooms`, `academic_contexts`, `learning_objectives`, `projects`, `users` (อย่างน้อย role-based), `sros`, `teacher_consents`, `key_migration_logs`
 - [ ] Policy `viewer` บน `student_performances` ต้องผูก school/classroom/teacher ไม่ใช่ role อย่างเดียว
 
@@ -44,7 +45,7 @@
 
 ### 4. Encryption keys / token lifecycle
 
-- [ ] `frontend/lib/keyStorage.ts`: key ใน localStorage เป็น **plaintext** → เข้ารหัส at-rest (หรือชี้แจง risk + อาศัย CSP)
+- [ ] `frontend/lib/keyStorage.ts`: key ใน localStorage เป็น **plaintext** — การเข้ารหัสซ้ำด้วย JS ฝั่ง client ไม่ได้เพิ่มความปลอดภัยจริง (ตัวถอดรหัสอยู่ใน JS ด้วยกัน) → ทางออกเชิงสถาปัตยกรรม: ใช้ **Web Crypto API (`SubtleCrypto`)** สร้างกุญแจแบบ **non-extractable** (`extractable: false`) เก็บใน **IndexedDB** — แม้มี XSS สคริปต์แปลกปลอมก็ export private key ออกมาตรงๆ ไม่ได้ (ต้องผ่าน flow ที่เจาะจง) — หรือหากยังไม่ปรับ ให้เข้มงวด CSP (ปิด `unsafe-eval`/`unsafe-inline` ให้ได้มากที่สุด, จำกัด `connect-src`) และชี้แจง risk ใน docs
 - [ ] ถอด token ออกจาก JSON body (เหลือ cookie อย่างเดียว) — ลด XSS surface
 - [ ] Refresh token blacklist / rotation — ตอนนี้ logout ไม่ revoke (token ใช้ได้ 7 วันหลัง logout)
 - [ ] `xlsx@0.18.5` มี CVE รู้จัก (prototype pollution/ReDoS) — ดูทางเลือก SheetJS CE 0.19.3+ หรือจำกัดไฟล์ที่รับ
@@ -54,6 +55,7 @@
 ## P1 — ก่อน GA / v2.0 (Operations)
 
 ### 5. Closed-beta operations
+- [ ] **ด่วน — `backend/uploads` → Docker Volume (Named/Host volume)** — ทำวันแรกที่ deploy ก่อนให้ครูอัปโหลดจริง: ปัจจุบัน uploads อยู่ใน container (`/app/backend/uploads`) — ถ้า `docker compose down && up` หรือ recreate container เพื่ออัปเดตโค้ด ไฟล์ข้อสอบ (.docx/.pdf) ที่ครูอัปโหลดจะ **หายทันที** → แก้โดยเพิ่ม volume mount ให้ service `backend` (เช่น `sro_uploads:/app/backend/uploads`) + `.dockerignore` ยังกัน uploads ไม่ให้เข้า image ตามเดิม
 - [ ] เปลี่ยนรหัส admin (`admin@sro.app`) หลัง login ครั้งแรก (seed password ใช้ครั้งเดียว)
 - [ ] ตรวจ `postgresql-backup` service รันจริง: `docker compose logs postgresql-backup` มี dump ทุก 02:00 + ทดสอบ restore 1 ครั้ง
 - [ ] `COOKIE_SECURE=true` ยืนยันแล้วตอน deploy บน HTTPS จริง (ค่า default ใน compose)
@@ -97,7 +99,7 @@
 - [ ] ไล่ N+1: endpoints ที่ loop แล้ว query ใน loop (analytics, admin usage)
 - [ ] `query.all()` ที่ไม่มี pagination: documents, projects, admin lists
 - [ ] Rate limiter: หลัง fix `X-Forwarded-For` แล้ว ทดสอบว่า nginx `limit_req` + backend Redis limiter ทำงานร่วมกัน (login 15/min/IP จริง)
-- [ ] Upload path: `backend/uploads` ควรเป็น volume (ตอนนี้ใน container) — กันข้อมูลหายตอน recreate
+  - _หมายเหตุ: `backend/uploads` → volume ย้ายไปทำที่ P1 §5 แล้ว (ด่วน — กันข้อมูลครูหายตอน recreate container)_
 
 ### 10. Code cleanup
 - [ ] `backend/app/api/v1/sro.py` เป็น placeholder (PUT/DELETE ตอบ success ปลอม) — implement หรือลบ
@@ -112,6 +114,7 @@
 - [ ] `https://<domain>/health/api` → healthy + DB connected
 - [ ] login admin + เปลี่ยนรหัสทันที
 - [ ] login teacher ทดสอบ + upload เอกสารจริง (docx/pdf) + extraction 1 flow
+- [ ] **ทดสอบ uploads volume (P1 §5):** อัปโหลดไฟล์ทดสอบ 1 ไฟล์ → `docker compose restart backend` → ไฟล์ยังอยู่และเปิดดูได้
 - [ ] ตรวจ `docker compose ps` ทั้ง 5 services healthy 24 ชม.
 - [ ] ดู logs: ไม่มี `InFailedSQLTransactionError` / `Unhandled exception`
 - [ ] ยืนยันพอร์ต: เปิดแค่ 80/443 (test จากนอก VPS)
