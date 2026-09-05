@@ -71,7 +71,7 @@ async def health_check():
     }
 
 
-@api_router.post("/v1/csp-report", tags=["security"])
+@api_router.post("/api/v1/csp-report", tags=["security"])
 async def csp_report(request: Request):
     """Receive Content-Security-Policy violation reports from the browser.
 

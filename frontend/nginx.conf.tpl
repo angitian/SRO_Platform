@@ -53,7 +53,7 @@ http {
         add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
         # CSP — enforced mode; connect-src uses the beta domain (same-origin
         # via the proxy) plus Google OAuth endpoints.
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src 'self' https://${SERVER_NAME} wss://${SERVER_NAME} https://accounts.google.com https://oauth2.googleapis.com; img-src 'self' data: https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; report-uri /api/v1/csp-report" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src 'self' https://${SERVER_NAME} wss://${SERVER_NAME} https://accounts.google.com https://oauth2.googleapis.com https://cloudflareinsights.com; img-src 'self' data: https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; report-uri /api/v1/csp-report" always;
 
         # Backend API proxy with rate limiting
         location /api/ {
