@@ -8,6 +8,18 @@ const TEST_USER = {
   password: "TestPass123!",
   identifier: "obec_e2e_user",
 };
+let csrfToken: string | null = null;
+
+// The backend enforces double-submit CSRF on state-changing requests
+// (cookie + X-CSRF-Token header must match). Login/register responses carry
+// csrf_token in the body AND set the sro_csrf_token cookie.
+function authHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+  };
+}
+
 
 async function loginViaUI(page: Page) {
   await page.goto("/login");
@@ -20,7 +32,7 @@ async function loginViaUI(page: Page) {
 
 async function ensureTestUser(request: any) {
   // Try to register; if user already exists, fall back to login
-  const registerRes = await request.post("http://localhost:8000/api/v1/auth/register", {
+  const registerRes = await request.post("http://localhost:3000/api/v1/auth/register", {
     data: {
       email: TEST_USER.email,
       username: TEST_USER.username,
@@ -30,19 +42,21 @@ async function ensureTestUser(request: any) {
   });
   if (registerRes.ok()) {
     const body = await registerRes.json();
+    csrfToken = body.csrf_token || null;
     return body.access_token;
   }
-  const loginRes = await request.post("http://localhost:8000/api/v1/auth/login", {
+  const loginRes = await request.post("http://localhost:3000/api/v1/auth/login", {
     data: { identifier: TEST_USER.identifier, password: TEST_USER.password },
   });
   expect(loginRes.ok()).toBeTruthy();
   const body = await loginRes.json();
+  csrfToken = body.csrf_token || null;
   return body.access_token;
 }
 
 async function createCourse(request: any, token: string) {
-  const res = await request.post("http://localhost:8000/api/v1/kru/academic-contexts", {
-    headers: { Authorization: `Bearer ${token}` },
+  const res = await request.post("http://localhost:3000/api/v1/kru/academic-contexts", {
+    headers: authHeaders(token),
     data: {
       name: "E2E ภาษาต่างประเทศ ป.2",
       academic_level: "primary",

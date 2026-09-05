@@ -17,36 +17,31 @@ if [ ${#POSTGRES_ADMIN_PASSWORD} -lt 12 ]; then
   exit 1
 fi
 
+# On a FRESH volume the `users` table does not exist yet — it is created by
+# the backend's Alembic migrations AFTER this init phase. Seeding here would
+# fail with "relation users does not exist" and abort initialization.
+# Instead, skip gracefully; run scripts/seed-admin.sh after the backend is up.
+if ! psql -tA --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+    -c "SELECT to_regclass('public.users') IS NOT NULL;" 2>/dev/null | grep -q 't'; then
+  echo "users table not present yet - admin seed deferred to scripts/seed-admin.sh after first backend start"
+  exit 0
+fi
+
 psql -v ON_ERROR_STOP=1 -v admin_password="$POSTGRES_ADMIN_PASSWORD" \
      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-'EOSQL'
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- Create admin user (bcrypt hash generated from POSTGRES_ADMIN_PASSWORD).
 -- is_deleted is set explicitly (NOT NULL without default on existing volumes).
--- A DO-block guard skips seeding when the email OR username already exists
--- (e.g. a legacy admin from an older deployment) instead of aborting.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE email = 'admin@sro.app' OR username = 'admin') THEN
-        INSERT INTO users (id, email, username, password_hash, full_name, is_active, is_superuser, role, is_deleted, onboarding_completed, created_at)
-        VALUES (
-            gen_random_uuid(),
-            'admin@sro.app',
-            'admin',
-            crypt(:'admin_password', gen_salt('bf', 12)),
-            'System Administrator',
-            true,
-            true,
-            'admin',
-            false,
-            true,
-            NOW()
-        );
-        RAISE NOTICE 'Seeded admin user admin@sro.app from POSTGRES_ADMIN_PASSWORD';
-    ELSE
-        RAISE NOTICE 'Admin email/username already exists — skipping seed (existing admin keeps its password)';
-    END IF;
-END $$;
+-- INSERT ... SELECT ... WHERE NOT EXISTS skips when the email OR username
+-- already exists (e.g. a legacy admin from an older deployment).
+-- NOTE: psql does NOT interpolate :'var' inside DO $$ blocks, so the hash is
+-- built here (plain statement), not inside the plugin-settings DO block below.
+INSERT INTO users (id, email, username, password_hash, full_name, is_active, is_superuser, role, is_deleted, onboarding_completed, created_at)
+SELECT gen_random_uuid(), 'admin@sro.app', 'admin',
+       crypt(:'admin_password', gen_salt('bf', 12)),
+       'System Administrator', true, true, 'admin', false, true, NOW()
+WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = 'admin@sro.app' OR username = 'admin');
 
 -- Safety backfill: ensure the seeded admin (and any pre-existing superuser
 -- created before the role column existed) has role='admin'. The Alembic

@@ -43,6 +43,118 @@ from app.models.sro import SRO  # noqa: F401
 from app.models.entity import Entity  # noqa: F401
 from app.models.knowledge_graph import KnowledgeGraph  # noqa: F401
 
+# ── Idempotent DDL guards ─────────────────────────────────────────────────────
+# PRODUCTION FIX: several legacy migrations replay CREATE TABLE / ADD COLUMN /
+# DROP COLUMN / CREATE INDEX statements against objects that already exist on
+# a fresh PostgreSQL volume (the core plugin tables are created by
+# `add_kru_plugin_tables` from the current models, so later "add column"
+# migrations would fail with duplicate-column errors). These wrappers skip a
+# DDL statement when its target already exists, making the whole chain
+# replayable on a fresh DB without editing every migration. Behaviour on
+# existing DBs is unchanged (Alembic only runs unapplied migrations, and the
+# guards are no-ops when the object does not exist yet).
+import logging
+from alembic import op
+from alembic.operations import Operations
+import sqlalchemy as sa
+
+_ops_log = logging.getLogger("alembic.runtime.idempotent")
+
+_orig_create_table = Operations.create_table
+_orig_add_column = Operations.add_column
+_orig_drop_column = Operations.drop_column
+_orig_create_index = Operations.create_index
+_orig_drop_index = Operations.drop_index
+_orig_alter_column = Operations.alter_column
+
+
+def _insp():
+    return sa.inspect(op.get_bind())
+
+
+def _idempotent_create_table(self, table_name, *args, **kwargs):
+    if _insp().has_table(table_name):
+        _ops_log.warning("create_table skipped (already exists): %s", table_name)
+        return None
+    return _orig_create_table(self, table_name, *args, **kwargs)
+
+
+def _idempotent_add_column(self, table_name, column, *args, **kwargs):
+    insp = _insp()
+    if not insp.has_table(table_name):
+        _ops_log.warning("add_column skipped (missing table): %s.%s", table_name, column.name)
+        return None
+    if any(c["name"] == column.name for c in insp.get_columns(table_name)):
+        _ops_log.warning("add_column skipped (already exists): %s.%s", table_name, column.name)
+        return None
+    return _orig_add_column(self, table_name, column, *args, **kwargs)
+
+
+def _idempotent_drop_column(self, table_name, column_name, *args, **kwargs):
+    insp = _insp()
+    if not insp.has_table(table_name) or not any(
+        c["name"] == column_name for c in insp.get_columns(table_name)
+    ):
+        _ops_log.warning("drop_column skipped (missing): %s.%s", table_name, column_name)
+        return None
+    return _orig_drop_column(self, table_name, column_name, *args, **kwargs)
+
+
+def _idempotent_create_index(self, index_name, table_name, columns, *args, **kwargs):
+    insp = _insp()
+    if not insp.has_table(table_name):
+        _ops_log.warning("create_index skipped (missing table): %s", index_name)
+        return None
+    if insp.has_table(table_name):
+        existing = {i["name"] for i in insp.get_indexes(table_name)}
+        existing |= {uc["name"] for uc in insp.get_unique_constraints(table_name)}
+        if index_name in existing:
+            _ops_log.warning("create_index skipped (already exists): %s", index_name)
+            return None
+        # Some legacy indexes reference columns that no longer exist in the
+        # current schema (e.g. sros.project_id) — skip instead of failing.
+        table_cols = {c["name"] for c in insp.get_columns(table_name)}
+        for col in columns:
+            name = col.name if hasattr(col, "name") else col
+            if name not in table_cols:
+                _ops_log.warning(
+                    "create_index skipped (missing column %s.%s): %s",
+                    table_name, name, index_name,
+                )
+                return None
+    return _orig_create_index(self, index_name, table_name, columns, *args, **kwargs)
+
+
+def _idempotent_drop_index(self, index_name, *args, **kwargs):
+    table_name = kwargs.get("table_name")
+    if table_name is not None:
+        insp = _insp()
+        if insp.has_table(table_name):
+            existing = {i["name"] for i in insp.get_indexes(table_name)}
+            existing |= {uc["name"] for uc in insp.get_unique_constraints(table_name)}
+            if index_name not in existing:
+                _ops_log.warning("drop_index skipped (missing): %s", index_name)
+                return None
+    return _orig_drop_index(self, index_name, *args, **kwargs)
+
+
+def _idempotent_alter_column(self, table_name, column_name, *args, **kwargs):
+    insp = _insp()
+    if not insp.has_table(table_name) or not any(
+        c["name"] == column_name for c in insp.get_columns(table_name)
+    ):
+        _ops_log.warning("alter_column skipped (missing): %s.%s", table_name, column_name)
+        return None
+    return _orig_alter_column(self, table_name, column_name, *args, **kwargs)
+
+
+Operations.create_table = _idempotent_create_table
+Operations.add_column = _idempotent_add_column
+Operations.drop_column = _idempotent_drop_column
+Operations.create_index = _idempotent_create_index
+Operations.drop_index = _idempotent_drop_index
+Operations.alter_column = _idempotent_alter_column
+
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config

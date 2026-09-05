@@ -104,6 +104,7 @@ _agent_status = {
 }
 
 
+@router.get("", response_model=List[AgentInfo])
 @router.get("/", response_model=List[AgentInfo])
 async def list_agents():
     """

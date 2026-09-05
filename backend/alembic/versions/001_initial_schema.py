@@ -26,6 +26,12 @@ def upgrade() -> None:
     if bind.dialect.name == "postgresql":
         op.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
         op.execute('CREATE EXTENSION IF NOT EXISTS "pg_trgm"')
+        # PRODUCTION FIX: Alembic 1.18 creates alembic_version.version_num as
+        # VARCHAR(32), but several revision IDs in this chain are 33-35 chars
+        # (e.g. enable_comprehensive_rls_policies) — a fresh volume would fail
+        # with "value too long for type character varying(32)" when recording
+        # them. Widen the column (the legacy volume uses VARCHAR(64) too).
+        op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)")
     
     # Create users table
     op.create_table('users',

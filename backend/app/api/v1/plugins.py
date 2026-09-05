@@ -45,6 +45,7 @@ class PluginResponse(BaseModel):
     updated_at: Optional[datetime] = None
 
 
+@router.get("", response_model=Dict[str, Any])
 @router.get("/", response_model=Dict[str, Any])
 async def list_plugins(
     status_filter: Optional[str] = None,

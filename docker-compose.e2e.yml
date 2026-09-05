@@ -1,0 +1,24 @@
+# E2E test override — runs the prod-like stack in isolation for Playwright.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.e2e.yml \
+#     --env-file .env.production up -d --build postgresql redis backend frontend
+#
+# Differences from production:
+#   - postgresql uses a SEPARATE volume (postgresql_data_e2e) so E2E tests
+#     never touch real data; init scripts still run (fresh seed of admin).
+#   - frontend exposes host port 3000 so Playwright reaches the Next.js
+#     proxy (rule 8: test via :3000, never :8000 directly).
+#   - nginx is intentionally NOT started — no TLS needed for E2E.
+services:
+  postgresql:
+    volumes:
+      - postgresql_data_e2e:/var/lib/postgresql/data
+      - ./scripts/postgresql-init:/docker-entrypoint-initdb.d
+
+  frontend:
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgresql_data_e2e:
+    driver: local

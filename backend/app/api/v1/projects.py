@@ -54,13 +54,14 @@ async def search_projects(
     return {"projects": results}
 
 
+@router.post("", status_code=status.HTTP_201_CREATED)
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_project(
     project_data: ProjectCreate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
-    """Create new project"""
+    """Create new project (both /projects and /projects/ — rule 7 alias)"""
     project_service = ProjectService(db)
     return await project_service.create_project(
         project_data=project_data,

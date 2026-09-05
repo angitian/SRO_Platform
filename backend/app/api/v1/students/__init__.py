@@ -45,6 +45,7 @@ class StudentResponse(BaseModel):
     created_at: Optional[str] = None
 
 
+@router.post("", response_model=StudentResponse)
 @router.post("/", response_model=StudentResponse)
 async def create_student(
     student: StudentCreate,
@@ -99,6 +100,7 @@ async def create_student(
     }
 
 
+@router.get("", response_model=List[StudentResponse])
 @router.get("/", response_model=List[StudentResponse])
 async def list_students(
     classroom: Optional[str] = None,

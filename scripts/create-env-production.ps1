@@ -1,13 +1,21 @@
 # ============================================================
-# create-env-production.ps1 — Generate .env.production for SRO App V2
+# create-env-production.ps1 - Generate .env.production for SRO App V2
 #
 # Usage (from repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\create-env-production.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\create-env-production.ps1 -Domain e2e.local
 #
 # Creates .env.production from .env.production.example, fills in randomly
-# generated secrets, and prompts for the beta domain. NEVER commit the
-# generated file (it is gitignored).
+# generated secrets, and prompts for the beta domain (or uses -Domain).
+# NEVER commit the generated file (it is gitignored).
+#
+# NOTE: ASCII-only on purpose - Windows PowerShell 5.1 parses .ps1 without
+# BOM as ANSI, and UTF-8 em-dashes (0x94) become smart quotes that break
+# the parser.
 # ============================================================
+param(
+    [string]$Domain = ""
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $example = Join-Path $root ".env.production.example"
@@ -19,14 +27,17 @@ if (-not (Test-Path $example)) {
 }
 
 if (Test-Path $target) {
-    Write-Host ".env.production already exists at $target — leaving it untouched." -ForegroundColor Yellow
+    Write-Host ".env.production already exists at $target - leaving it untouched." -ForegroundColor Yellow
     Write-Host "If you need to regenerate, delete it first."
     exit 0
 }
 
 function New-Secret([int]$bytes = 32) {
+    # RandomNumberGenerator.Fill is .NET Core+ only - use GetBytes for PS 5.1
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $buf = New-Object byte[] $bytes
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($buf)
+    $rng.GetBytes($buf)
+    $rng.Dispose()
     return [Convert]::ToBase64String($buf).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 }
 
@@ -40,7 +51,10 @@ $masterSalt       = New-Secret 16
 $csrfSecret       = New-Secret 32
 $redisPassword    = New-Secret 24
 
-$domain = Read-Host "Beta domain (e.g. beta.kru-platform.com)"
+$domain = $Domain
+if ([string]::IsNullOrWhiteSpace($domain)) {
+    $domain = Read-Host "Beta domain (e.g. beta.kru-platform.com)"
+}
 if ([string]::IsNullOrWhiteSpace($domain)) {
     Write-Error "BETA_DOMAIN is required."
     exit 1
@@ -56,7 +70,7 @@ $content = $content -replace "CSRF_SECRET=.*", "CSRF_SECRET=$csrfSecret"
 $content = $content -replace "REDIS_PASSWORD=.*", "REDIS_PASSWORD=$redisPassword"
 $content = $content -replace "REDIS_URL=.*", "REDIS_URL=redis://:$redisPassword@redis:6379/0"
 
-# Docker compose env_file entries must be simple KEY=VALUE lines — strip any
+# Docker compose env_file entries must be simple KEY=VALUE lines - strip any
 # inline comments and surrounding quotes from the generated file.
 $lines = $content -split "`n" | ForEach-Object {
     $line = $_

@@ -108,7 +108,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
-      COOKIE_SECURE: "true"
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       CSRF_SECRET: ${CSRF_SECRET:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: production
@@ -141,6 +141,9 @@ services:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
         NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
         NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
+        # Baked into next.config rewrites() at build time — the Next.js proxy
+        # must reach the backend container (also used by the E2E stack).
+        BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
     container_name: sro-frontend
     restart: unless-stopped
     env_file:

@@ -4,7 +4,8 @@ import { test, expect } from '@playwright/test';
  * Full Workflow E2E — Login → RBAC → Key → Student Upload → Curriculum → KRU → Analytics
  *
  * Tests the complete user journey across all major system stages.
- * Requires backend running on http://localhost:8000 and frontend on http://localhost:3000.
+ * Requires the Docker E2E stack (or local dev): frontend on http://localhost:3000.
+ * All API calls go through the Next.js proxy (:3000), never direct to :8000 (rule 8).
  */
 
 test.describe('Full Workflow E2E', () => {

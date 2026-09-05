@@ -86,19 +86,26 @@ def upgrade() -> None:
         pass
     
     # GiST indexes for full-text search
-    try:
-        op.execute(
-            "CREATE INDEX idx_documents_content_gist ON documents USING gist(to_tsvector('english', content))"
-        )
-    except Exception:
-        pass
-    
-    try:
-        op.execute(
-            "CREATE INDEX idx_sros_subject_gist ON sros USING gist(to_tsvector('english', subject))"
-        )
-    except Exception:
-        pass
+    # NOTE: raw op.execute DDL bypasses the idempotent guards in env.py, and a
+    # failed statement inside `except: pass` POISONS the whole PostgreSQL
+    # transaction (every later statement fails with InFailedSQLTransactionError).
+    # Each raw statement therefore runs inside its own savepoint.
+    _bind = op.get_bind()
+
+    def _execute_savepointed(sql: str) -> None:
+        try:
+            with _bind.begin_nested():
+                op.execute(sql)
+        except Exception:
+            pass
+
+    _execute_savepointed(
+        "CREATE INDEX idx_documents_content_gist ON documents USING gist(to_tsvector('english', content))"
+    )
+
+    _execute_savepointed(
+        "CREATE INDEX idx_sros_subject_gist ON sros USING gist(to_tsvector('english', subject))"
+    )
     
     # BRIN indexes for large tables (time-series data)
     try:

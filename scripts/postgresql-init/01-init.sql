@@ -5,9 +5,13 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pg_stat_statements";
 
--- Create custom function for connection monitoring
+-- Create custom function for connection monitoring.
+-- NOTE: `datname` is exposed so the postgresql_monitoring view below can
+-- filter by current_database() (the view previously referenced a column the
+-- function never returned - broke every fresh-volume init).
 CREATE OR REPLACE FUNCTION pg_stat_activity()
 RETURNS TABLE(
+    datname name,
     pid integer,
     usename name,
     application_name text,
@@ -18,6 +22,7 @@ RETURNS TABLE(
     query text
 ) AS $$
     SELECT
+        pg_stat_activity.datname,
         pg_stat_activity.pid,
         pg_stat_activity.usename,
         pg_stat_activity.application_name,
@@ -30,8 +35,14 @@ RETURNS TABLE(
     WHERE pg_stat_activity.datname = current_database()
 $$ LANGUAGE SQL SECURITY DEFINER;
 
--- Grant necessary permissions
-GRANT EXECUTE ON FUNCTION pg_stat_activity() TO postgres;
+-- Grant necessary permissions (guard: the 'postgres' role does not exist when
+-- POSTGRES_USER is customized, e.g. sro_user on a fresh volume)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION pg_stat_activity() TO postgres';
+    END IF;
+END $$;
 
 -- Create monitoring view
 CREATE OR REPLACE VIEW postgresql_monitoring AS
