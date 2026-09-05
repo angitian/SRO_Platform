@@ -8,6 +8,10 @@
 
 แผนเวอร์ชันถัดไป (ตารางสอน / เอกสารคำสั่ง / โครงการครู + KRU Suite dual-mode) อยู่ที่ **[v2/README.md](./v2/README.md)** — รวมแผนแม่, แผนฟีเจอร์, checklist กติกา และแผนเดิมที่ย้ายไปไว้ใน `docs/v2/plans/`
 
+## 🔧 หลัง Deploy (Beta 1.3 → 1.5)
+
+รายการสิ่งที่ต้องปรับหลังเปิด closed beta (security P0: tenant isolation / RLS / LLM validation, E2E fixes, operations) อยู่ที่ **[1.5/README.md](./1.5/README.md)** — แผนหลักใน **[1.5/POST_DEPLOY_ACTION_PLAN.md](./1.5/POST_DEPLOY_ACTION_PLAN.md)**
+
 ## �📚 Documentation Structure
 
 ### Phase 1: Foundation & Core Infrastructure ✅ COMPLETED
