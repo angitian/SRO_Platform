@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional, Dict, Any
 
+from app.core.audit_sanitize import sanitize_log_payload
+
 logger = logging.getLogger("audit")
 
 
@@ -71,7 +73,8 @@ def audit_log(
         "success": success,
         "ip_address": ip_address,
         "user_agent": user_agent,
-        "details": details or {},
+        # Sanitize details so secrets/PII never reach the structured logger.
+        "details": sanitize_log_payload(details or {}),
     }
 
     # Never log raw secrets/tokens/passwords — only metadata

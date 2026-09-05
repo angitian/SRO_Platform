@@ -47,12 +47,14 @@ DOCX_PARSER_VERSION = "docx-parser-v1.0.0"
 # Regex patterns (kept in sync with the POC) ─────────────────────────────────
 PART_RE = re.compile(r"^\s*(?:Part\s*\d+|ตอนที่\s*\d+)", re.IGNORECASE)
 QUESTION_NUM_RE = re.compile(r"^(?:ข้อ\s*|Question\s*)?(\d+)[\.\)\:]\s*(.*)", re.IGNORECASE)
-LETTER_PREFIX_RE = re.compile(r"^\(?([a-z1-9ก-งA-Z])[\.\)\:]\s*(.*)", re.IGNORECASE)
+LETTER_PREFIX_RE = re.compile(r"^\(?([a-z1-9ก-งA-Z])\s*[\.\)\:]\s*(.*)", re.IGNORECASE)
 FILL_BLANK_RE = re.compile(r"…|\.{3,}|_{3,}|\u2026")
 ONLY_DOTS_RE = re.compile(r"^[\s\.\…\_\-\u2026]+$")
 
 # Inline option splitter: "a. foo b. bar" → ["a. foo", "b. bar"]
-INLINE_OPTION_RE = re.compile(r"(?:^|\s+|\t+)(\(?([a-dA-Dก-ง1-4])[\.\)\:]\s*)")
+# P14: allow optional whitespace before the separator so "b .How much" parses
+# as an option (was previously promoted to a pseudo-question).
+INLINE_OPTION_RE = re.compile(r"(?:^|\s+|\t+)(\(?([a-dA-Dก-ง1-4])\s*[\.\)\:]\s*)")
 
 # Instruction-like header lines (improved over POC default fallback)
 INSTRUCTION_RE = re.compile(
@@ -107,6 +109,29 @@ LESSON_PLAN_SECTION_PATTERNS: Dict[str, List[re.Pattern]] = {
         r"(ความต่าง|differences|adaptation|modification)[:\s]*",
     )],
 }
+
+
+def _asset_src(src: str) -> Optional[str]:
+    """Classify an ``<img src>`` value as an asset we should attach to a
+    question.
+
+    Returns the src unchanged when it is:
+    - a ``data:image/...;base64,...`` URI (default mammoth handler), or
+    - a relative path under ``uploads/images/`` (the Pillow-optimizing
+      handler from ``image_assets.build_optimized_image_handler``), or
+    - any other non-empty relative path that is not an external http(s) URL.
+
+    Returns None for external http(s)/ftp URLs and empty strings so they are
+    not mistakenly recorded as owned assets.
+    """
+    if not src:
+        return None
+    if src.startswith("data:image"):
+        return src
+    if src.startswith(("http://", "https://", "ftp://", "//")):
+        return None
+    # Relative path (e.g. ``uploads/images/<doc>-<hash>.webp``) — owned asset.
+    return src
 
 
 # ── 1. DOCX → HTML ──────────────────────────────────────────────────────────
@@ -238,14 +263,21 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
             parts.append(current_part)
         current_part = None
 
-    def _img_base64(node) -> Optional[str]:
+    def _img_src(node) -> Optional[str]:
+        """Return the image ``src`` for a node, or None.
+
+        Accepts both ``data:image/...;base64,...`` URIs (default mammoth
+        handler) and ``uploads/images/...`` paths (the Pillow-optimizing
+        handler from ``image_assets.build_optimized_image_handler``).
+        External http(s) URLs are ignored — they are not assets we own.
+        """
         if node.name == "img":
             src = node.get("src") or ""
-            return src if src.startswith("data:image") else None
+            return _asset_src(src)
         img = node.find("img")
         if img is not None:
             src = img.get("src") or ""
-            return src if src.startswith("data:image") else None
+            return _asset_src(src)
         return None
 
     for el in blocks:
@@ -264,7 +296,7 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
                 current_part["context_table"] = rows
             continue
 
-        b64 = _img_base64(el)
+        img_src = _img_src(el)
 
         # Header phase: collect title/instructions until first part/question
         if is_header_phase:
@@ -278,7 +310,7 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
                     if instr_lines:
                         instructions = " ".join(instr_lines)
             else:
-                if b64 and not text and not header_texts:
+                if img_src and not text and not header_texts:
                     # leading logo before any text → skip
                     continue
                 if text:
@@ -286,13 +318,13 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
                     continue
 
         # Image-only block
-        if b64 and not text:
+        if img_src and not text:
             _ensure_part()
             if current_question:
                 if not current_question.get("images"):
                     current_question["images"] = []
-                if b64 not in current_question["images"]:
-                    current_question["images"].append(b64)
+                if img_src not in current_question["images"]:
+                    current_question["images"].append(img_src)
                 current_question["has_image"] = True
                 current_question["image_base64"] = current_question["images"][0]
                 continue
@@ -301,14 +333,14 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
             current_question = {
                 "no": global_q, "part_q_no": part_q, "global_q": global_q,
                 "question": "[รูปภาพประกอบข้อสอบ]",
-                "has_image": True, "image_base64": b64, "images": [b64], "options": [],
+                "has_image": True, "image_base64": img_src, "images": [img_src], "options": [],
             }
             global_q += 1
             part_q += 1
             _push_question()
             continue
 
-        if not text and not b64:
+        if not text and not img_src:
             continue
 
         # Part header
@@ -359,8 +391,8 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
             part_q = cur_q_no + 1
             current_question = {
                 "no": global_q, "part_q_no": cur_q_no, "global_q": global_q,
-                "question": q_text, "has_image": bool(b64),
-                "image_base64": b64, "images": [b64] if b64 else [],
+                "question": q_text, "has_image": bool(img_src),
+                "image_base64": img_src, "images": [img_src] if img_src else [],
                 "options": extracted_opts,
             }
             global_q += 1
@@ -370,29 +402,46 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
         if l_match or el.name == "li":
             is_header_phase = False
             _ensure_part()
-            if (is_fill and "Which sentence" not in (current_question or {}).get("question", "")) or current_question is None:
+            # P14: a letter-prefixed line (a./b./c./d.) is ALWAYS an option,
+            # even when it contains "?" (dialogue MC like "a. Blue whale?").
+            # Only <li> without a letter prefix and with fill-blank markers
+            # (Part 3 fill-in-the-blank) becomes a new question.
+            is_letter_prefixed = l_match is not None
+            is_li_fill = el.name == "li" and not is_letter_prefixed and is_fill
+            if current_question is None or is_li_fill:
                 _push_question()
                 current_question = {
                     "no": global_q, "part_q_no": part_q, "global_q": global_q,
-                    "question": text, "has_image": bool(b64),
-                    "image_base64": b64, "images": [b64] if b64 else [], "options": [],
+                    "question": text, "has_image": bool(img_src),
+                    "image_base64": img_src, "images": [img_src] if img_src else [], "options": [],
                 }
                 global_q += 1
                 part_q += 1
                 continue
             # otherwise: option for current question
+            # P14: strip dialogue labels (A: / B:) from option text — these
+            # belong in the question stem, not as option prefixes. The label
+            # is appended to the stem so no context is lost.
+            DIALOGUE_LABEL_RE = re.compile(r"^([A-Za-zก-ฮ])\s*:\s*(.*)")
             for part in _split_inline_options(text):
+                dl = DIALOGUE_LABEL_RE.match(part)
+                if dl:
+                    # Dialogue label: append speaker turn to the stem, not as option
+                    label, rest = dl.group(1), dl.group(2)
+                    if rest and rest not in current_question["question"]:
+                        current_question["question"] += f" {label}: {rest}"
+                    continue
                 if LETTER_PREFIX_RE.match(part) or el.name == "li":
                     current_question["options"].append(part)
                 elif part not in current_question["question"]:
                     current_question["question"] += " " + part
-            if b64 and not current_question.get("has_image"):
+            if img_src and not current_question.get("has_image"):
                 current_question["has_image"] = True
-                current_question["image_base64"] = b64
+                current_question["image_base64"] = img_src
                 if not current_question.get("images"):
                     current_question["images"] = []
-                if b64 not in current_question["images"]:
-                    current_question["images"].append(b64)
+                if img_src not in current_question["images"]:
+                    current_question["images"].append(img_src)
             continue
 
         # Header phase leftover
@@ -400,21 +449,21 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
             if text:
                 header_texts.append(text)
         elif current_question:
-            if b64 and not current_question.get("has_image"):
+            if img_src and not current_question.get("has_image"):
                 current_question["has_image"] = True
-                current_question["image_base64"] = b64
+                current_question["image_base64"] = img_src
                 if not current_question.get("images"):
                     current_question["images"] = []
-                if b64 not in current_question["images"]:
-                    current_question["images"].append(b64)
+                if img_src not in current_question["images"]:
+                    current_question["images"].append(img_src)
             elif text:
                 if is_fill and text not in current_question["question"]:
                     if current_question["options"] or len(current_question["question"]) > 80:
                         _push_question()
                         current_question = {
                             "no": global_q, "part_q_no": part_q, "global_q": global_q,
-                            "question": text, "has_image": bool(b64),
-                            "image_base64": b64, "images": [b64] if b64 else [], "options": [],
+                            "question": text, "has_image": bool(img_src),
+                            "image_base64": img_src, "images": [img_src] if img_src else [], "options": [],
                         }
                         global_q += 1
                         part_q += 1

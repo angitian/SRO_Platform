@@ -493,9 +493,15 @@ export const kruApi = {
     postgresApi.delete(`kru/academic-contexts/${id}`),
 
   // ── Students (encrypted) ──
+  // Send ``classroom_id`` for UUID values (resolved precisely to that
+  // classroom) and ``classroom_name`` for legacy name tokens (e.g. "ป.2/1"
+  // or academic-context UUIDs that don't match a Classroom row, which the
+  // backend resolves via name and falls back to all-teacher students).
   getStudentsByClassroom: (classroomNameOrId: string) =>
     postgresApi.get('kru/students', {
-      params: { classroom_name: classroomNameOrId },
+      params: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(classroomNameOrId)
+        ? { classroom_id: classroomNameOrId }
+        : { classroom_name: classroomNameOrId },
     }),
 
   updateStudent: (id: string, payload: { encrypted_name?: string; encrypted_student_id?: string }) =>
@@ -689,8 +695,8 @@ export const kruApi = {
 
   previewScores: (
     file: File,
-    classroomId?: string,
     encryptionKey: string,
+    classroomId?: string,
     assessmentId?: string,
     examBatchId?: string,
   ) => {
@@ -726,9 +732,9 @@ export const kruApi = {
 
   uploadScores: (
     file: File,
-    classroomId?: string,
     encryptionKey: string,
     overrides?: Record<string, string>,
+    classroomId?: string,
     assessmentId?: string,
     academicYear?: string,
     examBatchId?: string,

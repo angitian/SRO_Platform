@@ -36,6 +36,8 @@ from app.services.score_extractor import (
     clean_name,
     _resolve_key_for_student,
 )
+from app.services.llm.usage import record_llm_usage, LLMCallTimer
+from app.services.file_activity import record_file_activity
 from app.services.score_analytics import (
     run_full_analytics,
     generate_excel_report,
@@ -532,6 +534,23 @@ async def download_score_template(
             "has_per_item_columns": bool(assessment_items),
         },
     )
+    # Persist file activity (template download)
+    try:
+        await record_file_activity(
+            db,
+            user_id=current_user.id,
+            action="template_download",
+            classroom_id=classroom_id,
+            row_count=len(roster_rows),
+            file_size=len(file_bytes),
+            details={
+                "exam_batch_id": resolved_exam_batch_id,
+                "document_id": document_id,
+            },
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.warning("FileActivityLog (template_download) failed (non-fatal): %s", exc)
 
     safe_classroom = (classroom_name or classroom_id[:8]).replace("/", "-")
     safe_exam = (exam_source_filename or "").replace("/", "-").replace("\\", "-")
@@ -808,6 +827,26 @@ async def upload_scores(
     db.add(report)
     await db.commit()
 
+    # Persist file activity (score save)
+    try:
+        await record_file_activity(
+            db,
+            user_id=current_user.id,
+            action="score_save",
+            classroom_id=classroom_id,
+            filename=file.filename if file else None,
+            row_count=saved_count,
+            file_size=file.size if file else None,
+            details={
+                "report_card_id": str(report.id),
+                "assessment_type": assessment_type,
+                "exam_batch_id": exam_batch_id,
+            },
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.warning("FileActivityLog (score_save) failed (non-fatal): %s", exc)
+
     return {
         "saved_count": saved_count,
         "report_card_id": str(report.id),
@@ -1049,6 +1088,19 @@ async def download_report_card(
             exam_title=exam_title,
             ai_diagnostic=ai_diagnostic if include_ai else None,
         )
+        # Persist file activity (report export)
+        try:
+            await record_file_activity(
+                db,
+                user_id=current_user.id,
+                action="report_export",
+                filename=f"score_report_{safe_id}.xlsx",
+                file_size=len(file_bytes),
+                details={"format": "excel", "report_id": str(report.id)},
+            )
+            await db.commit()
+        except Exception as exc:
+            logger.warning("FileActivityLog (report_export) failed (non-fatal): %s", exc)
         return StreamingResponse(
             iter([file_bytes]),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1141,6 +1193,22 @@ async def generate_ai_diagnostic_endpoint(
     # Cache result in DB
     report.ai_diagnostic_json = diagnostic
     await db.commit()
+
+    # Persist LLM usage telemetry for the diagnostic call
+    try:
+        usage_meta = diagnostic.get("usage_metadata", {}) if isinstance(diagnostic, dict) else {}
+        await record_llm_usage(
+            db,
+            user_id=current_user.id,
+            task_type="ai_diagnostic",
+            provider="gemini",
+            model=settings.gemini_model,
+            usage_meta=usage_meta,
+            success=True,
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.warning("AI diagnostic usage log failed (non-fatal): %s", exc)
 
     return diagnostic
 
@@ -1328,18 +1396,49 @@ async def generate_ai_narrative(
     )
 
     try:
-        narrative_text = await provider.chat(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            timeout=60.0,
-            max_output_tokens=2048,
-            temperature=0.4,
-        )
+        with LLMCallTimer() as nar_timer:
+            narrative_text = await provider.chat(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                timeout=60.0,
+                max_output_tokens=2048,
+                temperature=0.4,
+            )
     except Exception as e:
         logger.error("AI narrative generation failed: %s", str(e), exc_info=True)
+        # Persist failed-call telemetry (non-fatal)
+        try:
+            await record_llm_usage(
+                db,
+                user_id=current_user.id,
+                task_type="ai_narrative_generation",
+                provider="gemini",
+                model=settings.gemini_model,
+                latency_ms=nar_timer.latency_ms if 'nar_timer' in dir() else None,
+                success=False,
+                error_message=str(e),
+            )
+            await db.commit()
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=f"AI narrative generation failed: {str(e)}")
+
+    # Persist successful LLM call telemetry
+    try:
+        await record_llm_usage(
+            db,
+            user_id=current_user.id,
+            task_type="ai_narrative_generation",
+            provider="gemini",
+            model=settings.gemini_model,
+            usage_meta=getattr(provider, "last_usage_metadata", {}),
+            latency_ms=nar_timer.latency_ms,
+            success=True,
+        )
+    except Exception as exc:
+        logger.warning("AI narrative usage log failed (non-fatal): %s", exc)
 
     # Anonymize and store via ai_narrative_dataset
     def _anonymize(text: str) -> str:

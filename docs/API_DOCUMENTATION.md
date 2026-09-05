@@ -324,11 +324,16 @@ Authorization: Bearer <access-token>
 
 ### RBAC Endpoints
 
-#### Get All Users (Admin Only)
+#### Get All Users (Admin / School Admin — scoped read-only)
 ```http
 GET /api/v1/admin/users
 Authorization: Bearer <access-token>
 ```
+
+**Roles:** `admin` sees all non-deleted users. `school_admin` sees only users
+in their own school (scoped via `_resolve_school_filter`; if no Teacher profile,
+returns `[]` to prevent leaking other schools' users). Mutations (create/edit/
+delete/role) remain admin-only.
 
 **Response:**
 ```json
@@ -338,7 +343,8 @@ Authorization: Bearer <access-token>
       "id": "uuid",
       "email": "user@example.com",
       "role": "teacher",
-      "school_id": "uuid"
+      "school_id": "uuid",
+      "school_name": "School Name"
     }
   ]
 }
@@ -354,6 +360,34 @@ Authorization: Bearer <access-token>
   "role": "admin|school_admin|teacher|viewer"
 }
 ```
+
+#### Admin Overview (Admin/School Admin)
+```http
+GET /api/v1/admin/overview?days=30
+Authorization: Bearer <access-token>
+```
+Returns KPI cards (users, schools, classrooms, LLM requests/cost/tokens, files, queue) + attention list (inactive users, failed files/LLM/logins). `school_admin` is scoped to their own school.
+
+#### LLM Usage Time-Series (Admin/School Admin)
+```http
+GET /api/v1/admin/usage/time-series?days=30
+Authorization: Bearer <access-token>
+```
+Returns `[{date, requests, tokens_in, tokens_out, total_tokens, cost_thb, success, failed}]` grouped by **Asia/Bangkok** local date (via `_local_date_expr` — naive UTC grouping would shift the 00:00–07:00 ICT bucket into the previous day).
+
+#### File Activity Summary (Admin/School Admin)
+```http
+GET /api/v1/admin/usage/file-activity-summary?days=30
+Authorization: Bearer <access-token>
+```
+Returns `by_date: [{date, action, count}]` and `by_action: [{action, count}]` for Bar + Donut charts.
+
+#### Auth Audit Summary (Admin/School Admin)
+```http
+GET /api/v1/admin/usage/auth-audit-summary?days=30
+Authorization: Bearer <access-token>
+```
+Returns `by_date: [{date, success_count, failed_count}]` and `by_event: [{event, success, failed, total}]` for Line + Donut charts.
 
 #### Create Teacher-Classroom Assignment
 ```http

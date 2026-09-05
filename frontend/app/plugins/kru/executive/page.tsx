@@ -36,7 +36,7 @@ interface LLMUsage {
   totalRequests: number;
   totalTokens: number;
   totalCostThb: number;
-  byTaskType: Record<string, { requests: number; tokens: number; costUsd: number }>;
+  byTaskType: Record<string, { requests: number; tokens: number; cost_usd: number }>;
 }
 
 interface OBECAlignmentRow {
@@ -245,7 +245,7 @@ export default function ExecutiveDashboardPage() {
                           <td className="p-3 font-medium text-foreground">{task}</td>
                           <td className="p-3 text-right text-foreground">{data.requests.toLocaleString()}</td>
                           <td className="p-3 text-right text-foreground">{data.tokens.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">${data.costUsd.toFixed(2)}</td>
+                          <td className="p-3 text-right text-foreground">${data.cost_usd.toFixed(2)}</td>
                         </tr>
                       ))}
                     </tbody>

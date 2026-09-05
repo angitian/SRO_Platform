@@ -149,7 +149,16 @@
     "uploadExam": "อัพโหลดข้อสอบ",
     "answerKey": "บันทึกเฉลย",
     "uploadScore": "อัพโหลดคะแนนสอบ",
-    "termAnalysis": "วิเคราะห์สรุปผลรายเทอม"
+    "termAnalysis": "วิเคราะห์สรุปผลรายเทอม",
+    "downloadTemplate": "ดาวน์โหลดแบบฟอร์ม (Excel)",
+    "templateGenerating": "กำลังสร้างแบบฟอร์ม...",
+    "templateEmptyClassroom": "ห้องเรียนนี้ยังไม่มีนักเรียนในระบบ กรุณาเพิ่มนักเรียนก่อนดาวน์โหลดแบบฟอร์ม",
+    "templateNeedClassroom": "กรุณาเลือกห้องเรียนก่อนดาวน์โหลดแบบฟอร์ม",
+    "templateNeedKey": "ไม่พบ encryption key กรุณานำเข้า key ก่อนดาวน์โหลดแบบฟอร์ม",
+    "templateSuccess": "ดาวน์โหลดแบบฟอร์มสำเร็จ กรอกคะแนนแล้วอัปโหลดไฟล์นี้กลับเข้าระบบ",
+    "templateError": "ดาวน์โหลดแบบฟอร์มไม่สำเร็จ",
+    "matchFullConfirm": "จับคู่ครบ 100% — ยืนยันเพื่อบันทึก",
+    "matchFullReviewLink": "ตรวจสอบการจับคู่อีกครั้ง"
   },
   "obec": {
     "alignmentMatrix": "OBEC Alignment รายกลุ่มสาระ",

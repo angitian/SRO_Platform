@@ -9,6 +9,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { EmptyChartPlaceholder } from "@/components/admin/EmptyChartPlaceholder";
 
 export interface PieChartProps {
   data: {
@@ -17,14 +18,22 @@ export interface PieChartProps {
     color: string;
   }[];
   height?: number;
+  emptyMessage?: string;
 }
 
-export function PieChart({ data, height = 300 }: PieChartProps) {
+export function PieChart({ data, height = 300, emptyMessage }: PieChartProps) {
+  // Empty-state guard — fixed-height placeholder prevents CLS.
+  // Also covers the all-zero case (no slice to render) by filtering first.
+  const nonZero = (data || []).filter((d) => d.value > 0);
+  if (nonZero.length === 0) {
+    return <EmptyChartPlaceholder height={height} message={emptyMessage} />;
+  }
+
   return (
     <ResponsiveContainer width="100%" height={height}>
       <RechartsPieChart>
         <Pie
-          data={data}
+          data={nonZero}
           cx="50%"
           cy="50%"
           labelLine={false}
@@ -33,7 +42,7 @@ export function PieChart({ data, height = 300 }: PieChartProps) {
           fill="#8884d8"
           dataKey="value"
         >
-          {data.map((entry, index) => (
+          {nonZero.map((entry, index) => (
             <Cell key={`cell-${index}`} fill={entry.color} />
           ))}
         </Pie>

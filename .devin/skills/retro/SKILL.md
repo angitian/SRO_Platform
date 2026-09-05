@@ -101,6 +101,12 @@ Identify concrete inputs for the next `version-roadmap` session:
 - Rules to add to `.agents/AGENTS.md` if a new pattern was learned.
 - Documentation gaps discovered.
 
+## Step 6 — Persist Decisions as ADRs (rules 11–12)
+
+- Every architectural decision or hard-won lesson from this version gets a record in `docs/adr/` (copy the template from `docs/adr/README.md`, e.g. `ADR-00XX-<slug>.md`), unless an equivalent ADR already covers it.
+- If new giant files (>600 lines) appeared during the version, note them for the watchlist; run `python scripts/gen_codebase_map.py` if `docs/CODEBASE_MAP.md` stats are stale.
+- Bugs whose lesson is a durable rule → add to `.agents/AGENTS.md` (reactive pattern) AND consider an ADR when it is a design decision.
+
 ## Output
 
 Produce a Markdown retro report:
@@ -108,6 +114,7 @@ Produce a Markdown retro report:
 2. **Breakage Log** — table of incidents with root causes.
 3. **Learnings** — the eight questions answered.
 4. **Memory File Update** — confirmation that `.devin/RETRO_LOG.md` was appended.
-5. **Feed-Forward Items** — list for the next `version-roadmap`.
+5. **ADR / Rule Updates** — list of ADRs written and AGENTS.md rules added.
+6. **Feed-Forward Items** — list for the next `version-roadmap`.
 
 Keep it honest. A retro that says "everything went well" is useless. If nothing broke, ask whether the team is testing deeply enough.

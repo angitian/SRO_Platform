@@ -152,3 +152,29 @@ obec/*.txt
 _login.json
 client_secret_*.json
 
+# TLS certificates / private keys (never commit)
+*.pem
+*.key
+frontend/ssl/
+
+# DB backups (incl. underscore variants like test.db.bak_20260829)
+*.db.bak*
+backend/test_backup_*.db
+
+# Dev scratch / diagnostics (never commit)
+_commit_*.txt
+scripts/db_diag_*
+scripts/db_diag_out*.txt
+scripts/check_*.py
+scripts/repair_*.py
+scripts/repair_*.txt
+scripts/*_verify.py
+scripts/find_*.py
+scripts/list_users.py
+scripts/lp_cols.txt
+scripts/test_asset_endpoint.py
+scripts/recreate_exam_docx.py
+scripts/kill-port-8000.ps1
+
+
+scripts/verify_recreated.py

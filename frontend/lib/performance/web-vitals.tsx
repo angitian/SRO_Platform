@@ -32,6 +32,7 @@ export function WebVitalsReporter() {
       const lcpObserver = new PerformanceObserver((list) => {
         const entries = list.getEntries();
         const lastEntry = entries[entries.length - 1];
+        if (!lastEntry) return;
         reportWebVital({
           name: "LCP",
           value: lastEntry.startTime,

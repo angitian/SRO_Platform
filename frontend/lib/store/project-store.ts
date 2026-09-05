@@ -35,7 +35,7 @@ export const useProjectStore = create<ProjectState>()(
         set({ isLoading: true, error: null });
         try {
           const { projectsApi } = await import("../api/projects");
-          const projects = await projectsApi.list(get().filter);
+          const projects = (await projectsApi.list(get().filter)) as Project[];
           set({ projects, isLoading: false });
         } catch (error: any) {
           set({

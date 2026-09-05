@@ -19,7 +19,7 @@ Invoke this skill whenever a change touches student data, encryption, consent, k
 Read these before any change:
 - `.agents/AGENTS.md` — rules 3 (Zero-Knowledge Student), 4 (Soft Delete & Scope Isolation), 6 (Zero-Data-Loss Migration)
 - `docs/DATA_RETENTION_POLICY.md`
-- `docs/plans/STUDENT_ANONYMIZATION_PDPA_PLAN.md`
+- `docs/v2/plans/STUDENT_ANONYMIZATION_PDPA_PLAN.md`
 - `CTO_Consulting_Security_PDPA_Cryptographic_Flow.txt`
 - `docs/KEY_RECOVERY.md`
 
@@ -38,7 +38,7 @@ Read these before any change:
 
 ### 3. Consent Tracking
 - `teacher_consents` (and the duplicate `teacher-consents` API dir — confirm which is canonical before touching) tracks teacher consent for data processing.
-- Any new data collection from students requires a consent flow. Check `docs/plans/STUDENT_ANONYMIZATION_PDPA_PLAN.md` for the established pattern.
+- Any new data collection from students requires a consent flow. Check `docs/v2/plans/STUDENT_ANONYMIZATION_PDPA_PLAN.md` for the established pattern.
 
 ### 4. Soft Delete & Scope Isolation
 - Always filter queries with `is_active == True` and scope by `teacher_id` or `school_id` where applicable (AGENTS.md rule 4).
@@ -51,7 +51,7 @@ Read these before any change:
 
 ### 6. Audit Logging
 - `backend/app/core/audit.py` provides the audit infrastructure. Any change that reads or writes student data must emit an audit event.
-- `access_audit_logs` table (per `docs/plans/RBAC_SCHOOL_MODE_PLAN.md`) records RBAC access decisions.
+- `access_audit_logs` table (per `docs/v2/plans/RBAC_SCHOOL_MODE_PLAN.md`) records RBAC access decisions.
 
 ### 7. UUID Format Consistency (data integrity for PDPA joins)
 - SQLite stores UUIDs as strings; some tables use 36-char (hyphenated), others 32-char (hex). Always query with both formats (AGENTS.md rule 9):

@@ -1,0 +1,80 @@
+# Docker build context exclusions — SRO App V2
+# Prevents dev data, secrets, and heavyweight dirs from being baked into images.
+
+# Backend runtime state
+backend/venv/
+backend/uploads/
+backend/logs/
+backend/backups/
+backend/data/
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+backend/*.db.bak.*
+backend/test_backup_*.db
+backend/test.db*
+backend/*.log
+backend/*.txt
+
+# Dev/debug scripts that must not ship in the image
+backend/check_*.py
+backend/fix_*.py
+backend/delete_*.py
+backend/recreate_*.py
+backend/import_*.py
+backend/pytest.ini
+backend/test_*.py
+
+# Environment files (secrets)
+.env
+.env.production
+.env.*
+!.env.production.example
+!.env.example
+backend/.env
+frontend/.env
+frontend/.env.production
+frontend/.env.local
+
+# TLS certs / keys
+*.pem
+*.key
+frontend/ssl/
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Git
+.git
+.gitignore
+.github
+
+# Next.js build output
+frontend/.next/
+frontend/out/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Dev data & POC dirs
+master bp/
+sro exam/
+poc_exam_parser/
+poc_output/
+obec/backup/
+demo/
+frontend-mockup/
+test-results/
+.benchmarks/
+
+# Local credentials (Google OAuth etc.)
+client_secret_*.json
+_login.json
+
+# Misc
+logs/
+*.log
+tmp/
+temp/

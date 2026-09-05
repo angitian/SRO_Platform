@@ -1,10 +1,12 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 
 export interface ExamQuestionCardProps {
   item: any;
   idx: number;
+  /** Document id used to build image asset URLs (P13-followup). */
+  documentId?: string;
   updateItem: (idx: number, field: string, val: any) => void;
   setEditedItems: React.Dispatch<React.SetStateAction<any[]>>;
   duplicateQuestion: (idx: number) => void;
@@ -14,10 +16,28 @@ export interface ExamQuestionCardProps {
   detailCoverage: any;
 }
 
+/**
+ * Build a proxied image URL for an asset path returned by the backend.
+ *
+ * Backend stores paths like ``uploads/images/<doc8>-<hash12>.webp``; the
+ * frontend serves them through the Next.js proxy at
+ * ``/api/v1/kru/documents/<docId>/assets/<basename>`` so cookie auth + CSP
+ * ``img-src 'self'`` work without any special handling.
+ */
+function buildAssetUrl(documentId: string | undefined, rawPath: string): string | null {
+  if (!documentId || !rawPath) return null;
+  // Extract basename defensively (handles both forward slashes and Windows
+  // backslashes that may sneak in from the backend).
+  const basename = rawPath.split(/[\\/]/).pop();
+  if (!basename) return null;
+  return `/api/v1/kru/documents/${documentId}/assets/${basename}`;
+}
+
 export function ExamQuestionCard(props: ExamQuestionCardProps) {
   const {
     item,
     idx,
+    documentId,
     updateItem,
     setEditedItems,
     duplicateQuestion,
@@ -26,6 +46,22 @@ export function ExamQuestionCard(props: ExamQuestionCardProps) {
     detailMicroSkills,
     detailCoverage,
   } = props;
+
+  // P13-followup: collect all image URLs for this item (parent_image_url +
+  // images[]). Dedup while preserving order.
+  const imageUrls: string[] = (() => {
+    const raws: string[] = [];
+    if (Array.isArray(item.images)) raws.push(...item.images);
+    if (item.parent_image_url) raws.push(item.parent_image_url);
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    for (const r of raws) {
+      const u = buildAssetUrl(documentId, r);
+      if (u && !seen.has(u)) { seen.add(u); urls.push(u); }
+    }
+    return urls;
+  })();
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const qType = (item.question_type || "").toLowerCase();
   const typeBadgeClass =
@@ -59,12 +95,23 @@ export function ExamQuestionCard(props: ExamQuestionCardProps) {
             <span className={`px-2 py-0.5 rounded text-xs font-medium ${typeBadgeClass}`}>
               {typeLabel}
             </span>
-            <span
-              className="text-xs text-muted-foreground flex items-center gap-1 cursor-not-allowed"
-              title="อยู่ระหว่างพัฒนา"
-            >
-              🖼️ ดูภาพต้นฉบับ (อยู่ระหว่างพัฒนา)
-            </span>
+            {/* P13-followup: real image thumbnails (replaces the placeholder). */}
+            {imageUrls.length > 0 ? (
+              <span
+                className="text-xs text-indigo-600 dark:text-indigo-400 flex items-center gap-1 cursor-pointer hover:underline"
+                title="ดูภาพต้นฉบับ"
+                onClick={() => setLightboxOpen(true)}
+              >
+                🖼️ ดูภาพต้นฉบับ ({imageUrls.length})
+              </span>
+            ) : (
+              <span
+                className="text-xs text-muted-foreground flex items-center gap-1 opacity-50"
+                title="ไม่มีรูปประกอบสำหรับข้อนี้"
+              >
+                🖼️ ไม่มีรูป
+              </span>
+            )}
             {/* Duplicate */}
             <button
               onClick={() => duplicateQuestion(idx)}
@@ -99,6 +146,28 @@ export function ExamQuestionCard(props: ExamQuestionCardProps) {
               placeholder="โจทย์คำถาม"
               rows={3}
             />
+            {/* P13-followup: image thumbnails from the original DOCX. */}
+            {imageUrls.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {imageUrls.map((url, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => setLightboxOpen(true)}
+                    className="relative w-20 h-20 rounded-lg overflow-hidden border border-border hover:border-indigo-400 transition-colors"
+                    title="คลิกเพื่อดูภาพใหญ่"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={url}
+                      alt={`ภาพประกอบข้อ ${idx + 1}-${i + 1}`}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
             {((item.question_type || "").toLowerCase() === "multiple_choice" || (item.question_type || "").toLowerCase() === "true_false") && item.choices && typeof item.choices === "object" && Object.keys(item.choices).length > 0 && (
               <div className="space-y-1">
                 {Object.entries(item.choices).map(([key, val]) => (
@@ -282,6 +351,43 @@ export function ExamQuestionCard(props: ExamQuestionCardProps) {
           แทรกข้อต่อจากข้อ {idx + 1}
         </button>
       </div>
+
+      {/* P13-followup: image lightbox */}
+      {lightboxOpen && imageUrls.length > 0 && (
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <div
+            className="bg-card rounded-2xl shadow-2xl w-full max-w-3xl mx-4 max-h-[90vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-border flex items-center justify-between">
+              <h3 className="text-sm font-bold text-foreground">
+                🖼️ ภาพต้นฉบับข้อ {idx + 1}
+              </h3>
+              <button
+                onClick={() => setLightboxOpen(false)}
+                className="text-muted-foreground hover:text-foreground"
+                aria-label="ปิด"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 overflow-auto flex flex-wrap gap-4 justify-center">
+              {imageUrls.map((url, i) => (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  key={i}
+                  src={url}
+                  alt={`ภาพประกอบข้อ ${idx + 1}-${i + 1}`}
+                  className="max-w-full max-h-[70vh] rounded-lg border border-border object-contain"
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

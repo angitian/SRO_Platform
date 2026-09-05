@@ -64,6 +64,11 @@ Ask the user (or infer from the request) for:
 - Frontend: which tests in `frontend/__tests__/` or `frontend/e2e/`?
 - Integration: must the test go through the Next.js proxy (`:3000`), not direct backend (`:8000`) — AGENTS.md rule 8.
 
+### 8. Codebase Map & Docs Alignment (rules 11–12)
+- Does the change create/move a module or change a feature's main files? If yes, note the required update to `docs/CODEBASE_MAP.md` (§3 module table, §4 feature→file index).
+- Does the touched module have a `README.md`? If not, one must be created during implementation.
+- Is this an architectural decision (structure/contract/data)? If yes, an ADR must be written — see output item 9.
+
 ## Output
 
 Produce a Markdown review document with:
@@ -75,5 +80,6 @@ Produce a Markdown review document with:
 6. **Segment Impact Matrix** — B2C / B2B / B2G rows × impact columns.
 7. **Edge Cases** — list with mitigation.
 8. **Test Plan** — concrete file paths and test names to add.
+9. **ADR Draft** — if this is an architectural decision, include a draft ADR (copy the template from `docs/adr/README.md`) to be committed with the implementation, and the CODEBASE_MAP/README updates required.
 
 Do not proceed to implementation until this review is approved.

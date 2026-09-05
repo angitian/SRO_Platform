@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { postgresApi } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,8 +14,19 @@ import {
   ModalFooter,
   ModalClose,
 } from "@/components/ui/modal";
-import { Plus, Pencil, Trash2, AlertCircle, Users, Eye, EyeOff } from "lucide-react";
+import { Plus, Pencil, Trash2, AlertCircle, Users, Eye, EyeOff, Download, X, Building2, ArrowUp, ArrowDown } from "lucide-react";
 import { toast } from "@/lib/store/toast-store";
+import { useAuthStore } from "@/lib/store/auth-store";
+import { useDebounce } from "@/lib/hooks/use-debounce";
+import { UserStatChips } from "@/components/admin/users/UserStatChips";
+import { exportToCsv } from "@/lib/export-csv";
+import {
+  filterUsers,
+  sortUsers,
+  toggleSort,
+  type SortKey,
+  type SortState,
+} from "@/lib/user-table-utils";
 
 interface User {
   id: string;
@@ -24,6 +35,8 @@ interface User {
   full_name: string;
   role: string;
   is_active: boolean;
+  school_id?: string | null;
+  school_name?: string | null;
 }
 
 interface UserFormData {
@@ -62,6 +75,66 @@ export default function UsersManagementPage() {
   const [formError, setFormError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [showPassword, setShowPassword] = useState(false);
+  const [schoolFilter, setSchoolFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const debouncedQuery = useDebounce(searchQuery, 300);
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [sortState, setSortState] = useState<SortState>({ key: null, dir: "asc" });
+
+  // Role from auth store — school_admin gets a scoped, read-only view.
+  const userRole = useAuthStore((s) => s.user?.role);
+  const isSchoolAdmin = userRole === "school_admin";
+
+  // Derive unique school list from the loaded users for the filter dropdown.
+  const schoolOptions = Array.from(
+    new Map(
+      users
+        .filter((u) => u.school_id)
+        .map((u) => [u.school_id!, u.school_name || "(ไม่มีชื่อ)"])
+    ).entries()
+  ).map(([id, name]) => ({ id, name }));
+
+  // For school_admin, the scoped school name comes from the first user with a
+  // school_id (backend already filters to their own school). Falls back to
+  // "(โรงเรียนของคุณ)" if no users have school info.
+  const scopedSchoolName = users.find((u) => u.school_id)?.school_name || "(โรงเรียนของคุณ)";
+
+  // Combined filter: school + role + status (AND) + multi-field search
+  // (OR across full_name, username, email). Case-insensitive. Then sort.
+  const q = debouncedQuery.trim().toLowerCase();
+  const filteredUsers = useMemo(
+    () => filterUsers(users, { schoolFilter, roleFilter, statusFilter, query: q }),
+    [users, schoolFilter, roleFilter, statusFilter, q]
+  );
+  const sortedUsers = useMemo(
+    () => sortUsers(filteredUsers, sortState.key, sortState.dir),
+    [filteredUsers, sortState]
+  );
+
+  const hasActiveFilters = q !== "" || schoolFilter !== "all" || roleFilter !== "all" || statusFilter !== "all";
+  const clearFilters = () => {
+    setSearchQuery("");
+    setSchoolFilter("all");
+    setRoleFilter("all");
+    setStatusFilter("all");
+  };
+
+  const handleSort = (nextKey: Exclude<SortKey, null>) => {
+    setSortState((prev) => toggleSort(prev, nextKey));
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortState.key !== key) return null;
+    return sortState.dir === "asc"
+      ? <ArrowUp className="w-3.5 h-3.5" aria-hidden />
+      : <ArrowDown className="w-3.5 h-3.5" aria-hidden />;
+  };
+
+  const ariaSort = (key: SortKey): "ascending" | "descending" | "none" => {
+    if (sortState.key !== key) return "none";
+    return sortState.dir === "asc" ? "ascending" : "descending";
+  };
 
   const fetchUsers = async () => {
     try {
@@ -208,95 +281,299 @@ export default function UsersManagementPage() {
     }
   };
 
+  const handleInlineRoleChange = async (userId: string, newRole: string) => {
+    try {
+      await postgresApi.put(`/admin/users/${userId}/role?role=${newRole}`);
+      await fetchUsers();
+      toast.success("เปลี่ยนบทบาทสำเร็จ", `บทบาทใหม่: ${ROLE_LABELS[newRole] || newRole}`);
+    } catch (err: any) {
+      console.error("Failed to update role:", err);
+      toast.error("เปลี่ยนบทบาทไม่สำเร็จ", err.response?.data?.detail || "ไม่สามารถเปลี่ยน role ได้");
+    }
+  };
+
   return (
-    <div className="p-6 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+    <div className="w-full px-6 py-6 space-y-6">
+      {/* Row 1: Title + Stat Chips (inline, wrapping) + Primary Actions */}
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
           <Users className="w-6 h-6 text-indigo-600" />
-          <h1 className="text-2xl font-bold">จัดการผู้ใช้</h1>
+          <h1 className="text-2xl font-bold">จัดการผู้ใช้ <span className="text-base font-medium text-muted-foreground">(User Management)</span></h1>
         </div>
-        <Button onClick={handleOpenAdd} className="bg-indigo-600 hover:bg-indigo-700">
-          <Plus className="w-4 h-4 mr-2" />
-          เพิ่มผู้ใช้
-        </Button>
+        <UserStatChips users={users} />
+        <div className="flex items-center gap-2 ml-auto">
+          <Button
+            variant="outline"
+            onClick={() => exportToCsv(sortedUsers, [
+              { header: "ชื่อ", accessor: (u) => u.full_name },
+              { header: "ชื่อผู้ใช้", accessor: (u) => u.username },
+              { header: "อีเมล", accessor: (u) => u.email },
+              { header: "บทบาท", accessor: (u) => ROLE_LABELS[u.role] ?? u.role },
+              { header: "โรงเรียน", accessor: (u) => u.school_name ?? "" },
+              { header: "สถานะ", accessor: (u) => (u.is_active ? "Active" : "Inactive") },
+            ], "users-export")}
+            disabled={users.length === 0}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Export CSV
+          </Button>
+          {!isSchoolAdmin && (
+            <Button onClick={handleOpenAdd} className="bg-indigo-600 hover:bg-indigo-700">
+              <Plus className="w-4 h-4 mr-2" />
+              เพิ่มผู้ใช้
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: School filter (admin) / scoped badge (school_admin) + Search */}
+      <div className="flex flex-wrap items-center gap-3">
+        {isSchoolAdmin ? (
+          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-sm text-indigo-700 dark:text-indigo-300">
+            <Building2 className="w-4 h-4" />
+            {scopedSchoolName}
+          </span>
+        ) : (
+          schoolOptions.length > 0 && (
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-muted-foreground">กรองตามโรงเรียน:</label>
+              <select
+                value={schoolFilter}
+                onChange={(e) => setSchoolFilter(e.target.value)}
+                className="border border-input bg-transparent rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-ring outline-none"
+                aria-label="กรองตามโรงเรียน"
+              >
+                <option value="all">ทั้งหมด ({users.length})</option>
+                {schoolOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({users.filter((u) => u.school_id === s.id).length})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )
+        )}
+
+        {/* Multi-field search (debounced) */}
+        <div className="relative flex items-center gap-2 flex-1 min-w-[240px] max-w-md">
+          <Input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ค้นหาชื่อ, ชื่อผู้ใช้, หรืออีเมล..."
+            className="pr-8"
+            aria-label="ค้นหาผู้ใช้"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="absolute right-2 text-muted-foreground hover:text-foreground transition-colors"
+              title="ล้างการค้นหา"
+              aria-label="ล้างการค้นหา"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Role filter */}
+        <select
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+          className="border border-input bg-transparent rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-ring outline-none"
+          aria-label="กรองตามบทบาท"
+        >
+          <option value="all">บทบาท: ทั้งหมด</option>
+          <option value="admin">ผู้ดูแลระบบ</option>
+          <option value="school_admin">ผู้ดูแลโรงเรียน</option>
+          <option value="teacher">ครู</option>
+          <option value="viewer">ผู้ชม</option>
+        </select>
+
+        {/* Status filter */}
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="border border-input bg-transparent rounded-lg px-3 py-1.5 text-sm focus:ring-2 focus:ring-ring outline-none"
+          aria-label="กรองตามสถานะ"
+        >
+          <option value="all">สถานะ: ทั้งหมด</option>
+          <option value="active">ใช้งาน</option>
+          <option value="inactive">ปิดใช้งาน</option>
+        </select>
+
+        {/* Clear all filters */}
+        {hasActiveFilters && (
+          <Button variant="outline" size="sm" onClick={clearFilters}>
+            <X className="w-3.5 h-3.5 mr-1" />
+            ล้างตัวกรอง
+          </Button>
+        )}
       </div>
 
       {error && (
-        <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-4 mb-6">
+        <div className="bg-destructive/10 border border-destructive/30 text-destructive rounded-lg p-4">
           {error}
         </div>
       )}
 
       <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full table-fixed divide-y divide-slate-200 dark:divide-slate-800">
             <thead>
-              <tr className="bg-muted/50 border-b border-border">
-                <th className="text-left p-4 font-medium text-muted-foreground">ชื่อ</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">ชื่อผู้ใช้</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">อีเมล</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">บทบาท</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">สถานะ</th>
-                <th className="text-left p-4 font-medium text-muted-foreground">การจัดการ</th>
+              <tr className="bg-slate-50 dark:bg-slate-900/50 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                <th aria-sort={ariaSort("full_name")} className="w-[20%] px-4 py-3 text-left">
+                  <button
+                    type="button"
+                    onClick={() => handleSort("full_name")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    ชื่อ-นามสกุล
+                    {renderSortIcon("full_name")}
+                  </button>
+                </th>
+                <th aria-sort={ariaSort("username")} className="w-[13%] px-4 py-3 text-left">
+                  <button
+                    type="button"
+                    onClick={() => handleSort("username")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    ชื่อผู้ใช้
+                    {renderSortIcon("username")}
+                  </button>
+                </th>
+                <th aria-sort={ariaSort("email")} className="w-[22%] px-4 py-3 text-left">
+                  <button
+                    type="button"
+                    onClick={() => handleSort("email")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    อีเมล
+                    {renderSortIcon("email")}
+                  </button>
+                </th>
+                <th aria-sort={ariaSort("school_name")} className="w-[17%] px-4 py-3 text-left">
+                  <button
+                    type="button"
+                    onClick={() => handleSort("school_name")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    โรงเรียน
+                    {renderSortIcon("school_name")}
+                  </button>
+                </th>
+                <th aria-sort={ariaSort("role")} className={isSchoolAdmin ? "w-[13%] px-4 py-3 text-left" : "w-[12%] px-4 py-3 text-left"}>
+                  <button
+                    type="button"
+                    onClick={() => handleSort("role")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    บทบาท
+                    {renderSortIcon("role")}
+                  </button>
+                </th>
+                <th aria-sort={ariaSort("status")} className="w-[10%] px-4 py-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => handleSort("status")}
+                    className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300 transition-colors"
+                  >
+                    สถานะ
+                    {renderSortIcon("status")}
+                  </button>
+                </th>
+                {!isSchoolAdmin && <th className="w-[6%] px-4 py-3 text-center">การจัดการ</th>}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                  <td colSpan={isSchoolAdmin ? 6 : 7} className="p-8 text-center text-muted-foreground">
                     <div className="animate-spin inline-block w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full mb-2" />
                     <p>กำลังโหลด...</p>
                   </td>
                 </tr>
-              ) : users.length === 0 ? (
+              ) : sortedUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
-                    ไม่พบข้อมูลผู้ใช้
+                  <td colSpan={isSchoolAdmin ? 6 : 7} className="p-8 text-center text-muted-foreground">
+                    {hasActiveFilters ? (
+                      <div className="space-y-2">
+                        <p>ไม่พบผู้ใช้งานที่ตรงกับเงื่อนไขการค้นหา</p>
+                        <Button variant="outline" size="sm" onClick={clearFilters}>
+                          ล้างตัวค้นหา
+                        </Button>
+                      </div>
+                    ) : (
+                      "ไม่พบข้อมูลผู้ใช้"
+                    )}
                   </td>
                 </tr>
               ) : (
-                users.map((user) => (
-                  <tr key={user.id} className="border-b border-border/50 hover:bg-muted/30">
+                sortedUsers.map((user) => (
+                  <tr key={user.id} className="border-b border-slate-200 dark:border-slate-800 hover:bg-muted/30">
                     <td className="p-4">
-                      <div className="font-medium text-foreground">{user.full_name}</div>
+                      <div className="font-medium text-foreground truncate" title={user.full_name}>{user.full_name}</div>
                     </td>
-                    <td className="p-4 text-muted-foreground">@{user.username}</td>
-                    <td className="p-4 text-muted-foreground">{user.email}</td>
-                    <td className="p-4">
-                      <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium border ${
-                        user.role === 'admin' ? 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800' :
-                        user.role === 'school_admin' ? 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800' :
-                        user.role === 'teacher' ? 'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' :
-                        'bg-muted text-muted-foreground border-border'
-                      }`}>
-                        {ROLE_LABELS[user.role] || user.role}
-                      </span>
+                    <td className="p-4 text-muted-foreground truncate" title={`@${user.username}`}>@{user.username}</td>
+                    <td className="p-4 text-muted-foreground">
+                      <span className="block truncate" title={user.email}>{user.email}</span>
                     </td>
                     <td className="p-4">
-                      <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${
+                      {user.school_name ? (
+                        <span className="block truncate text-sm text-foreground" title={user.school_name}>{user.school_name}</span>
+                      ) : (
+                        <span className="text-xs text-amber-700 dark:text-amber-500">ยังไม่ระบุ</span>
+                      )}
+                    </td>
+                    <td className="p-4">
+                      {isSchoolAdmin ? (
+                        <span className="text-sm text-foreground">{ROLE_LABELS[user.role] ?? user.role}</span>
+                      ) : (
+                        <select
+                          value={user.role}
+                          onChange={(e) => {
+                            if (window.confirm(`ต้องการเปลี่ยน role ของ ${user.full_name} เป็น ${ROLE_LABELS[e.target.value] || e.target.value}?`)) {
+                              handleInlineRoleChange(user.id, e.target.value);
+                            }
+                          }}
+                          className="w-full min-w-[90px] border border-input bg-transparent rounded-lg px-2 py-1 text-xs focus:ring-2 focus:ring-ring outline-none"
+                          aria-label={`เปลี่ยนบทบาทของ ${user.full_name}`}
+                        >
+                          <option value="admin">ผู้ดูแลระบบ</option>
+                          <option value="school_admin">ผู้ดูแลโรงเรียน</option>
+                          <option value="teacher">ครู</option>
+                          <option value="viewer">ผู้ชม</option>
+                        </select>
+                      )}
+                    </td>
+                    <td className="p-4 text-center">
+                      <span className={`inline-flex items-center whitespace-nowrap px-2 py-1 rounded-full text-xs font-medium ${
                         user.is_active ? 'bg-green-100 text-green-700 dark:bg-green-950/60 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
                       }`}>
                         {user.is_active ? 'ใช้งาน' : 'ปิดใช้งาน'}
                       </span>
                     </td>
-                    <td className="p-4">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleOpenEdit(user)}
-                          className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors"
-                          title="แก้ไข"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(user)}
-                          className="p-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded-lg transition-colors"
-                          title="ลบ"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
+                    {!isSchoolAdmin && (
+                      <td className="p-4">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            onClick={() => handleOpenEdit(user)}
+                            className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 rounded-lg transition-colors"
+                            title="แก้ไข"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(user)}
+                            className="p-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 rounded-lg transition-colors"
+                            title="ลบ"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}

@@ -12,6 +12,7 @@ from app.api.deps import get_database_session, get_current_user, validate_projec
 from app.schemas.document import DocumentUpdate
 from app.services.document_service import DocumentService
 from app.services.extraction_service import create_runs
+from app.services.file_activity import record_file_activity
 from app.models.extraction_run import PluginType
 from app.models.user import User
 
@@ -71,6 +72,23 @@ async def upload_document(
         document.get("id"),
         project_id,
     )
+
+    # Persist file activity (upload)
+    try:
+        await record_file_activity(
+            db,
+            user_id=current_user.id,
+            action="file_upload",
+            filename=file.filename,
+            file_size=getattr(file, "size", None),
+            details={
+                "document_id": document.get("id"),
+                "project_id": project_id,
+            },
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.warning("FileActivityLog (file_upload) failed (non-fatal): %s", exc)
 
     # Create extraction runs if plugin_types are provided
     if plugin_types:

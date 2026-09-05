@@ -105,7 +105,9 @@ export function ExamSheetRenderer({
     const shuffled = [...questions];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      const tmp = shuffled[i]!;
+      shuffled[i] = shuffled[j]!;
+      shuffled[j] = tmp;
     }
     setQuestions(shuffled);
   };
@@ -122,7 +124,9 @@ export function ExamSheetRenderer({
         const arr = [...qChoices];
         for (let i = arr.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
-          [arr[i], arr[j]] = [arr[j], arr[i]];
+          const tmp = arr[i]!;
+          arr[i] = arr[j]!;
+          arr[j] = tmp;
         }
         newQ.choices = arr;
       } else if (typeof qChoices === "object") {
@@ -131,12 +135,14 @@ export function ExamSheetRenderer({
         // Shuffle values
         for (let i = values.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
-          [values[i], values[j]] = [values[j], values[i]];
+          const tmp = values[i]!;
+          values[i] = values[j]!;
+          values[j] = tmp;
         }
         // Re-assign values to keys
         const newObj: Record<string, string> = {};
         keys.forEach((key, idx) => {
-          newObj[key] = values[idx];
+          newObj[key] = values[idx]!;
         });
         newQ.choices = newObj;
       }
@@ -436,8 +442,8 @@ export function ExamSheetRenderer({
                             let cleanChoice = choice;
                             const match = choice.match(/^\s*([a-eA-E])\s*[\.\)]\s*(.*)/);
                             if (match) {
-                              labelKey = match[1] + ".";
-                              cleanChoice = match[2];
+                              labelKey = match[1]! + ".";
+                              cleanChoice = match[2]!;
                             } else {
                               // Auto label keys
                               labelKey = String.fromCharCode(65 + cIdx) + ".";

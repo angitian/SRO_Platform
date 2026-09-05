@@ -312,8 +312,13 @@ async def list_students(
     )
     students = result.scalars().all()
 
-    # Fallback: If filtered query returned 0 students, fetch all active students for teacher
-    if not students and cls_filter_name:
+    # Fallback: If filtered query returned 0 students AND we couldn't
+    # resolve a specific classroom (legacy name token / academic-context
+    # UUID that doesn't match a Classroom row), fetch all active students
+    # for the teacher. When a real classroom was resolved but simply has
+    # no students yet, return an empty list so the UI can prompt the
+    # teacher to add students to that classroom.
+    if not students and cls_filter_name and classroom is None:
         fallback_res = await db.execute(
             select(Student).where(
                 and_(

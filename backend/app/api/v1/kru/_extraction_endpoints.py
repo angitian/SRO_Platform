@@ -20,6 +20,7 @@ from app.models.user import User
 from plugins.kru.models import (
     AssessmentItem, ExamBatch, LLMUsageLog, TaxonomyCache,
 )
+from app.services.llm.usage import record_llm_usage, LLMCallTimer
 from plugins.kru.lesson_plan_parser import MetadataExtractor
 from app.services.spatial_graph import (
     process_pdf_to_payload, build_exam_structure_user_prompt, EXAM_STRUCTURE_SYSTEM_PROMPT,
@@ -59,7 +60,11 @@ from ._extraction_helpers import (
     _detect_is_exam,
     _build_curriculum_alignment,
     _extract_duration_regex,
+    _extract_declared_total_items,
+    _extract_total_score,
     _build_exam_items,
+    _merge_exam_item_images,
+    _reconcile_exam_items_with_structured,
     _parse_indicator_ids,
     _map_indicators_to_items,
     _build_obec_coverage,
@@ -640,6 +645,23 @@ async def scan_assessment_wave2(
         # dedicated ExamBatch.structured_json column (added in P2 migration).
         structured_json = payload_to_llm.get("structured_json")
 
+        # P14: extract declared metadata from the exam header (จำนวน N ข้อ,
+        # คะแนนเต็ม N คะแนน, เวลา N นาที). Stored on structured_json.metadata
+        # as a cross-check signal — the displayed count is always the actual
+        # extracted item count; declared values flag mismatches for HITL.
+        full_text_for_meta = payload_to_llm.get("prompt_ready_text") or ""
+        declared_total_items = _extract_declared_total_items(full_text_for_meta)
+        total_score = _extract_total_score(full_text_for_meta)
+        duration_minutes = _extract_duration_regex(full_text_for_meta)
+        declared_meta = {
+            "declared_total_items": declared_total_items,
+            "total_score": total_score,
+            "duration_minutes": duration_minutes,
+        }
+        if structured_json and isinstance(structured_json, dict):
+            structured_json = dict(structured_json)  # shallow copy before mutating
+            structured_json["metadata"] = declared_meta
+
         batch = ExamBatch(
             source_filename=file.filename,
             document_id=uuid.UUID(document_id) if document_id else None,
@@ -656,13 +678,10 @@ async def scan_assessment_wave2(
         await db.flush()
         batch_id = str(batch.id)
 
-        # Persist a compact parts summary on doc_metadata so the exam table
-        # can show section headings (Part N : instruction) without joining
-        # ExamBatch.structured_json on every list call. Full parts (with
-        # questions) remain on structured_json for the preview/review paths.
-        if document_id and structured_json and isinstance(structured_json, dict):
+        # P14: update doc_metadata with declared exam-header values so the
+        # frontend can display them on the card. JSON column — no migration.
+        if document_id:
             try:
-                from app.models.document import Document
                 doc_uuid = uuid.UUID(document_id)
                 doc_row = (await db.execute(
                     select(Document).where(Document.id == doc_uuid)
@@ -670,6 +689,15 @@ async def scan_assessment_wave2(
                 if doc_row:
                     if doc_row.doc_metadata is None:
                         doc_row.doc_metadata = {}
+                    if total_score is not None:
+                        doc_row.doc_metadata["total_score"] = total_score
+                    if duration_minutes is not None:
+                        doc_row.doc_metadata["duration_minutes"] = duration_minutes
+                    if declared_total_items is not None:
+                        doc_row.doc_metadata["declared_total_items"] = declared_total_items
+                    # Persist a compact parts summary so the exam table can
+                    # show section headings (Part N : instruction) without
+                    # joining ExamBatch.structured_json on every list call.
                     parts_summary = [
                         {
                             "part_no": p.get("part_no"),
@@ -682,7 +710,7 @@ async def scan_assessment_wave2(
                     if parts_summary:
                         doc_row.doc_metadata["parts"] = parts_summary
             except Exception as e:
-                logger.warning("KRU: wave2 doc_metadata.parts persist failed (non-fatal): %s", e)
+                logger.warning("KRU: wave2 doc_metadata update failed (non-fatal): %s", e)
 
         user_prompt = build_exam_structure_user_prompt(payload_to_llm)
 
@@ -692,15 +720,16 @@ async def scan_assessment_wave2(
             provider_name, model, len(EXAM_STRUCTURE_SYSTEM_PROMPT), len(user_prompt)
         )
 
-        raw_response = await llm.chat(
-            messages=[
-                {"role": "system", "content": EXAM_STRUCTURE_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            timeout=120.0,
-            max_output_tokens=8000,
-            temperature=0.2,
-        )
+        with LLMCallTimer() as timer:
+            raw_response = await llm.chat(
+                messages=[
+                    {"role": "system", "content": EXAM_STRUCTURE_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                timeout=120.0,
+                max_output_tokens=8000,
+                temperature=0.2,
+            )
 
         # Diagnostic: Log LLM response details
         logger.info(
@@ -710,26 +739,17 @@ async def scan_assessment_wave2(
         )
 
         usage_meta = getattr(llm, 'last_usage_metadata', {})
-        prompt_tokens = usage_meta.get("promptTokenCount", 0)
-        output_tokens = usage_meta.get("candidatesTokenCount", 0)
-        total_tokens = usage_meta.get("totalTokenCount", 0)
-        total_cost_usd = prompt_tokens * (0.10 / 1_000_000) + output_tokens * (0.40 / 1_000_000)
-        total_cost_thb = total_cost_usd * 36.5
-
-        usage_log = LLMUsageLog(
+        await record_llm_usage(
+            db,
             user_id=current_user.id,
             exam_batch_id=batch.id,
             provider=provider_name,
             model=model,
             task_type="exam_structure_extraction",
-            prompt_tokens=prompt_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            estimated_cost_usd=round(total_cost_usd, 6),
-            estimated_cost_thb=round(total_cost_thb, 4),
+            usage_meta=usage_meta,
+            latency_ms=timer.latency_ms,
             success=True,
         )
-        db.add(usage_log)
 
         try:
             llm_result = _parse_llm_json(raw_response)
@@ -760,6 +780,88 @@ async def scan_assessment_wave2(
         )
 
         exam_items = _build_exam_items(questions)
+
+        # P13-followup: merge deterministic parser images into exam_items.
+        # The LLM may drop/reorder questions, so we match by index first, then
+        # fall back to question_no. Images come from
+        # ``payload_to_llm["structured_json"]["questions"]`` (the deterministic
+        # DOCX parser output) and are referenced by path (uploads/images/...).
+        structured_qs = (payload_to_llm.get("structured_json") or {}).get("questions") or []
+        try:
+            merged = _merge_exam_item_images(exam_items, structured_qs)
+            if merged:
+                logger.info(
+                    "KRU: wave2 image merge - structured_qs=%d, exam_items=%d, merged=%d",
+                    len(structured_qs), len(exam_items), merged,
+                )
+        except Exception as e:
+            logger.warning("KRU: wave2 image merge failed (non-fatal): %s", e)
+
+        # Reconcile exam_items with the deterministic parser output so the
+        # final item count matches the real exam (the LLM may drop or
+        # duplicate questions). Fallback items are built from
+        # ``structured_json.questions`` and carry no ``correct_answer``.
+        try:
+            before = len(exam_items)
+            exam_items = _reconcile_exam_items_with_structured(exam_items, structured_qs)
+            after = len(exam_items)
+            if after != before:
+                logger.info(
+                    "KRU: wave2 reconcile - before=%d, after=%d, structured_qs=%d",
+                    before, after, len(structured_qs),
+                )
+        except Exception as e:
+            logger.warning("KRU: wave2 reconcile failed (non-fatal): %s", e)
+
+        # P14 Layer 3: LLM verifier — validate the deterministic structure
+        # and apply bounded actions (ok/fix/merge/split). The verifier runs
+        # on ``structured_qs`` (the deterministic parser output) and produces
+        # ``canonical_qs``. We then re-align the LLM items to the canonical
+        # list. On any failure (LLM error, invalid JSON, LOW confidence),
+        # we keep the reconciled ``exam_items`` from above and mark
+        # ``needs_review``. Non-fatal.
+        verifier_summary = None
+        try:
+            from app.api.v1.kru._exam_verifier import (
+                _run_exam_verification,
+                _align_items_to_canonical,
+            )
+            canonical_qs, verifier_summary = await _run_exam_verification(
+                llm, structured_qs, declared_meta,
+            )
+            if verifier_summary and verifier_summary.get("confidence") in ("HIGH", "MEDIUM"):
+                # Re-align LLM items to the verifier-canonical questions.
+                # This replaces the reconciled list with a verifier-aware
+                # alignment that preserves correct_answer where the LLM
+                # matched, and falls back to None (needs_review) otherwise.
+                exam_items = _align_items_to_canonical(exam_items, canonical_qs)
+                logger.info(
+                    "KRU: wave2 verifier applied - confidence=%s, canonical=%d, final=%d",
+                    verifier_summary["confidence"], len(canonical_qs), len(exam_items),
+                )
+            else:
+                logger.info(
+                    "KRU: wave2 verifier LOW/fallback - keeping reconciled items (summary=%s)",
+                    verifier_summary,
+                )
+        except Exception as e:
+            logger.warning("KRU: wave2 verifier failed (non-fatal): %s", e)
+            verifier_summary = {"confidence": "LOW", "needs_review": True, "notes": f"exception: {e}"}
+
+        # P14: cross-check declared vs actual count. A mismatch does NOT
+        # change the displayed count (always = len(exam_items)) but is logged
+        # and surfaced in the response so the frontend can flag it for HITL.
+        count_mismatch = False
+        if declared_total_items is not None and len(exam_items) != declared_total_items:
+            count_mismatch = True
+            logger.warning(
+                "KRU: wave2 count mismatch - declared=%d, actual=%d (flagging for HITL review)",
+                declared_total_items, len(exam_items),
+            )
+            # Mark all items as needs_review when there's a count mismatch —
+            # the teacher should verify the full set before finalizing.
+            for it in exam_items:
+                it["_count_mismatch"] = True
 
         # Diagnostic: Log exam_items build result
         logger.info(
@@ -812,6 +914,21 @@ async def scan_assessment_wave2(
             "saved_to_db": saved_to_db,
             "batch_id": batch_id,
             "document_id": document_id,  # P9: frontend reuses this to avoid duplicate uploads
+            # P14: declared metadata from the exam header (cross-check signal)
+            "declared_total_items": declared_total_items,
+            "total_score": total_score,
+            "duration_minutes": duration_minutes,
+            # P14: review flags — true when declared count ≠ actual, when
+            # fallback items (no correct_answer) are present, or when the
+            # verifier returned LOW confidence. Frontend shows a HITL banner.
+            "count_mismatch": count_mismatch,
+            "needs_review": (
+                count_mismatch
+                or any(it.get("_reconciled_fallback") for it in exam_items)
+                or bool(verifier_summary and verifier_summary.get("needs_review"))
+            ),
+            "verifier_confidence": (verifier_summary or {}).get("confidence"),
+            "verifier_notes": (verifier_summary or {}).get("notes"),
             "llm_usage": {
                 "prompt_tokens": prompt_tokens,
                 "output_tokens": output_tokens,
@@ -942,15 +1059,16 @@ async def analyze_taxonomy(
                 '{"bloom_level": "remember|understand|apply|analyze|evaluate|create", "obec_indicators": ["indicator_code1", ...]}'
             )
             try:
-                raw_tax = await llm.chat(
-                    messages=[
-                        {"role": "system", "content": "You are an expert educational taxonomy analyst. Respond only with valid JSON."},
-                        {"role": "user", "content": taxonomy_prompt},
-                    ],
-                    timeout=30.0,
-                    max_output_tokens=200,
-                    temperature=0.1,
-                )
+                with LLMCallTimer() as tax_timer:
+                    raw_tax = await llm.chat(
+                        messages=[
+                            {"role": "system", "content": "You are an expert educational taxonomy analyst. Respond only with valid JSON."},
+                            {"role": "user", "content": taxonomy_prompt},
+                        ],
+                        timeout=30.0,
+                        max_output_tokens=200,
+                        temperature=0.1,
+                    )
                 tax_data = _parse_llm_json(raw_tax)
                 bloom = tax_data.get("bloom_level", "understand")
                 obec_inds = tax_data.get("obec_indicators", [])
@@ -962,6 +1080,19 @@ async def analyze_taxonomy(
                 tax_output_tok = tax_usage.get("candidatesTokenCount", 0)
                 tax_cost = tax_prompt_tok * (0.10 / 1_000_000) + tax_output_tok * (0.40 / 1_000_000)
                 total_cost_usd += tax_cost
+
+                # Persist per-call LLM usage telemetry
+                await record_llm_usage(
+                    db,
+                    user_id=current_user.id,
+                    exam_batch_id=batch_id,
+                    provider=provider_name,
+                    model=model,
+                    task_type="taxonomy_classification",
+                    usage_meta=tax_usage,
+                    latency_ms=tax_timer.latency_ms,
+                    success=True,
+                )
 
                 # Save Cache
                 tc = TaxonomyCache(

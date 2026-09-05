@@ -79,7 +79,7 @@ export function DeploymentWizard({ onDeploy }: DeploymentWizardProps) {
         <div className="space-y-4">
           <div className="flex items-center gap-2">
             <Badge variant="outline">Step {step}/{steps.length}</Badge>
-            <p className="text-sm text-muted-foreground">{steps[step - 1].description}</p>
+            <p className="text-sm text-muted-foreground">{steps[step - 1]?.description}</p>
           </div>
 
           {step === 1 && (

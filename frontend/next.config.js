@@ -23,7 +23,7 @@ const nextConfig = {
           // Google Identity Services (@react-oauth/google) loads from accounts.google.com
           // and renders its button in an iframe — script-src, frame-src, and connect-src
           // must all allow Google's domains or the Sign-In button silently fails.
-          { key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.kru-platform.com wss://*.kru-platform.com https://accounts.google.com https://oauth2.googleapis.com; img-src 'self' data: https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; report-uri /api/csp-report" },
+          { key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src 'self' https://*.kru-platform.com wss://*.kru-platform.com https://accounts.google.com https://oauth2.googleapis.com; img-src 'self' data: https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src https://accounts.google.com; frame-ancestors 'none'; report-uri /api/v1/csp-report" },
         ],
       },
     ];

@@ -218,6 +218,20 @@ _RATE_LIMIT_RULES = [
     (re.compile(r"^/api/v1/analytics/"), 30, 60),
 ]
 
+def _resolve_client_ip(request: Request) -> str:
+    """Resolve the real client IP for rate limiting.
+
+    Behind nginx/Cloudflare, ``request.client.host`` is the proxy container's
+    address — every caller would share one rate-limit bucket. Use the first
+    entry of ``X-Forwarded-For`` (the originating client) and fall back to the
+    socket peer in dev. Same logic as ``auth_service.resolve_client_ip``.
+    """
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return request.client.host if request.client else "unknown"
+
+
 async def rate_limit_middleware(request: Request, call_next):
     """Sliding window rate limiting middleware for Auth and AI endpoints.
 
@@ -237,7 +251,7 @@ async def rate_limit_middleware(request: Request, call_next):
             rate_limit_store.pop(k, None)
         _last_cleanup_time = now
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _resolve_client_ip(request)
     path = request.url.path
 
     for rule in _RATE_LIMIT_RULES:

@@ -14,6 +14,7 @@ from app.models.user import User
 router = APIRouter()
 
 
+@router.get("")
 @router.get("/")
 async def get_projects(
     page: int = Query(1, ge=1),

@@ -111,6 +111,10 @@
 
 ## การตั้งค่า Environment Variables
 
+> **สำคัญ (Closed Beta)**: Production stack อ่านค่าจาก `.env.production` เท่านั้น
+> และต้องรัน compose ด้วย `--env-file .env.production` (เพราะ `${VAR}` interpolation
+> อ่านจาก env-file ส่วน `env_file:` ใน compose ใช้ตอน runtime)
+
 ### 1. Clone Repository
 
 ```bash
@@ -118,46 +122,58 @@ git clone <repository-url>
 cd SRO_app_V2
 ```
 
-### 2. สร้างไฟล์ .env
+### 2. สร้างไฟล์ .env.production (แนะนำ: ใช้สคริปต์ generate)
+
+```powershell
+# Windows — generate secrets + .env.production อัตโนมัติ
+powershell -ExecutionPolicy Bypass -File scripts\create-env-production.ps1
+```
 
 ```bash
-# คัดลอกไฟล์ .env.example
-cp .env.example .env
-
-# แก้ไขไฟล์ .env ตามความต้องการ
-nano .env  # หรือใช้ text editor อื่น
+# Linux — คัดลอกจาก example แล้วกรอกค่าจริง (หรือเขียนสคริปต์เทียบเท่า)
+cp .env.production.example .env.production
+nano .env.production
 ```
 
-### 3. ตั้งค่า Environment Variables ที่สำคัญ
+ตัวแปรที่ **ต้องตั้งค่า** (compose จะ error ถ้าไม่มี):
 
-แก้ไขไฟล์ `.env` ดังนี้:
+| Variable | คำอธิบาย |
+|----------|----------|
+| `POSTGRES_PASSWORD` | รหัสผ่าน PostgreSQL |
+| `POSTGRES_ADMIN_PASSWORD` | รหัสผ่านบัญชี admin เริ่มต้น (`admin@sro.app`) — ใช้ตอน seed ครั้งแรก ≥12 ตัวอักษร |
+| `SECRET_KEY` | JWT signing key ≥32 ตัวอักษร |
+| `REDIS_PASSWORD` | รหัสผ่าน Redis |
+| `BETA_DOMAIN` | Domain จริง (เช่น `beta.kru-platform.com`) — ใช้ใน nginx `server_name` + CSP |
 
-```env
-# Database Settings
-DATABASE_URL=postgresql+asyncpg://postgres:YOUR_PASSWORD_HERE@postgresql:5432/sro_app
-DATABASE_HOST=postgresql
-DATABASE_PORT=5432
-DATABASE_USER=postgres
-DATABASE_PASSWORD=YOUR_PASSWORD_HERE
-DATABASE_NAME=sro_app
+ตัวแปรอื่นที่แนะนำ: `CSRF_SECRET`, `PLATFORM_MASTER_SALT`, `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET`, `SENTRY_DSN`
 
-# Security Settings
-SECRET_KEY=your-secret-key-change-in-production
+**หมายเหตุ**: `.env.production` ถูก gitignore — ห้าม commit ไฟล์นี้เด็ดขาด
 
-# AI Model API Keys (ถ้ามี)
-OPENAI_API_KEY=your-openai-api-key-here
-ANTHROPIC_API_KEY=your-anthropic-api-key-here
+### 3. วาง TLS Certificate (จำเป็นสำหรับ nginx)
 
-# Application Settings
-DEBUG=false
-LOG_LEVEL=INFO
+```bash
+# วางไฟล์ cert ลงใน frontend/ssl/ (ไฟล์นี้ถูก gitignore)
+mkdir -p frontend/ssl
+cp /path/to/fullchain.pem frontend/ssl/fullchain.pem
+cp /path/to/privkey.pem   frontend/ssl/privkey.pem
+chmod 600 frontend/ssl/privkey.pem
 ```
 
-**หมายเหตุ**: ค่าด้านบนคือค่าเริ่มต้นจาก docker-compose.yml สามารถเปลี่ยนแปลงได้ตามความเหมาะสม
+- ใช้ cert จริงจาก Let's Encrypt/CA สำหรับ beta
+- ถ้าต้องการทดสอบในเครื่องสามารถทำ self-signed ได้:
+  ```bash
+  openssl req -x509 -nodes -newkey rsa:2048 -days 30 \
+    -keyout frontend/ssl/privkey.pem -out frontend/ssl/fullchain.pem \
+    -subj "/CN=localhost"
+  ```
 
 ---
 
 ## การสร้างและรัน Docker Containers
+
+> คำสั่งทุกคำสั่งด้านล่างใช้ `docker compose --env-file .env.production` —
+> ตัวแปร `${VAR}` ใน compose จะ interpolate จาก `.env.production`
 
 ### ขั้นตอนที่ 1: สร้าง Docker Images
 
@@ -165,25 +181,31 @@ LOG_LEVEL=INFO
 # เข้าไปในโฟลเดอร์ project
 cd c:\Users\admin\Downloads\Project\SRO_app_V2
 
-# สร้าง images สำหรับทุก services
-docker-compose build
+# สร้าง images สำหรับทุก services (docker compose = syntax ใหม่)
+docker compose --env-file .env.production build
 ```
 
 **คำอธิบาย**:
 - คำสั่งนี้จะสร้าง Docker images สำหรับ backend และ frontend
+- `.dockerignore` ที่ root จะกรอง `backend/venv`, `backend/uploads`, ไฟล์ `.db`
+  และ secrets ออกจาก build context — อย่าลบไฟล์นี้
 - ใช้เวลาประมาณ 5-15 นาที ขึ้นอยู่กับความเร็วอินเทอร์เน็ตและสเป็คเครื่อง
 
 ### ขั้นตอนที่ 2: เริ่มระบบ (Start Services)
 
 ```bash
 # เริ่มทุก services ใน background
-docker-compose up -d
+docker compose --env-file .env.production up -d
 ```
 
 **คำอธิบาย**:
 - `-d` = detached mode (รันใน background)
 - จะเริ่ม services ทั้งหมด: postgresql, backend, frontend, nginx, postgresql-backup
 - Services จะเริ่มตามลำดับ dependency (postgresql → backend → frontend → nginx)
+- ถ้า error `Set ... in .env.production` แปลว่าตัวแปร env ยังไม่ครบ — ดูหัวข้อ
+  "การตั้งค่า Environment Variables"
+- ครั้งแรก volume ใหม่: `02-seed-admin.sh` จะสร้างบัญชี `admin@sro.app` ด้วย
+  รหัสจาก `POSTGRES_ADMIN_PASSWORD` (ไม่ใช่รหัส default ที่ฝังตายตัวอีกต่อไป)
 
 ### ขั้นตอนที่ 3: ตรวจสอบสถานะ Services
 
@@ -220,40 +242,31 @@ exit
 
 ### Ports ที่ใช้งาน
 
-| Service | Port | Description |
-|---------|------|-------------|
-| Frontend (Nginx) | 80 | HTTP access |
-| Frontend (Nginx) | 443 | HTTPS access |
-| Backend API | 8000 | FastAPI backend |
-| Frontend (Direct) | 3000 | Next.js frontend |
-| PostgreSQL | 5432 | Database |
+| Service | Port (Host) | Description |
+|---------|-------------|-------------|
+| Nginx | 80 | HTTP → redirect ไป HTTPS |
+| Nginx | 443 | HTTPS access (ทางเข้าเดียวของระบบ) |
+| Backend API | — (internal เท่านั้น) | ไม่ expose สู่ host แล้ว — เข้าผ่าน nginx เท่านั้น |
+| Frontend (Next.js) | — (internal เท่านั้น) | ไม่ expose สู่ host แล้ว |
+| PostgreSQL | — (internal เท่านั้น) | ไม่ expose สู่ host แล้ว |
+
+> **Security (Closed Beta)**: มีเพียงพอร์ต 80/443 ที่เปิดสู่ภายนอก
+> Swagger `/docs` และ `/metrics` ของ backend **ไม่สามารถเข้าถึงจากนอกเครือข่าย** ได้อีกต่อไป
 
 ### เข้าถึง Application
 
 1. **เข้าถึงผ่าน Web Browser**
    ```
-   http://localhost
-   หรือ
-   http://localhost:80
+   https://beta.kru-platform.com        (ตาม BETA_DOMAIN ที่ตั้งไว้)
+   https://beta.kru-platform.com/health  (nginx health check)
+   https://beta.kru-platform.com/health/api  (backend health ผ่าน proxy)
    ```
 
-2. **เข้าถึง Backend API โดยตรง**
-   ```
-   http://localhost:8000
-   http://localhost:8000/docs  (Swagger UI)
-   http://localhost:8000/health  (Health check)
-   ```
-
-3. **เข้าถึง Frontend โดยตรง**
-   ```
-   http://localhost:3000
-   ```
-
-### เข้าถึง Database
+2. **เข้าถึง Database (จากใน container เท่านั้น)**
 
 ```bash
 # เข้าถึง PostgreSQL container
-docker-compose exec postgresql psql -U postgres -d sro_app
+docker compose --env-file .env.production exec postgresql psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-sro_app}
 
 # คำสั่งพื้นฐานใน psql
 \l                    # แสดง databases
@@ -495,15 +508,17 @@ docker-compose exec frontend sh
 ### 10. Backup และ Restore Database
 
 ```bash
-# Backup database
-docker-compose exec postgresql pg_dump -U postgres sro_app > backup.sql
+# Backup database (ใช้ POSTGRES_USER ที่ตั้งไว้ใน .env.production)
+docker compose --env-file .env.production exec postgresql pg_dump -U ${POSTGRES_USER:-postgres} ${POSTGRES_DB:-sro_app} > backup.sql
 
 # Restore database
-docker-compose exec -T postgresql psql -U postgres sro_app < backup.sql
+docker compose --env-file .env.production exec -T postgresql psql -U ${POSTGRES_USER:-postgres} ${POSTGRES_DB:-sro_app} < backup.sql
 
 # Backup จาก volume
 docker run --rm -v sro_app_v2_postgresql_data:/data -v $(pwd):/backup alpine tar czf /backup/postgres_backup.tar.gz /data
 ```
+
+> มี service `postgresql-backup` ใน compose รันอัตโนมัติทุกวัน 02:00 (เก็บ 7 วัน)
 
 ---
 
@@ -512,11 +527,11 @@ docker run --rm -v sro_app_v2_postgresql_data:/data -v $(pwd):/backup alpine tar
 ### ตรวจสอบสุขภาพระบบ (Health Check)
 
 ```bash
-# ตรวจสอบ health endpoint
-curl http://localhost:8000/health
-
 # ตรวจสอบสถานะ containers
-docker-compose ps
+docker compose --env-file .env.production ps
+
+# ตรวจสอบ health ผ่าน nginx (backend + DB status)
+curl -k https://beta.kru-platform.com/health/api
 ```
 
 ### ดู Resource Usage
@@ -556,29 +571,43 @@ Services ใน docker-compose.yml มีการตั้งค่า `restart
 
 ```bash
 # เริ่มระบบ
-docker-compose up -d
+docker compose --env-file .env.production up -d
 
 # หยุดระบบ
-docker-compose stop
+docker compose --env-file .env.production stop
 
 # รีสตาร์ทระบบ
-docker-compose restart
+docker compose --env-file .env.production restart
 
 # ดูสถานะ
-docker-compose ps
+docker compose --env-file .env.production ps
 
 # ดู logs
-docker-compose logs -f
+docker compose --env-file .env.production logs -f
 
 # สร้างใหม่
-docker-compose up -d --build
+docker compose --env-file .env.production up -d --build
 
 # ลบ containers
-docker-compose down
+docker compose --env-file .env.production down
 
-# ลบทุกอย่าง
-docker-compose down -v
+# ลบทุกอย่าง (ข้อมูล database หาย!)
+docker compose --env-file .env.production down -v
 ```
+
+---
+
+## Checklist ก่อนเปิด Closed Beta
+
+- [ ] สร้าง `.env.production` (ใช้ `scripts/create-env-production.ps1`) และตั้ง `BETA_DOMAIN`
+- [ ] วาง TLS cert จริงใน `frontend/ssl/` (`fullchain.pem` + `privkey.pem`)
+- [ ] DNS A record ชี้ไปยัง VPS และ `docker compose --env-file .env.production up -d` ครบทุก service healthy
+- [ ] ทดสอบ login ด้วย `admin@sro.app` + `POSTGRES_ADMIN_PASSWORD`
+  (รหัส default เดิม `Admin@123456` ถูกถอดออกแล้ว — ไม่ควร login ได้)
+- [ ] ทดสอบ `https://<domain>/health/api` → healthy
+- [ ] ตรวจว่า `https://<domain>:8000` และ `:3000` และ `:5432` ไม่เปิด (มีแต่ 80/443)
+- [ ] ตั้งค่า `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` ถ้าใช้ Google login
+- [ ] ทดสอบ E2E ผ่าน proxy (rule 8): `http://<domain>/api/v1/...` ผ่าน nginx
 
 ---
 

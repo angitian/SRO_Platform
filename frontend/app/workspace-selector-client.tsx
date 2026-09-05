@@ -6,8 +6,8 @@ import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
-  LayoutDashboard,
   Upload,
+  FolderOpen,
   Settings,
   GraduationCap,
   FileSearch,
@@ -102,33 +102,37 @@ export default function WorkspaceSelectorClient() {
         </p>
       </div>
 
-      {/* ── Section A: Core Features ─────────────────────────────────── */}
+      {/* ── Section A: Core Features (ฟีเจอร์หลัก) ────────────────────
+          Single source of truth for platform-level quick actions.
+          Sidebar (home branch) no longer renders these — it shows only
+          Plugin Workspaces + Admin. Keep this card set in sync with the
+          approved Core Features list: Upload / Documents / Settings. */}
       <section className="mb-10">
         <h2 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-3">
-          Core Features
+          ฟีเจอร์หลัก <span className="normal-case tracking-normal text-muted-foreground/70">/ Core Features</span>
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {[
             {
-              href: "/dashboard",
-              icon: LayoutDashboard,
-              label: "Dashboard Overview",
-              desc: "สถิติและกิจกรรมล่าสุดของระบบ",
-              iconColor: "text-slate-600 dark:text-slate-300",
-              iconBg: "bg-slate-100 dark:bg-slate-800",
-            },
-            {
               href: "/upload",
               icon: Upload,
-              label: "Upload Documents",
+              label: "อัปโหลดเอกสาร (Upload Documents)",
               desc: "อัปโหลดเอกสารสำหรับการวิเคราะห์",
               iconColor: "text-emerald-600 dark:text-emerald-400",
               iconBg: "bg-emerald-50 dark:bg-emerald-950/60",
             },
             {
+              href: "/documents",
+              icon: FolderOpen,
+              label: "คลังเอกสาร (Documents Library)",
+              desc: "เรียกดูและจัดการเอกสารที่อัปโหลด",
+              iconColor: "text-sky-600 dark:text-sky-400",
+              iconBg: "bg-sky-50 dark:bg-sky-950/60",
+            },
+            {
               href: "/settings",
               icon: Settings,
-              label: "Account Settings",
+              label: "ตั้งค่าบัญชี (Account Settings)",
               desc: "ตั้งค่าบัญชีและปลั๊กอิน",
               iconColor: "text-orange-600 dark:text-orange-400",
               iconBg: "bg-orange-50 dark:bg-orange-950/60",

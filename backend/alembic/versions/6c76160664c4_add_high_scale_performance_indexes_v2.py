@@ -23,11 +23,19 @@ def upgrade() -> None:
     bind = op.get_bind()
     is_postgres = (bind.dialect.name == 'postgresql')
 
-    # Helper for safe index creation
+    # Helper for safe index creation.
+    #
+    # IMPORTANT (production bug fix): on PostgreSQL a failed DDL statement
+    # aborts the ENTIRE transaction — swallowing the exception with `pass`
+    # left the transaction poisoned and the subsequent `UPDATE alembic_version`
+    # failed with `InFailedSQLTransactionError`, crash-looping the backend.
+    # Each index is now created inside its own savepoint so a failure rolls
+    # back only that statement.
     def safe_create_index(index_name, table_name, columns, **kwargs):
         try:
-            op.create_index(index_name, table_name, columns, **kwargs)
-        except Exception as e:
+            with bind.begin_nested():
+                op.create_index(index_name, table_name, columns, **kwargs)
+        except Exception:
             # Index might already exist or column missing in test env
             pass
 
@@ -107,13 +115,20 @@ def upgrade() -> None:
 
     # 4. PostgreSQL GIN Indexes for JSONB Columns (Dialect Guarded)
     if is_postgres:
+        # lesson_plans.obec_indicator_ids is `json` (not jsonb) — GIN has no
+        # operator class for `json`, so index the cast expression instead.
         try:
-            op.execute("CREATE INDEX IF NOT EXISTS idx_lesson_plans_obec_indicators_gin ON lesson_plans USING gin (obec_indicator_ids);")
+            with bind.begin_nested():
+                op.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_lesson_plans_obec_indicators_gin "
+                    "ON lesson_plans USING gin ((obec_indicator_ids::jsonb));"
+                )
         except Exception:
             pass
 
         try:
-            op.execute("CREATE INDEX IF NOT EXISTS idx_assessment_items_obec_indicators_gin ON assessment_items USING gin (obec_indicators);")
+            with bind.begin_nested():
+                op.execute("CREATE INDEX IF NOT EXISTS idx_assessment_items_obec_indicators_gin ON assessment_items USING gin (obec_indicators);")
         except Exception:
             pass
 

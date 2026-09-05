@@ -57,6 +57,17 @@ Check every changed file against these rules. Any violation is a blocking review
 ### Rule 6 — Zero-Data-Loss Migration
 - If models changed: verify an Alembic migration was generated (check `backend/alembic/versions/` for a new file in the diff). Verify `upgrade()` and `downgrade()` are both present and non-destructive.
 
+### Rule 11 — Codebase Map Updated
+- If the change adds a feature, moves a module, or changes a feature's main files: verify `docs/CODEBASE_MAP.md` (§3 module table / §4 feature→file index) was updated in the same PR.
+- New module without a `README.md`? Flag it (rule 11 requires one).
+
+### Rule 12 — ADR for Architectural Decisions
+- If the change is an architectural decision (schema change, new provider, flow redesign, dependency policy): verify an ADR exists in `docs/adr/` in the same PR. Missing ADR for a structural change = blocking comment.
+
+### Rule 13 — File Size
+- Any NEW file over 600 lines → blocking comment: must be split into sub-modules.
+- Any file growing past 600 lines → non-blocking note to add it to the `CODEBASE_MAP.md` §6 watchlist.
+
 ## Step 3 — Find Bugs That Pass CI But Break in Prod
 
 Beyond the rules, check for:

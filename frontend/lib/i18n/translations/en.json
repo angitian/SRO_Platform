@@ -149,7 +149,16 @@
     "uploadExam": "Upload Exam",
     "answerKey": "Record Answer Key",
     "uploadScore": "Upload Scores",
-    "termAnalysis": "End-of-term Analysis"
+    "termAnalysis": "End-of-term Analysis",
+    "downloadTemplate": "Download Template (Excel)",
+    "templateGenerating": "Generating template...",
+    "templateEmptyClassroom": "This classroom has no students yet. Please add students before downloading the template.",
+    "templateNeedClassroom": "Please select a classroom before downloading the template.",
+    "templateNeedKey": "No encryption key found. Please import a key before downloading the template.",
+    "templateSuccess": "Template downloaded. Fill in scores and upload this file back to the system.",
+    "templateError": "Template download failed",
+    "matchFullConfirm": "100% matched — confirm to save",
+    "matchFullReviewLink": "Review matching again"
   },
   "obec": {
     "alignmentMatrix": "OBEC Alignment by Subject Area",

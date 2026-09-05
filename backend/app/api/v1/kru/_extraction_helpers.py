@@ -220,6 +220,66 @@ def _extract_duration_regex(text: str) -> Optional[int]:
         return None
 
 
+# ── P14: exam-header metadata extraction ────────────────────────────────────
+# These read the exam header (e.g. "จำนวน 40 ข้อ คะแนนเต็ม 40 คะแนน เวลา 40 นาที")
+# and return the declared values. Used as a cross-check signal — the displayed
+# count is always the actual extracted item count; declared values flag
+# mismatches for HITL review.
+
+def _extract_declared_total_items(text: str) -> Optional[int]:
+    """Extract the declared total item count from an exam header.
+
+    Matches ``จำนวน 40 ข้อ`` / ``จำนวนข้อ 40`` / ``40 ข้อ`` (Thai) and
+    ``40 items`` / ``40 questions`` (English).
+    Returns ``None`` if not found.
+    """
+    try:
+        import re as _re
+        patterns = [
+            r"จำนวน\s*(?:ข้อ)?\s*(\d+)\s*ข้อ",
+            r"จำนวนข้อ\s*(\d+)",
+            r"(\d+)\s*ข้อ",
+            r"(\d+)\s*(?:items|questions)",
+        ]
+        for pat in patterns:
+            matches = list(_re.finditer(pat, text, _re.IGNORECASE))
+            if matches:
+                values = [int(m.group(1)) for m in matches]
+                return max(values)
+        return None
+    except Exception as e:
+        logger.warning("_extract_declared_total_items failed: %s", e)
+        return None
+
+
+def _extract_total_score(text: str) -> Optional[float]:
+    """Extract the declared total score from an exam header.
+
+    Matches ``คะแนนเต็ม 40 คะแนน`` / ``เต็ม 40 คะแนน`` / ``40 คะแนน`` (Thai)
+    and ``total 40 points`` / ``40 points`` (English).
+    Returns ``None`` if not found.
+    """
+    try:
+        import re as _re
+        patterns = [
+            r"คะแนนเต็ม\s*(\d+(?:\.\d+)?)\s*คะแนน",
+            r"เต็ม\s*(\d+(?:\.\d+)?)\s*คะแนน",
+            r"คะแนนเต็ม\s*(\d+(?:\.\d+)?)",
+            r"(\d+(?:\.\d+)?)\s*คะแนน",
+            r"total\s*(\d+(?:\.\d+)?)\s*points",
+            r"(\d+(?:\.\d+)?)\s*points",
+        ]
+        for pat in patterns:
+            matches = list(_re.finditer(pat, text, _re.IGNORECASE))
+            if matches:
+                values = [float(m.group(1)) for m in matches]
+                return max(values)
+        return None
+    except Exception as e:
+        logger.warning("_extract_total_score failed: %s", e)
+        return None
+
+
 def _normalize_choices(choices_val) -> dict:
     """Normalize choices from list or dict to dict format."""
     if isinstance(choices_val, list):
@@ -278,6 +338,155 @@ def _build_exam_items(questions: list) -> list:
             len(questions)
         )
     return exam_items
+
+
+def _merge_exam_item_images(
+    exam_items: List[Dict[str, Any]],
+    structured_questions: List[Dict[str, Any]],
+) -> int:
+    """Merge deterministic parser images into LLM-built exam_items in place.
+
+    The LLM may drop or reorder questions, so we match by index first, then
+    fall back to ``question_no`` (``no`` / ``part_q_no`` / ``global_q`` on the
+    structured side). Images come from
+    ``structured_json.questions[].images`` (paths under ``uploads/images/``).
+
+    Returns the number of items that received images.
+    """
+    if not structured_questions or not exam_items:
+        return 0
+    src_by_qno: Dict[Any, Dict[str, Any]] = {}
+    for sq in structured_questions:
+        qno = sq.get("no") or sq.get("part_q_no") or sq.get("global_q")
+        if qno is not None and qno not in src_by_qno:
+            src_by_qno[qno] = sq
+    merged = 0
+    for idx, it in enumerate(exam_items):
+        src = structured_questions[idx] if idx < len(structured_questions) else None
+        if not src:
+            qno = it.get("question_number")
+            src = src_by_qno.get(qno) if qno is not None else None
+        if not src:
+            continue
+        imgs = src.get("images") or []
+        if imgs:
+            it["images"] = imgs
+            merged += 1
+    return merged
+
+
+def _reconcile_exam_items_with_structured(
+    exam_items: List[Dict[str, Any]],
+    structured_questions: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Reconcile LLM-extracted exam_items with the deterministic parser output.
+
+    The LLM may drop questions (returning fewer than the deterministic parser)
+    or duplicate a question number. This helper:
+
+    1. De-duplicates exam_items by ``question_number`` (keeps the first
+       occurrence; later duplicates are dropped).
+    2. For every structured question whose number (``no`` /
+       ``part_q_no`` / ``global_q``) is missing from exam_items, builds a
+       fallback item from the structured question (text + options + images).
+       These fallback items have ``question_type="multiple_choice"`` and no
+       ``correct_answer`` (the LLM did not extract one).
+    3. Re-numbers ``question_number`` sequentially 1..N to match the final
+       ordered list, and sorts by the original structured ``no``.
+
+    Returns a new list (does not mutate the input). When
+    ``structured_questions`` is empty or None, returns ``exam_items``
+    unchanged.
+    """
+    if not structured_questions:
+        return list(exam_items or [])
+
+    # Index structured questions by their question number (prefer ``no``,
+    # then ``part_q_no``, then ``global_q``).
+    structured_by_qno: Dict[Any, Dict[str, Any]] = {}
+    ordered_qnos: List[Any] = []
+    for sq in structured_questions:
+        qno = sq.get("no") or sq.get("part_q_no") or sq.get("global_q")
+        if qno is None:
+            continue
+        if qno not in structured_by_qno:
+            structured_by_qno[qno] = sq
+            ordered_qnos.append(qno)
+
+    # 1. De-duplicate exam_items by question_number (keep first).
+    seen_qnos: set = set()
+    deduped: List[Dict[str, Any]] = []
+    for it in exam_items:
+        qno = it.get("question_number")
+        if qno is not None and qno in seen_qnos:
+            logger.warning(
+                "KRU: reconcile dropped duplicate exam item qno=%s", qno
+            )
+            continue
+        deduped.append(it)
+        if qno is not None:
+            seen_qnos.add(qno)
+
+    # 2. Add fallback items for structured questions missing from exam_items.
+    for qno in ordered_qnos:
+        if qno in seen_qnos:
+            continue
+        sq = structured_by_qno[qno]
+        q_body = sq.get("question") or sq.get("question_text") or ""
+        opts = sq.get("options") or []
+        # Normalize options to dict {A: ..., B: ...} like _build_exam_items.
+        choices: Dict[str, str] = {}
+        if isinstance(opts, list):
+            keys = ["A", "B", "C", "D", "E", "F", "G", "H"]
+            for i, opt in enumerate(opts):
+                if i >= len(keys):
+                    break
+                # Strip leading "a. " / "b. " prefixes from the parser.
+                clean = re.sub(r"^\s*[a-zA-Z]\s*[\.\)]\s*", "", str(opt))
+                choices[keys[i]] = clean
+        elif isinstance(opts, dict):
+            choices = {str(k): str(v) for k, v in opts.items()}
+        q_hash = hashlib.sha256(q_body.strip().encode("utf-8")).hexdigest() if q_body else None
+        imgs = sq.get("images") or []
+        fallback = {
+            "question_number": qno,
+            "question_text": q_body,
+            "question_body": q_body,
+            "question_body_hash": q_hash,
+            "choices": choices,
+            "choices_reference": sq.get("choices_reference"),
+            "correct_answer": None,  # LLM did not extract this
+            "question_type": "multiple_choice",
+            "max_score": 1.0,
+            "bloom_level": None,
+            "difficulty_level": None,
+            "suggested_indicators": [],
+            "associated_objects": sq.get("associated_objects", []),
+            "confidence": "LOW",  # fallback item — lower confidence
+            "images": imgs,
+            "_reconciled_fallback": True,
+        }
+        deduped.append(fallback)
+        seen_qnos.add(qno)
+        logger.info(
+            "KRU: reconcile added fallback item for missing qno=%s (text=%r)",
+            qno, q_body[:60],
+        )
+
+    # 3. Sort by the structured question number where possible, then
+    # re-number sequentially 1..N.
+    def _sort_key(it: Dict[str, Any]) -> tuple:
+        qno = it.get("question_number")
+        try:
+            return (0, int(qno))
+        except (TypeError, ValueError):
+            return (1, 0)
+
+    deduped.sort(key=_sort_key)
+    for i, it in enumerate(deduped):
+        it["question_number"] = i + 1
+
+    return deduped
 
 
 def _parse_indicator_ids(obec_indicator_ids: str) -> list:

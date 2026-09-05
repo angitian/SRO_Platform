@@ -63,9 +63,10 @@ def upgrade() -> None:
                 SELECT 1 FROM users u
                 JOIN teachers t ON u.id = t.user_id
                 JOIN projects p ON p.id = documents.project_id
+                JOIN teachers owner_t ON owner_t.user_id = p.owner_id
                 WHERE u.id = current_app_user_id()
                   AND u.role = 'school_admin'
-                  AND p.school_id = t.school_id
+                  AND owner_t.school_id = t.school_id
                   AND p.is_deleted = false
             )
         )
@@ -105,9 +106,10 @@ def upgrade() -> None:
                 JOIN teachers t ON u.id = t.user_id
                 JOIN documents d ON d.id = document_assets.document_id
                 JOIN projects p ON p.id = d.project_id
+                JOIN teachers owner_t ON owner_t.user_id = p.owner_id
                 WHERE u.id = current_app_user_id()
                   AND u.role = 'school_admin'
-                  AND p.school_id = t.school_id
+                  AND owner_t.school_id = t.school_id
                   AND p.is_deleted = false
             )
         )

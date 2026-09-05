@@ -56,7 +56,7 @@ export default function KeyManagementPage() {
   return (
     <div className="p-6 max-w-6xl mx-auto">
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold">🔐 จัดการ Encryption Keys</h1>
+        <h1 className="text-2xl font-bold">🔐 จัดการกุญแจ <span className="text-base font-medium text-muted-foreground">(Key Management)</span></h1>
         <div className="flex items-center gap-2 px-3 py-1.5 bg-muted rounded-lg text-sm">
           <Shield className="h-4 w-4 text-muted-foreground" />
           <span className="font-medium text-foreground">

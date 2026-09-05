@@ -108,6 +108,40 @@ async def test_encryption_endpoints_admin_only(client: AsyncClient, auth_headers
     assert response.status_code in (403, 401, 404), f"Unexpected status: {response.status_code}"
 
 
+# ── Rate limiter client-IP resolution (production proxy fix) ────────────────
+
+def _make_request(headers: dict = None, client_host: str = "127.0.0.1"):
+    from starlette.requests import Request
+
+    hdrs = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v1/auth/login",
+        "query_string": b"",
+        "headers": hdrs,
+        "client": (client_host, 12345),
+        "server": ("test", 80),
+    }
+    return Request(scope)
+
+
+def test_resolve_client_ip_uses_xff_first_entry():
+    """Behind nginx, X-Forwarded-For's first entry is the real client IP."""
+    from app.api.router import _resolve_client_ip
+
+    req = _make_request({"X-Forwarded-For": "203.0.113.5, 10.0.0.2"})
+    assert _resolve_client_ip(req) == "203.0.113.5"
+
+
+def test_resolve_client_ip_falls_back_to_socket_peer():
+    """Without X-Forwarded-For (dev), fall back to the socket peer."""
+    from app.api.router import _resolve_client_ip
+
+    req = _make_request({})
+    assert _resolve_client_ip(req) == "127.0.0.1"
+
+
 @pytest.mark.asyncio
 async def test_cross_school_access_blocked(client: AsyncClient, auth_headers: dict):
     """Test that users cannot access data outside their school scope."""

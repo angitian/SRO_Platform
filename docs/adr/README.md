@@ -1,0 +1,53 @@
+# Architecture Decision Records (ADR) — SRO App V2
+
+> บันทึกการตัดสินใจทางสถาปัตยกรรม/การออกแบบ **พร้อมเหตุผล** — เพื่อไม่ให้ลืมว่าทำไมโค้ดถึงเป็นแบบนี้
+> อ่านก่อน: อยากรู้ว่าทำไมระบบ X ถึงออกแบบแบบนี้ → เปิด ADR ที่เกี่ยวข้อง → แล้วค่อยอ่านโค้ด
+
+## วิธีใช้งาน
+
+- **ค้นหา:** `ADR-0001` ถึง `ADR-0010` เรียงตามเวลา สรุปล่าสุดอยู่ท้ายตาราง
+- **เขียน ADR ใหม่:** เมื่อตัดสินใจเรื่องที่กระทบโครงสร้าง/สัญญา/ข้อมูล (เช่น เปลี่ยน schema, เพิ่ม provider, เปลี่ยน flow) — คัดลอก template ด้านล่าง เขียนใน PR/commit เดียวกับโค้ด
+- **หลักการ:** สั้น (≤60 บรรทัด), อิงโค้ดจริง (มี path), เขียน "ทำไม" ไม่ใช่แค่ "ทำอะไร"
+
+## สารบัญ ADR
+
+| # | เรื่อง | สถานะ | วันที่ |
+|---|---|---|---|
+| [ADR-0001](ADR-0001-plugin-architecture.md) | สถาปัตยกรรม Plugin (base framework + kru domain) | Accepted | 2026-09-02 |
+| [ADR-0002](ADR-0002-deterministic-first-extraction.md) | Extraction แบบ Deterministic-first (LLM เป็นตัวสำรอง) | Accepted | 2026-09-02 |
+| [ADR-0003](ADR-0003-zero-knowledge-student-data.md) | Zero-knowledge ข้อมูลนักเรียน (PDPA) | Accepted | 2026-09-02 |
+| [ADR-0004](ADR-0004-uuid-both-format.md) | Query UUID แบบ both-format (SQLite 32 vs PG 36 chars) | Accepted | 2026-09-02 |
+| [ADR-0005](ADR-0005-alembic-only-migrations.md) | Alembic เป็นทางเดียวสำหรับ schema change | Accepted | 2026-09-02 |
+| [ADR-0006](ADR-0006-test-through-proxy.md) | ทดสอบ API ผ่าน proxy :3000 ไม่ใช่ :8000 | Accepted | 2026-09-02 |
+| [ADR-0007](ADR-0007-docx-parser-mammoth.md) | DOCX parser = Mammoth + BeautifulSoup | Accepted | 2026-09-02 |
+| [ADR-0008](ADR-0008-llm-multi-provider.md) | LLM แบบ multi-provider ผ่าน factory ชั้นเดียว | Accepted | 2026-09-02 |
+| [ADR-0009](ADR-0009-rbac-rls-school-mode.md) | RBAC + RLS แบบ school-mode | Accepted | 2026-09-02 |
+| [ADR-0010](ADR-0010-soft-delete-scope-isolation.md) | Soft-delete ต้องมี scope isolation (document_id เสมอ) | Accepted | 2026-09-02 |
+
+> หมายเหตุ: ADR-0001–0010 เป็นการ **backfill** จากหลักฐานที่มีอยู่ (git log, docs/FINAL_REPORT.md, .agents/AGENTS.md, โค้ด) — วันที่ในตารางคือวันที่บันทึก ไม่ใช่วันที่ตัดสินใจจริง (ส่วนใหญ่เกิดขึ้นระหว่าง พ.ค.–ส.ค. 2026)
+
+---
+
+## Template สำหรับ ADR ใหม่
+
+```markdown
+# ADR-00XX: <ชื่อเรื่องสั้น>
+
+- สถานะ: Proposed | Accepted | Superseded by ADR-00XX
+- วันที่: YYYY-MM-DD
+
+## บริบท (Context)
+ทำไมต้องตัดสินใจนี้ — ปัญหาที่เจอจริง, ข้อจำกัด, เหตุการณ์ที่นำไปสู่
+
+## การตัดสินใจ (Decision)
+เลือกอะไร, รูปแบบ/ไฟล์ที่เกี่ยวข้อง (path จริง)
+
+## ผลที่ตามมา (Consequences)
+- ดี: ...
+- เสี่ยง/ข้อเสีย: ...
+- ต้องจำ: ... (ใส่กติกาลง AGENTS.md ด้วยถ้าเป็นกฎ)
+
+## ทางเลือกที่ปฏิเสธ (Alternatives)
+- ทางเลือก A: ทำไมไม่เลือก
+- ทางเลือก B: ทำไมไม่เลือก
+```

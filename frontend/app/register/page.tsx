@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2, UserPlus, Check, X } from "lucide-react";
 import { registerApi, saveAuthData } from "@/lib/auth";
+import { hydrateAuthStore } from "@/lib/store/auth-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -73,6 +74,7 @@ export default function RegisterPage() {
     try {
       const data = await registerApi(form.email, form.username, form.password, form.full_name);
       saveAuthData(data);
+      hydrateAuthStore(data);
       router.push("/onboarding");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Registration failed. Please try again.");

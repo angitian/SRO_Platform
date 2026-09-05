@@ -37,7 +37,7 @@ import { ScoreMappingModal, type ScoreMappingModalProps } from "@/components/kru
 import { ScoreAnalyticsPanel, type ScoreAnalyticsData } from "@/components/kru/ScoreAnalyticsPanel";
 import { DetailedReportModal, type ReportCardDetail } from "@/components/kru/DetailedReportModal";
 import { keyring } from "@/lib/keyring";
-import { getDecryptionKeyEntry } from "@/lib/pdpa-utils";
+import { getDecryptionKeyEntry, setDecryptionKey } from "@/lib/pdpa-utils";
 import { TabUploadLesson } from "./tabs/TabUploadLesson";
 import { TabAssessment } from "./tabs/TabAssessment";
 import { TabAnswerKey } from "./tabs/TabAnswerKey";
@@ -1745,7 +1745,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // scores_json instead of a file. Reuses the same analytics + report
   // pipeline as the file upload path.
   const [gridSaving, setGridSaving] = useState(false);
-  const handleSaveGridScores = async (scoresJson: string) => {
+  const handleSaveGridScores = async (scoresJson: string, totalOnly?: boolean) => {
     if (!selectedClassroomId || !teacherIdState) {
       setScoreUploadError("กรุณาเลือกห้องเรียนก่อนบันทึกคะแนน");
       return;
@@ -1758,11 +1758,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setGridSaving(true);
     setScoreUploadError(null);
     try {
+      // P14-followup v2: in "คะแนนรวม" mode the grid emits a single
+      // total value per student. Omit exam_batch_id so the backend
+      // doesn't map that single value onto question 1 of the batch.
+      const batchIdForSave = totalOnly ? undefined : (selectedExamBatchId || undefined);
       const res = await kruApi.uploadScoresJson(
         scoresJson,
         keyEntry.key,
         selectedClassroomId,
-        selectedExamBatchId || undefined,
+        batchIdForSave,
         scoreTitle || undefined,
         assessmentType || undefined,
         examDate || undefined,
@@ -1856,8 +1860,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       // resolve it from the template file's metadata sheet when present.
       const res = await kruApi.previewScores(
         scoreFile,
-        selectedClassroomId || undefined,
         keyEntry.key,
+        selectedClassroomId || undefined,
         undefined,
         selectedExamBatchId || undefined,
       );
@@ -1898,9 +1902,9 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
       const res = await kruApi.uploadScores(
         scoreFile,
-        selectedClassroomId,
         keyEntry.key,
         overrides,
+        selectedClassroomId,
         undefined,
         course.year || undefined,
         selectedExamBatchId || undefined,
@@ -2444,6 +2448,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             templateSuccess={templateSuccess}
             fileMetadata={scoreFileMetadata}
             encryptionKey={teacherIdState ? getDecryptionKeyEntry(teacherIdState)?.key : undefined}
+            teacherId={teacherIdState}
             onSaveGridScores={handleSaveGridScores}
             gridSaving={gridSaving}
           />

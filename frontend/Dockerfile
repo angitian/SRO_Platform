@@ -7,8 +7,9 @@ RUN apk add --no-cache libc6-compat postgresql-client
 WORKDIR /app
 
 # Install dependencies based on the preferred package manager
+# npm ci — installs exactly from package-lock.json for reproducible builds
 COPY package.json package-lock.json* ./
-RUN npm install
+RUN npm ci
 
 # Rebuild the source code only when needed
 FROM base AS builder

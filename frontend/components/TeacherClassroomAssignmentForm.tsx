@@ -1,7 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { postgresApi } from "@/lib/api";
+import { SearchableSelect, type SearchableOption } from "@/components/admin/searchable-select";
+
+interface TeacherListItem {
+  id: string;
+  full_name: string;
+  email: string;
+  school_name: string | null;
+}
 
 export function TeacherClassroomAssignmentForm() {
   const [teacherId, setTeacherId] = useState("");
@@ -13,6 +21,30 @@ export function TeacherClassroomAssignmentForm() {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState("");
   const [error, setError] = useState("");
+
+  const [teachers, setTeachers] = useState<TeacherListItem[]>([]);
+  const [teachersLoading, setTeachersLoading] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const res = await postgresApi.get("/admin/teachers");
+        if (mounted) setTeachers(res.data);
+      } catch (err) {
+        console.error("Failed to fetch teachers:", err);
+      } finally {
+        if (mounted) setTeachersLoading(false);
+      }
+    })();
+    return () => { mounted = false; };
+  }, []);
+
+  const teacherOptions: SearchableOption[] = teachers.map((t) => ({
+    value: t.id,
+    label: t.full_name,
+    subLabel: t.email + (t.school_name ? ` — ${t.school_name}` : ""),
+  }));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,7 +67,6 @@ export function TeacherClassroomAssignmentForm() {
         is_primary: isPrimary,
       });
       setSuccess("กำหนดครู → ห้องเรียน สำเร็จ");
-      // Reset form
       setTeacherId("");
       setClassroom("");
       setGradeLevel("");
@@ -61,14 +92,15 @@ export function TeacherClassroomAssignmentForm() {
       )}
 
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Teacher ID</label>
-        <input
-          type="text"
+        <label className="block text-sm font-medium text-gray-700 mb-1">ครู</label>
+        <SearchableSelect
+          options={teacherOptions}
           value={teacherId}
-          onChange={(e) => setTeacherId(e.target.value)}
-          className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"
-          placeholder="UUID ของครู"
-          required
+          onChange={setTeacherId}
+          placeholder="เลือกครู (ค้นหาด้วยชื่อ / email)"
+          loading={teachersLoading}
+          emptyText="ไม่พบครู"
+          ariaLabel="เลือกครู"
         />
       </div>
 
@@ -132,20 +164,22 @@ export function TeacherClassroomAssignmentForm() {
         <span className="text-sm text-gray-700">ครูประจำชั้น (Primary)</span>
       </label>
 
-      <button
-        type="submit"
-        disabled={loading}
-        className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold text-sm py-2.5 rounded-xl flex items-center justify-center gap-2 transition-all disabled:opacity-60"
-      >
-        {loading ? (
-          <>
-            <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
-            กำลังบันทึก...
-          </>
-        ) : (
-          "กำหนดครู → ห้องเรียน"
-        )}
-      </button>
+      <div className="flex justify-end">
+        <button
+          type="submit"
+          disabled={loading}
+          className="px-6 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold text-sm py-2.5 rounded-xl flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+        >
+          {loading ? (
+            <>
+              <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
+              กำลังบันทึก...
+            </>
+          ) : (
+            "กำหนดครู → ห้องเรียน"
+          )}
+        </button>
+      </div>
     </form>
   );
 }

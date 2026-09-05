@@ -1,60 +1,68 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   Database,
-  Cpu,
-  ShieldCheck,
-  Activity,
   Loader2,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
 import { postgresApi } from "@/lib/api";
 import { useAuthStore } from "@/lib/store/auth-store";
-import { showApiErrorToast } from "@/lib/store/toast-store";
+import { showApiErrorToast, toast } from "@/lib/store/toast-store";
 import { Button } from "@/components/ui/button";
+import { StatCards } from "@/components/admin/usage/StatCards";
+import { LlmCostsTab } from "@/components/admin/usage/LlmCostsTab";
+import { SchoolsTab } from "@/components/admin/usage/SchoolsTab";
+import { TeachersTab } from "@/components/admin/usage/TeachersTab";
+import { UserUsageDrawer } from "@/components/admin/usage/UserUsageDrawer";
+import { FileActivityTab } from "@/components/admin/usage/FileActivityTab";
+import { SecurityTab } from "@/components/admin/usage/SecurityTab";
+import type {
+  LLMUsageSummary,
+  ConsentLog,
+  KeyMigrationLog,
+  PerUserResponse,
+  PerSchoolUsage,
+  PerSchoolResponse,
+  AuthAuditResponse,
+  FileActivityResponse,
+  UsageTabKey,
+} from "@/components/admin/usage/types";
+import type {
+  UsageTimeSeriesResponse,
+  FileActivitySummaryResponse,
+  AuthAuditSummaryResponse,
+} from "@/components/admin/overview/types";
 
-// ── Types ────────────────────────────────────────────────────────────────────
-interface LLMUsageSummary {
-  totalRequests: number;
-  totalPromptTokens: number;
-  totalOutputTokens: number;
-  totalTokens: number;
-  totalCostUsd: number;
-  totalCostThb: number;
-  byTaskType: Record<string, { requests: number; tokens: number; costUsd: number }>;
-  byProvider: Record<string, { requests: number; tokens: number; costUsd: number }>;
-  recentRequests: Array<{
-    id: string;
-    task_type: string;
-    provider: string;
-    model: string;
-    total_tokens: number;
-    estimated_cost_thb: number;
-    created_at: string;
-  }>;
-}
+const TAB_STORAGE_KEY = "admin-usage-tab";
+// All known tabs. The "schools" tab is admin-only — school_admin sees a
+// filtered list (see visibleTabs below) because they manage a single school
+// and a "school overview" of one row is meaningless; what they need is the
+// teacher list (Tab "teachers"), which the backend already scopes to their
+// own school via /admin/usage/per-user.
+const ALL_TABS: { key: UsageTabKey; label: string; adminOnly?: boolean }[] = [
+  { key: "llm", label: "LLM & Costs" },
+  { key: "schools", label: "โรงเรียน", adminOnly: true },
+  { key: "teachers", label: "ครู" },
+  { key: "files", label: "File Activity" },
+  { key: "security", label: "Security & Compliance" },
+];
 
-interface ConsentLog {
-  id: string;
-  teacher_id: string;
-  document_title: string;
-  consent_type: string;
-  granted: boolean;
-  created_at: string;
-}
-
-interface KeyMigrationLog {
-  id: string;
-  school_id: string;
-  migration_type: string | null;
-  from_key_type: string | null;
-  to_key_type: string | null;
-  students_migrated: number | null;
-  migrated_by: string | null;
-  reason: string | null;
-  created_at: string | null;
+// Legacy "users" tab was split into "schools" + "teachers" in this version.
+// Map any persisted "users" value to the closest new tab so a returning user
+// doesn't land on a non-existent tab. admin → "schools" (overview first),
+// school_admin → "teachers" (their only meaningful view).
+function migrateSavedTab(saved: string | null, role: string | undefined): UsageTabKey {
+  if (!saved) return "llm";
+  if (saved === "users") {
+    return role === "school_admin" ? "teachers" : "schools";
+  }
+  // Reject tabs the user's role can't see (e.g. school_admin with saved "schools").
+  if (saved === "schools" && role === "school_admin") {
+    return "teachers";
+  }
+  return ALL_TABS.some((t) => t.key === saved) ? (saved as UsageTabKey) : "llm";
 }
 
 // ── Component ────────────────────────────────────────────────────────────────
@@ -65,18 +73,68 @@ export default function UsageAuditPage() {
   const [llmSummary, setLlmSummary] = useState<LLMUsageSummary | null>(null);
   const [consentLogs, setConsentLogs] = useState<ConsentLog[]>([]);
   const [keyMigrationLogs, setKeyMigrationLogs] = useState<KeyMigrationLog[]>([]);
+  const [perUser, setPerUser] = useState<PerUserResponse | null>(null);
+  const [perSchool, setPerSchool] = useState<PerSchoolUsage[]>([]);
+  // Full per-school response (items + unassigned block) for the Tab 2
+  // school overview table's "ยังไม่ระบุโรงเรียน/อิสระ" row.
+  const [perSchoolResponse, setPerSchoolResponse] = useState<PerSchoolResponse | null>(null);
+  // Tab 2 drill-down state: when drillSchoolId is set, the tab shows the
+  // teacher list for that school (fetched via per-user?school_id=...).
+  const [drillSchoolId, setDrillSchoolId] = useState<string | null>(null);
+  const [drillSchoolName, setDrillSchoolName] = useState<string | null>(null);
+  const [schoolUsers, setSchoolUsers] = useState<PerUserResponse | null>(null);
+  const [schoolUsersLoading, setSchoolUsersLoading] = useState(false);
+  // User Usage Inspector Drawer state: when selectedUserId is non-null
+  // the drawer opens and fetches the breakdown endpoint.
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [authAudit, setAuthAudit] = useState<AuthAuditResponse | null>(null);
+  const [auditEventFilter, setAuditEventFilter] = useState<string>("");
+  const [auditPage, setAuditPage] = useState(1);
+  const [fileActivity, setFileActivity] = useState<FileActivityResponse | null>(null);
+  const [fileActionFilter, setFileActionFilter] = useState<string>("");
+  const [filePage, setFilePage] = useState(1);
+  const [userPage, setUserPage] = useState(1);
+  // New chart data sources (Phase 3 — visual analytics above the raw tables).
+  const [timeSeries, setTimeSeries] = useState<UsageTimeSeriesResponse | null>(null);
+  const [fileSummary, setFileSummary] = useState<FileActivitySummaryResponse | null>(null);
+  const [authSummary, setAuthSummary] = useState<AuthAuditSummaryResponse | null>(null);
+  // Note: the old combined "Users & Schools" tab had a `selectedSchool` chart
+  // drill-down filter that overlapped with `drillSchoolId`. It was removed when
+  // the tab was split — SchoolsTab now drives drill-down via drillSchoolId only.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [days, setDays] = useState(30);
+  const [activeTab, setActiveTab] = useState<UsageTabKey>(() => {
+    if (typeof window === "undefined") return "llm";
+    const saved = window.localStorage.getItem(TAB_STORAGE_KEY);
+    // role isn't available in the initializer; we re-validate in an effect
+    // below once we know the role. Default to admin migration path.
+    return migrateSavedTab(saved, undefined);
+  });
+  // Guards the one-shot auto-retry so a transient blip (e.g. backend restart
+  // mid-load) self-heals without spamming retries on a persistent outage.
+  const retriedRef = useRef(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [llmRes, consentRes, keyMigRes] = await Promise.allSettled([
+      const [llmRes, consentRes, keyMigRes, perUserRes, perSchoolRes, auditRes, fileRes, tsRes, fileSumRes, authSumRes] = await Promise.allSettled([
         postgresApi.get("/kru/llm-usage-summary", { params: { days } }),
         postgresApi.get("/teacher-consents", { params: { limit: 50 } }),
         postgresApi.get("/encryption/key-migration-logs", { params: { limit: 50 } }),
+        postgresApi.get("/admin/usage/per-user", { params: { days, page: userPage, size: 50 } }),
+        postgresApi.get("/admin/usage/per-school", { params: { days } }),
+        postgresApi.get("/admin/auth-audit-logs", {
+          params: { page: auditPage, size: 50, ...(auditEventFilter ? { event: auditEventFilter } : {}) },
+        }),
+        postgresApi.get("/admin/file-activity-logs", {
+          params: { page: filePage, size: 50, ...(fileActionFilter ? { action: fileActionFilter } : {}) },
+        }),
+        // New chart-data endpoints (Phase 3).
+        postgresApi.get("/admin/usage/time-series", { params: { days } }),
+        postgresApi.get("/admin/usage/file-activity-summary", { params: { days } }),
+        postgresApi.get("/admin/usage/auth-audit-summary", { params: { days } }),
       ]);
 
       if (llmRes.status === "fulfilled") {
@@ -90,17 +148,68 @@ export default function UsageAuditPage() {
         const items = (keyMigRes.value as any)?.data?.items || [];
         setKeyMigrationLogs(items);
       }
+      if (perUserRes.status === "fulfilled") {
+        setPerUser((perUserRes.value as any)?.data || null);
+      }
+      if (perSchoolRes.status === "fulfilled") {
+        const psData = (perSchoolRes.value as any)?.data;
+        setPerSchool(psData?.items || []);
+        setPerSchoolResponse(psData ?? null);
+      }
+      if (auditRes.status === "fulfilled") {
+        setAuthAudit((auditRes.value as any)?.data || null);
+      }
+      if (fileRes.status === "fulfilled") {
+        setFileActivity((fileRes.value as any)?.data || null);
+      }
+      if (tsRes.status === "fulfilled") {
+        setTimeSeries((tsRes.value as any)?.data || null);
+      }
+      if (fileSumRes.status === "fulfilled") {
+        setFileSummary((fileSumRes.value as any)?.data || null);
+      }
+      if (authSumRes.status === "fulfilled") {
+        setAuthSummary((authSumRes.value as any)?.data || null);
+      }
 
-      // Surface rejected promises — allSettled doesn't throw
-      const rejected = [llmRes, consentRes, keyMigRes].filter(
-        (r) => r.status === "rejected"
-      ) as Array<{ status: "rejected"; reason: any }>;
-      if (rejected.length === 3) {
-        const err = rejected[0]?.reason;
+      // Surface rejected promises — allSettled doesn't throw.
+      // Distinguish total outage (scary "server unreachable" toast) from a
+      // partial failure (gentle warning naming the failed sections + one-shot
+      // auto-retry) so a transient blip like a backend restart mid-load
+      // doesn't look like a total outage and the user knows what's missing.
+      const results = [
+        { label: "LLM Summary", res: llmRes },
+        { label: "Consent", res: consentRes },
+        { label: "Key Migration", res: keyMigRes },
+        { label: "Per-User", res: perUserRes },
+        { label: "Per-School", res: perSchoolRes },
+        { label: "Security Log", res: auditRes },
+        { label: "File Activity", res: fileRes },
+        { label: "Time-Series", res: tsRes },
+        { label: "File Summary", res: fileSumRes },
+        { label: "Auth Summary", res: authSumRes },
+      ];
+      const failedLabels = results
+        .filter((r) => r.res.status === "rejected")
+        .map((r) => r.label);
+      if (failedLabels.length === results.length) {
+        // Total outage — every request failed. Show the full error path.
+        const err = (results[0]?.res as { status: "rejected"; reason: any } | undefined)?.reason;
         setError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
         showApiErrorToast(err);
-      } else if (rejected.length > 0) {
-        showApiErrorToast(rejected[0]?.reason);
+      } else if (failedLabels.length > 0) {
+        // Partial failure — some sections loaded, some didn't. Avoid the
+        // misleading "check your internet" toast; warn gently (naming the
+        // failed sections) and auto-retry once so the page self-heals from
+        // a restart/deploy blip.
+        toast.warning(
+          "โหลดข้อมูลบางส่วนไม่สำเร็จ",
+          `ส่วนที่ยังโหลดไม่ได้: ${failedLabels.join(", ")} — ระบบจะลองใหม่อัตโนมัติ`,
+        );
+        if (!retriedRef.current) {
+          retriedRef.current = true;
+          setTimeout(() => loadData(), 2500);
+        }
       }
     } catch (err: any) {
       setError(err?.message || "โหลดข้อมูลไม่สำเร็จ");
@@ -108,16 +217,81 @@ export default function UsageAuditPage() {
     } finally {
       setLoading(false);
     }
-  }, [days]);
+  }, [days, userPage, auditPage, auditEventFilter, filePage, fileActionFilter]);
 
   useEffect(() => {
+    // Reset the one-shot auto-retry budget whenever the data slice changes
+    // (new day window, filter, page, etc.) so each user-driven load gets a
+    // fresh retry. The auto-retry's direct loadData() call bypasses this,
+    // keeping the ref armed during the retry itself.
+    retriedRef.current = false;
     if (canAdmin) loadData();
     else { setLoading(false); setError("ไม่มีสิทธิ์เข้าถึงหน้านี้"); }
   }, [canAdmin, loadData]);
 
+  // Re-validate the persisted active tab once we know the user's role.
+  // The initializer can't see the role (zustand selector runs after render
+  // starts), so a school_admin with a stale "users"/"schools" in localStorage
+  // would otherwise land on a hidden tab. Re-migrate using the real role and
+  // also persist the corrected value.
+  useEffect(() => {
+    if (!userRole) return;
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem(TAB_STORAGE_KEY) : null;
+    const corrected = migrateSavedTab(saved, userRole);
+    setActiveTab((cur) => (cur === corrected ? cur : corrected));
+  }, [userRole]);
+
+  // Tabs visible to the current role. school_admin doesn't see "schools".
+  const visibleTabs = useMemo(
+    () => ALL_TABS.filter((t) => !t.adminOnly || userRole === "admin"),
+    [userRole],
+  );
+
+  // ── Tab 2 drill-down: fetch teachers for the selected school ────────────
+  // Triggered when the user clicks a school row in the overview table.
+  // Uses the per-user endpoint with school_id=... (or "unassigned") and a
+  // large page size so the whole school is fetched in one request.
+  const fetchSchoolUsers = useCallback(async (schoolId: string) => {
+    setSchoolUsersLoading(true);
+    try {
+      const res = await postgresApi.get("/admin/usage/per-user", {
+        params: { days, page: 1, size: 100, school_id: schoolId },
+      });
+      setSchoolUsers((res as any)?.data ?? null);
+    } catch (err: any) {
+      showApiErrorToast(err);
+      setSchoolUsers(null);
+    } finally {
+      setSchoolUsersLoading(false);
+    }
+  }, [days]);
+
+  useEffect(() => {
+    if (drillSchoolId) {
+      fetchSchoolUsers(drillSchoolId);
+    } else {
+      setSchoolUsers(null);
+    }
+  }, [drillSchoolId, fetchSchoolUsers]);
+
+  // Reset drill-down + drawer when the days window changes so stale
+  // school-scoped data doesn't persist across time-range switches.
+  useEffect(() => {
+    setDrillSchoolId(null);
+    setDrillSchoolName(null);
+    setSelectedUserId(null);
+  }, [days]);
+
+  // Persist active tab across reloads.
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TAB_STORAGE_KEY, activeTab);
+    }
+  }, [activeTab]);
+
   if (!canAdmin) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-full flex items-center justify-center bg-background">
         <div className="text-center">
           <AlertCircle className="w-12 h-12 text-amber-500 mx-auto mb-3" />
           <h1 className="text-xl font-bold text-foreground mb-1">ไม่มีสิทธิ์เข้าถึง</h1>
@@ -128,14 +302,14 @@ export default function UsageAuditPage() {
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-full bg-background text-foreground">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {/* Header */}
         <div className="mb-6 flex items-center justify-between flex-wrap gap-3">
           <div>
             <div className="flex items-center gap-2 mb-1">
               <Database className="w-6 h-6 text-sky-600" aria-hidden />
-              <h1 className="text-2xl font-bold text-foreground">การใช้งานและ Log</h1>
+              <h1 className="text-2xl font-bold text-foreground">การใช้งานและ Log <span className="text-base font-medium text-muted-foreground">(Usage &amp; Audit)</span></h1>
             </div>
             <p className="text-sm text-muted-foreground">
               ติดตามการใช้งาน LLM, ประวัติ PDPA consent, การเปลี่ยนแปลงกุญแจเข้ารหัส และผู้ใช้ที่ active
@@ -152,7 +326,7 @@ export default function UsageAuditPage() {
               <option value={30}>30 วัน</option>
               <option value={90}>90 วัน</option>
             </select>
-            <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
+            <Button variant="outline" size="sm" onClick={() => { retriedRef.current = false; loadData(); }} disabled={loading}>
               <RefreshCw className={`w-4 h-4 mr-1 ${loading ? "animate-spin" : ""}`} />
               รีเฟรช
             </Button>
@@ -174,236 +348,105 @@ export default function UsageAuditPage() {
 
         {!loading && (
           <>
-            {/* Quick stats */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-              <StatCard
-                label="LLM Requests"
-                value={llmSummary?.totalRequests?.toLocaleString() || "—"}
-                icon={Cpu}
-                color="text-sky-600"
-              />
-              <StatCard
-                label="Total Tokens"
-                value={llmSummary?.totalTokens?.toLocaleString() || "—"}
-                icon={Activity}
-                color="text-indigo-600"
-              />
-              <StatCard
-                label="ค่าใช้จ่าย (฿)"
-                value={llmSummary?.totalCostThb?.toFixed(2) || "—"}
-                icon={Database}
-                color="text-amber-600"
-              />
-              <StatCard
-                label="Consent Records"
-                value={consentLogs.length}
-                icon={ShieldCheck}
-                color="text-emerald-600"
-              />
+            {/* Summary cards + tab bar — normal DOM flow (no sticky/floating).
+                Why: a previous sticky+backdrop-blur wrapper caused scrolling
+                tables to ghost through the translucent bar and visually
+                overlap the stat cards. Keep cards/tabs as plain siblings
+                above the tab content so nothing can float over the tables. */}
+            <div className="mb-6">
+              <StatCards llmSummary={llmSummary} consentCount={consentLogs.length} />
+              <div
+                className="flex gap-1 bg-muted/30 rounded-lg p-1 overflow-x-auto"
+                role="tablist"
+                aria-label="ส่วนการใช้งาน"
+              >
+                {visibleTabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab.key}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`px-4 py-2 text-sm font-medium rounded-md transition-all whitespace-nowrap ${
+                      activeTab === tab.key
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* LLM Usage by Task Type */}
-            {llmSummary && Object.keys(llmSummary.byTaskType).length > 0 && (
-              <section className="mb-8">
-                <h2 className="text-lg font-bold text-foreground mb-3">การใช้งาน LLM รายประเภทงาน</h2>
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-sm" role="table">
-                    <thead className="bg-muted/50">
-                      <tr>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">ประเภทงาน</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Requests</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Tokens</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Cost (฿)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(llmSummary.byTaskType).map(([task, data]) => (
-                        <tr key={task} className="border-t border-border">
-                          <td className="p-3 font-medium text-foreground">{task}</td>
-                          <td className="p-3 text-right text-foreground">{data.requests.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">{data.tokens.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">{(data.costUsd * 36).toFixed(2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
-
-            {/* LLM Usage by Provider */}
-            {llmSummary && Object.keys(llmSummary.byProvider).length > 0 && (
-              <section className="mb-8">
-                <h2 className="text-lg font-bold text-foreground mb-3">การใช้งาน LLM ราย Provider</h2>
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-sm" role="table">
-                    <thead className="bg-muted/50">
-                      <tr>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">Provider</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Requests</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Tokens</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Cost (USD)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(llmSummary.byProvider).map(([provider, data]) => (
-                        <tr key={provider} className="border-t border-border">
-                          <td className="p-3 font-medium text-foreground">{provider}</td>
-                          <td className="p-3 text-right text-foreground">{data.requests.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">{data.tokens.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">${data.costUsd.toFixed(2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
-
-            {/* Recent LLM Requests */}
-            {llmSummary?.recentRequests && llmSummary.recentRequests.length > 0 && (
-              <section className="mb-8">
-                <h2 className="text-lg font-bold text-foreground mb-3">LLM Requests ล่าสุด</h2>
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-sm" role="table">
-                    <thead className="bg-muted/50">
-                      <tr>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เวลา</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">ประเภท</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">Provider/Model</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Tokens</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">Cost (฿)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {llmSummary.recentRequests.slice(0, 20).map((req) => (
-                        <tr key={req.id} className="border-t border-border">
-                          <td className="p-3 text-muted-foreground">
-                            {new Date(req.created_at).toLocaleString("th-TH")}
-                          </td>
-                          <td className="p-3 font-medium text-foreground">{req.task_type}</td>
-                          <td className="p-3 text-foreground">{req.provider} / {req.model}</td>
-                          <td className="p-3 text-right text-foreground">{req.total_tokens?.toLocaleString()}</td>
-                          <td className="p-3 text-right text-foreground">{req.estimated_cost_thb?.toFixed(2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
-
-            {/* PDPA Consent Audit Trail */}
-            <section className="mb-8">
-              <h2 className="text-lg font-bold text-foreground mb-3">PDPA Consent Audit Trail</h2>
-              {consentLogs.length === 0 ? (
-                <div className="bg-muted/30 border border-border rounded-xl p-6 text-center text-sm text-muted-foreground">
-                  ยังไม่มีประวัติ consent
-                </div>
-              ) : (
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-sm" role="table">
-                    <thead className="bg-muted/50">
-                      <tr>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เวลา</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เอกสาร</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">ประเภท</th>
-                        <th scope="col" className="text-center p-3 font-medium text-muted-foreground">สถานะ</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {consentLogs.slice(0, 30).map((log) => (
-                        <tr key={log.id} className="border-t border-border">
-                          <td className="p-3 text-muted-foreground">
-                            {new Date(log.created_at).toLocaleString("th-TH")}
-                          </td>
-                          <td className="p-3 font-medium text-foreground">{log.document_title || "—"}</td>
-                          <td className="p-3 text-foreground">{log.consent_type || "—"}</td>
-                          <td className="p-3 text-center">
-                            {log.granted ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                                อนุญาต
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300">
-                                เพิกถอน
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+            <div>
+              {activeTab === "llm" && (
+                <LlmCostsTab
+                  llmSummary={llmSummary}
+                  timeSeries={timeSeries?.series ?? []}
+                />
               )}
-            </section>
-
-            {/* Key Migration Logs */}
-            <section className="mb-8">
-              <h2 className="text-lg font-bold text-foreground mb-3">ประวัติการเปลี่ยนแปลงกุญแจเข้ารหัส</h2>
-              {keyMigrationLogs.length === 0 ? (
-                <div className="bg-muted/30 border border-border rounded-xl p-6 text-center text-sm text-muted-foreground">
-                  ยังไม่มีประวัติการ migrate กุญแจเข้ารหัส
-                </div>
-              ) : (
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-sm" role="table">
-                    <thead className="bg-muted/50">
-                      <tr>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เวลา</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">ประเภท</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">จาก → ไป</th>
-                        <th scope="col" className="text-right p-3 font-medium text-muted-foreground">นักเรียนที่ migrate</th>
-                        <th scope="col" className="text-left p-3 font-medium text-muted-foreground">เหตุผล</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {keyMigrationLogs.slice(0, 30).map((log) => (
-                        <tr key={log.id} className="border-t border-border">
-                          <td className="p-3 text-muted-foreground">
-                            {log.created_at ? new Date(log.created_at).toLocaleString('th-TH') : '—'}
-                          </td>
-                          <td className="p-3 font-medium text-foreground">{log.migration_type || "—"}</td>
-                          <td className="p-3 text-foreground">
-                            {log.from_key_type || "—"} → {log.to_key_type || "—"}
-                          </td>
-                          <td className="p-3 text-right text-foreground">
-                            {log.students_migrated?.toLocaleString() ?? "—"}
-                          </td>
-                          <td className="p-3 text-muted-foreground">{log.reason || "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              {activeTab === "schools" && userRole === "admin" && (
+                <SchoolsTab
+                  perSchool={perSchool}
+                  perSchoolResponse={perSchoolResponse}
+                  drillSchoolId={drillSchoolId}
+                  drillSchoolName={drillSchoolName}
+                  schoolUsers={schoolUsers}
+                  schoolUsersLoading={schoolUsersLoading}
+                  onOpenUser={setSelectedUserId}
+                  onDrillSchool={(sid, sname) => {
+                    setDrillSchoolId(sid);
+                    setDrillSchoolName(sname);
+                  }}
+                  onClearDrill={() => {
+                    setDrillSchoolId(null);
+                    setDrillSchoolName(null);
+                  }}
+                />
               )}
-            </section>
+              {activeTab === "teachers" && (
+                <TeachersTab
+                  perUser={perUser}
+                  setUserPage={setUserPage}
+                  onOpenUser={setSelectedUserId}
+                />
+              )}
+              {activeTab === "files" && (
+                <FileActivityTab
+                  fileActivity={fileActivity}
+                  fileActionFilter={fileActionFilter}
+                  setFileActionFilter={setFileActionFilter}
+                  setFilePage={setFilePage}
+                  filePage={filePage}
+                  fileSummary={fileSummary}
+                />
+              )}
+              {activeTab === "security" && (
+                <SecurityTab
+                  authAudit={authAudit}
+                  auditEventFilter={auditEventFilter}
+                  setAuditEventFilter={setAuditEventFilter}
+                  auditPage={auditPage}
+                  setAuditPage={setAuditPage}
+                  consentLogs={consentLogs}
+                  keyMigrationLogs={keyMigrationLogs}
+                  authSummary={authSummary}
+                />
+              )}
+            </div>
           </>
         )}
       </div>
-    </div>
-  );
-}
 
-// ── Stat Card ────────────────────────────────────────────────────────────────
-function StatCard({
-  label,
-  value,
-  icon: Icon,
-  color,
-}: {
-  label: string;
-  value: number | string;
-  icon: React.ComponentType<{ className?: string }>;
-  color: string;
-}) {
-  return (
-    <div className="bg-card rounded-xl border border-border p-4 shadow-sm">
-      <div className="flex items-center gap-2 mb-2">
-        <Icon className={`w-4 h-4 ${color}`} aria-hidden />
-        <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      </div>
-      <p className="text-2xl font-bold text-foreground">{value}</p>
+      {/* User Usage Inspector Drawer — rendered at the page level so it
+          overlays regardless of which tab is active (driven by
+          selectedUserId). Closes via ✕ / Esc / backdrop. */}
+      <UserUsageDrawer
+        userId={selectedUserId}
+        days={days}
+        onClose={() => setSelectedUserId(null)}
+      />
     </div>
   );
 }

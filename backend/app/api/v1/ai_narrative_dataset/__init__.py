@@ -39,6 +39,7 @@ def anonymize_text(text: str) -> str:
     return text
 
 
+@router.post("")
 @router.post("/")
 async def create_narrative(
     narrative: AINarrativeCreate,
@@ -117,6 +118,7 @@ async def export_narratives(
     }
 
 
+@router.get("")
 @router.get("/")
 async def list_narratives(
     composite_token: Optional[str] = None,

@@ -83,8 +83,8 @@ export default function ProjectsPage() {
       ...data,
       documents: 0,
       sros: 0,
-      createdAt: new Date().toISOString().split("T")[0],
-      updatedAt: new Date().toISOString().split("T")[0],
+      createdAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString().slice(0, 10),
     };
     setProjects([newProject, ...projects]);
     setShowCreateModal(false);

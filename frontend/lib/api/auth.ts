@@ -3,8 +3,14 @@ import { postgresApi, cachedGet, optimisticUpdate } from "../api";
 export interface User {
   id: string;
   email: string;
-  name: string;
-  role: "admin" | "teacher" | "school_admin" | "viewer";
+  username: string;
+  full_name: string;
+  is_active: boolean;
+  is_superuser: boolean;
+  role: "admin" | "school_admin" | "teacher" | "viewer";
+  created_at?: string;
+  updated_at?: string;
+  last_login?: string | null;
   school?: string;
 }
 

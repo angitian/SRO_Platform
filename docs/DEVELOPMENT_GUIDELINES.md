@@ -1,5 +1,9 @@
 # SRO App V2 - Development Guidelines
 
+> **⚠️ เอกสารนี้เป็น guideline แบบทั่วไป (generic)**
+> สำหรับกติกาที่อิงเหตุผลจริงของโปรเจคนี้ ใช้ [CODING_CONVENTIONS.md](CODING_CONVENTIONS.md) แทน
+> (แต่ละข้อในนั้นมีลิงก์ไฟล์/เหตุการณ์จริง) — กฎบังคับอยู่ที่ `.agents/AGENTS.md`
+
 ## Table of Contents
 
 1. [Code Standards](#code-standards)

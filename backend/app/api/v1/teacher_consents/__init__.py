@@ -23,6 +23,7 @@ class TeacherConsentCreate(BaseModel):
     academic_year: Optional[str] = None
 
 
+@router.post("")
 @router.post("/")
 async def create_consent(
     consent: TeacherConsentCreate,
@@ -56,6 +57,7 @@ async def create_consent(
     }
 
 
+@router.get("")
 @router.get("/")
 async def list_consents(
     classroom_token: Optional[str] = None,

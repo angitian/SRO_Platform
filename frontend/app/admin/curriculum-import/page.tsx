@@ -58,7 +58,16 @@ export default function CurriculumImportPage() {
 
   return (
     <div className="p-6 max-w-6xl mx-auto">
-      <h1 className="text-2xl font-bold mb-6">📥 Import มาตรฐานหลักสูตร</h1>
+      {/* Breadcrumb */}
+      <nav className="text-sm text-muted-foreground mb-2" aria-label="breadcrumb">
+        <ol className="flex items-center gap-2">
+          <li>Admin</li>
+          <li aria-hidden>/</li>
+          <li className="text-foreground font-medium">นำเข้าหลักสูตร</li>
+        </ol>
+      </nav>
+
+      <h1 className="text-2xl font-bold mb-6">นำเข้าหลักสูตร <span className="text-base font-medium text-muted-foreground">(Curriculum Import)</span></h1>
 
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 text-sm mb-4">

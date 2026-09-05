@@ -1,9 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { postgresApi } from "@/lib/api";
+import { SearchableSelect, type SearchableOption } from "@/components/admin/searchable-select";
 
 const STANDARDS = ["OBEC", "MOE", "Common Core"] as const;
+
+interface SchoolListItem {
+  id: string;
+  name: string;
+  code: string;
+}
 
 export function SchoolPreferenceSelector() {
   const [selectedStandards, setSelectedStandards] = useState<string[]>(["OBEC", "MOE"]);
@@ -11,6 +18,30 @@ export function SchoolPreferenceSelector() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+
+  const [schools, setSchools] = useState<SchoolListItem[]>([]);
+  const [schoolsLoading, setSchoolsLoading] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const res = await postgresApi.get("/admin/schools");
+        if (mounted) setSchools(res.data);
+      } catch (err) {
+        console.error("Failed to fetch schools:", err);
+      } finally {
+        if (mounted) setSchoolsLoading(false);
+      }
+    })();
+    return () => { mounted = false; };
+  }, []);
+
+  const schoolOptions: SearchableOption[] = schools.map((s) => ({
+    value: s.id,
+    label: s.name,
+    subLabel: `รหัส: ${s.code}`,
+  }));
 
   const handleToggle = (standard: string) => {
     setSelectedStandards(prev =>
@@ -31,7 +62,8 @@ export function SchoolPreferenceSelector() {
         school_id: schoolId,
         standards: selectedStandards,
       });
-      setSuccess(`บันทึกมาตรฐานสำหรับโรงเรียนแล้ว: ${selectedStandards.join(", ")}`);
+      const school = schools.find((s) => s.id === schoolId);
+      setSuccess(`บันทึกมาตรฐานสำหรับ ${school?.name || "โรงเรียน"} แล้ว: ${selectedStandards.join(", ")}`);
     } catch (err: any) {
       console.error("Save failed:", err);
       setError(err.response?.data?.detail || "ไม่สามารถบันทึกได้");
@@ -53,13 +85,19 @@ export function SchoolPreferenceSelector() {
         </div>
       )}
 
-      <input
-        type="text"
-        value={schoolId}
-        onChange={(e) => setSchoolId(e.target.value)}
-        placeholder="School ID (UUID)"
-        className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-300 outline-none"
-      />
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">โรงเรียน</label>
+        <SearchableSelect
+          options={schoolOptions}
+          value={schoolId}
+          onChange={setSchoolId}
+          placeholder="เลือกโรงเรียน (ค้นหาด้วยชื่อ / รหัส)"
+          loading={schoolsLoading}
+          emptyText="ไม่พบโรงเรียน"
+          ariaLabel="เลือกโรงเรียน"
+        />
+      </div>
+
       <div className="space-y-2">
         {STANDARDS.map(standard => (
           <label
@@ -76,20 +114,23 @@ export function SchoolPreferenceSelector() {
           </label>
         ))}
       </div>
-      <button
-        onClick={handleSave}
-        disabled={loading || !schoolId}
-        className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all flex items-center justify-center gap-2"
-      >
-        {loading ? (
-          <>
-            <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
-            กำลังบันทึก...
-          </>
-        ) : (
-          "💾 บันทึก Preferences"
-        )}
-      </button>
+
+      <div className="flex justify-end">
+        <button
+          onClick={handleSave}
+          disabled={loading || !schoolId}
+          className="px-6 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 text-white font-semibold text-sm py-2.5 rounded-xl transition-all flex items-center justify-center gap-2"
+        >
+          {loading ? (
+            <>
+              <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
+              กำลังบันทึก...
+            </>
+          ) : (
+            "💾 บันทึก Preferences"
+          )}
+        </button>
+      </div>
     </div>
   );
 }

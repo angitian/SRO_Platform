@@ -21,7 +21,6 @@ import {
   Target,
   RefreshCw,
   Bot,
-  UserRound,
   User,
   GraduationCap,
   Plus,
@@ -29,6 +28,7 @@ import {
   Shield,
   BookOpen,
   BarChart3,
+  Activity,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
@@ -42,23 +42,72 @@ const ADMIN_ROLES = new Set(["admin", "school_admin"]);
 const isAdminRole = (role: string | undefined | null): boolean =>
   !!role && ADMIN_ROLES.has(role);
 
-const DEFAULT_NAV = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/upload", label: "Upload", icon: Upload },
-  { href: "/documents", label: "Documents", icon: FolderOpen },
-  { href: "/analysis", label: "Analysis", icon: FileText },
-  { href: "/agents", label: "Agents", icon: Users },
-  { href: "/settings", label: "Settings", icon: Settings },
+// Admin nav grouped by function with per-item role gating.
+// - admin         : platform-wide (sees all 7 items)
+// - school_admin  : school-scoped (sees 5 items; users + curriculum-import
+//                   are backend admin-only and hidden to avoid 403 on click)
+// Labels are Thai + English (sublabel) per design decision.
+type AdminRole = "admin" | "school_admin";
+interface AdminNavItem {
+  href: string;
+  label: string;       // Thai
+  sublabel: string;    // English
+  icon: typeof LayoutDashboard;
+  roles: AdminRole[];
+}
+interface AdminNavGroup {
+  label: string;       // Thai group header
+  sublabel: string;    // English group header
+  items: AdminNavItem[];
+}
+const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
+  {
+    label: "ภาพรวม",
+    sublabel: "Overview",
+    items: [
+      { href: "/admin", label: "ภาพรวมระบบ", sublabel: "System Overview", icon: LayoutDashboard, roles: ["admin", "school_admin"] },
+    ],
+  },
+  {
+    label: "ผู้ใช้และสิทธิ์",
+    sublabel: "Users & Access",
+    items: [
+      { href: "/admin/users", label: "จัดการผู้ใช้", sublabel: "User Management", icon: User, roles: ["admin", "school_admin"] },
+      { href: "/admin/rbac-management", label: "โครงสร้างและสิทธิ์", sublabel: "Structure & Access", icon: Shield, roles: ["admin", "school_admin"] },
+    ],
+  },
+  {
+    label: "การใช้งานและความปลอดภัย",
+    sublabel: "Usage & Security",
+    items: [
+      { href: "/admin/usage", label: "การใช้งานและ Log", sublabel: "Usage & Audit", icon: Database, roles: ["admin", "school_admin"] },
+      { href: "/admin/key-management", label: "จัดการกุญแจ", sublabel: "Key Management", icon: Shield, roles: ["admin", "school_admin"] },
+    ],
+  },
+  {
+    label: "ระบบ",
+    sublabel: "System",
+    items: [
+      { href: "/admin/health", label: "สุขภาพระบบ", sublabel: "System Health", icon: Activity, roles: ["admin", "school_admin"] },
+      { href: "/admin/curriculum-import", label: "นำเข้าหลักสูตร", sublabel: "Curriculum Import", icon: BookOpen, roles: ["admin"] },
+    ],
+  },
 ];
 
-// Admin-only nav items shown on the home/workspace-selector screen.
-// Gate by role so teachers/viewers never see user/key/curriculum management.
-const ADMIN_NAV = [
-  { href: "/admin/users", label: "User Management", icon: User },
-  { href: "/admin/key-management", label: "Key Management", icon: Shield },
-  { href: "/admin/curriculum-import", label: "Curriculum Import", icon: BookOpen },
-  { href: "/admin/rbac-management", label: "RBAC Management", icon: Shield },
-];
+// Filter groups to only items visible to the current role; drop empty groups.
+function visibleAdminGroups(role: string | undefined | null): AdminNavGroup[] {
+  if (!role) return [];
+  return ADMIN_NAV_GROUPS
+    .map((g) => ({ ...g, items: g.items.filter((it) => it.roles.includes(role as AdminRole)) }))
+    .filter((g) => g.items.length > 0);
+}
+
+// Active-state check. Root admin path must match EXACTLY — prefix matching
+// would highlight ภาพรวมระบบ (/admin) on every /admin/* sub-page.
+const isNavItemActive = (href: string, pathname: string): boolean =>
+  href === "/admin"
+    ? pathname === "/admin"
+    : pathname === href || pathname.startsWith(`${href}/`);
 
 const PAPER_NAV = [
   { href: "/plugins/paper", label: "PAPER Dashboard", icon: FileSearch },
@@ -246,6 +295,10 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
   const isObecPage = pathname.startsWith("/plugins/kru/curriculum-auditor")
     || pathname.startsWith("/plugins/kru/exam-analyzer")
     || pathname.startsWith("/plugins/kru/gradebook");
+  // When viewing /admin/* routes, admin nav groups render at the top of the
+  // sidebar (above Plugin Workspaces) so admins don't have to scroll past
+  // workspace links to reach admin tools. Home ("/") keeps the default order.
+  const isInAdminSection = pathname.startsWith("/admin");
 
   useEffect(() => {
     if (isAnalyticsPage) {
@@ -265,6 +318,50 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
     setActivePlugin(null);
     router.push("/");
   };
+
+  // Render the 4 admin nav groups (role-gated). Used in the home branch twice:
+  // at the top when viewing /admin/* (admin-priority layout) and at the bottom
+  // when on the home workspace (default layout). Extracted to a helper so both
+  // call sites stay consistent and the home branch stays readable.
+  const renderAdminGroups = () =>
+    canAdmin &&
+    visibleAdminGroups(userRole).map((group) => (
+      <div key={group.label}>
+        {!collapsed && (
+          <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
+            {group.label} <span className="text-muted-foreground/70 normal-case tracking-normal">/ {group.sublabel}</span>
+          </p>
+        )}
+        {group.items.map((item) => {
+          const Icon = item.icon;
+          const isActive = isNavItemActive(item.href, pathname);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={collapsed ? `${item.label} (${item.sublabel})` : undefined}
+              className={cn(
+                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                collapsed ? "justify-center" : "",
+                isActive
+                  ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
+                  : "text-foreground/70 hover:bg-accent hover:text-foreground"
+              )}
+            >
+              <Icon className="h-4.5 w-4.5 flex-shrink-0" />
+              {!collapsed && (
+                <span className="leading-tight text-left">
+                  {item.label}
+                  <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                    {item.sublabel}
+                  </span>
+                </span>
+              )}
+            </Link>
+          );
+        })}
+      </div>
+    ));
 
   return (
     <aside
@@ -726,13 +823,19 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                   )}
                 </div>
 
-                {/* ── Security: Key Management (admin/school_admin only) ── */}
+                {/* ── Admin control plane (admin/school_admin only) ──
+                    In plugin mode we surface ONLY the KRU-specific Executive
+                    Dashboard (a plugin page, not a platform admin route).
+                    The 4 shared admin nav groups live exclusively on the home
+                    workspace (!activePlugin) to keep plugin sidebars focused.
+                    Admins can jump back to /admin via the amber "แผงควบคุมระบบ"
+                    shortcut button at the bottom of the sidebar. */}
                 {!collapsed && canAdmin && (
                   <div className="border-t border-border/50 mt-2 pt-2" />
                 )}
                 {canAdmin && (
                   <>
-                    {/* Executive dashboard — school-wide aggregate view for B2B */}
+                    {/* Executive dashboard — KRU plugin school-wide aggregate view */}
                     <Link
                       href="/plugins/kru/executive"
                       title={collapsed ? "ภาพรวมโรงเรียน" : undefined}
@@ -754,75 +857,6 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                         </span>
                       )}
                     </Link>
-
-                    {/* Usage & audit logs — admin monitoring of LLM cost / consent / activity */}
-                    <Link
-                      href="/admin/usage"
-                      title={collapsed ? "การใช้งานและ Log" : undefined}
-                      className={cn(
-                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                        collapsed ? "justify-center" : "",
-                        pathname === "/admin/usage"
-                          ? "bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-l-[3px] border-sky-500 pl-[9px]"
-                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                      )}
-                    >
-                      <Database className="h-4 w-4 flex-shrink-0" />
-                      {!collapsed && (
-                        <span className="leading-tight text-left">
-                          📈 การใช้งานและ Log
-                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
-                            Usage &amp; Audit
-                          </span>
-                        </span>
-                      )}
-                    </Link>
-
-                    {/* User management — admin only */}
-                    <Link
-                      href="/admin/users"
-                      title={collapsed ? "จัดการผู้ใช้" : undefined}
-                      className={cn(
-                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                        collapsed ? "justify-center" : "",
-                        pathname === "/admin/users"
-                          ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-l-[3px] border-emerald-500 pl-[9px]"
-                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                      )}
-                    >
-                      <UserRound className="h-4 w-4 flex-shrink-0" />
-                      {!collapsed && (
-                        <span className="leading-tight text-left">
-                          👤 จัดการผู้ใช้
-                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
-                            User Management
-                          </span>
-                        </span>
-                      )}
-                    </Link>
-
-                    {/* Encryption key management — admin/school_admin */}
-                    <Link
-                      href="/admin/key-management"
-                      title={collapsed ? "จัดการ Encryption Keys" : undefined}
-                      className={cn(
-                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                        collapsed ? "justify-center" : "",
-                        pathname === "/admin/key-management"
-                          ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
-                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                      )}
-                    >
-                      <Shield className="h-4 w-4 flex-shrink-0" />
-                      {!collapsed && (
-                        <span className="leading-tight text-left">
-                          🔐 จัดการ Encryption Keys
-                          <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
-                            Security
-                          </span>
-                        </span>
-                      )}
-                    </Link>
                   </>
                 )}
               </>
@@ -836,8 +870,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                 )}
                 {PAPER_NAV.map((item) => {
                   const Icon = item.icon;
-                  const isActive =
-                    pathname === item.href || pathname.startsWith(item.href + "/");
+                  const isActive = isNavItemActive(item.href, pathname);
                   return (
                     <Link
                       key={item.href}
@@ -860,14 +893,29 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
             ) : null}
           </>
         ) : (
-          /* ── Plugin Selection (Home) ── */
+          /* ── Plugin Selection (Home) ──
+             When viewing /admin/* routes, admin nav groups render at the top
+             (admin-priority layout) so admins don't scroll past workspace links.
+             On the home workspace ("/"), the default order is used: workspaces
+             on top, admin tools below. */
           <>
+            {/* Admin section FIRST when in /admin/* (admin-priority layout) */}
+            {isInAdminSection && renderAdminGroups()}
+            {isInAdminSection && !collapsed && (
+              <div className="border-t border-border my-3" />
+            )}
+
+            {/* Workspaces — header changes based on context */}
             {!collapsed && (
               <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
-                Plugin Workspaces
+                {isInAdminSection ? (
+                  <>ไปยังพื้นที่ทำงาน <span className="text-muted-foreground/70 normal-case tracking-normal">/ Switch to Apps</span></>
+                ) : (
+                  "Plugin Workspaces"
+                )}
               </p>
             )}
-            
+
             {/* KRU Plugin */}
             <Link
               href="/plugins/kru"
@@ -932,74 +980,11 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
               )}
             </div>
 
-            {/* Divider */}
-            {!collapsed && (
+            {/* Default layout (home "/"): divider + admin groups at bottom */}
+            {!isInAdminSection && !collapsed && (
               <div className="border-t border-border my-3" />
             )}
-
-            {/* Core Features */}
-            {!collapsed && (
-              <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
-                Core Features
-              </p>
-            )}
-
-            {DEFAULT_NAV.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                pathname === item.href || pathname.startsWith(item.href + "/");
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  title={collapsed ? item.label : undefined}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                    collapsed ? "justify-center" : "",
-                    isActive
-                      ? "bg-accent text-foreground border-l-[3px] border-border pl-[9px]"
-                      : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  <Icon className="h-4.5 w-4.5 flex-shrink-0" />
-                  {!collapsed && <span>{item.label}</span>}
-                </Link>
-              );
-            })}
-
-            {/* Admin section — role-gated (admin/school_admin only).
-                Teachers and viewers never see user/key/curriculum management. */}
-            {canAdmin && (
-              <>
-                {!collapsed && (
-                  <p className="text-xxs font-bold uppercase tracking-widest text-muted-foreground px-3 pt-3 pb-1">
-                    Administration
-                  </p>
-                )}
-                {ADMIN_NAV.map((item) => {
-                  const Icon = item.icon;
-                  const isActive =
-                    pathname === item.href || pathname.startsWith(item.href + "/");
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      title={collapsed ? item.label : undefined}
-                      className={cn(
-                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
-                        collapsed ? "justify-center" : "",
-                        isActive
-                          ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-l-[3px] border-amber-500 pl-[9px]"
-                          : "text-foreground/70 hover:bg-accent hover:text-foreground"
-                      )}
-                    >
-                      <Icon className="h-4.5 w-4.5 flex-shrink-0" />
-                      {!collapsed && <span>{item.label}</span>}
-                    </Link>
-                  );
-                })}
-              </>
-            )}
+            {!isInAdminSection && renderAdminGroups()}
           </>
         )}
       </nav>
@@ -1007,6 +992,27 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
       {/* Back to Workspace (plugin mode only) */}
       {activePlugin && (
         <div className="border-t border-border/50 p-2">
+          {canAdmin && (
+            <Link
+              href="/admin"
+              onClick={() => setActivePlugin(null)}
+              title={collapsed ? "แผงควบคุมระบบ (Admin Console)" : undefined}
+              className={cn(
+                "flex items-center px-3.5 py-2.5 mb-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-300 transition-all group",
+                collapsed ? "justify-center px-2" : "justify-between"
+              )}
+            >
+              <div className="flex items-center gap-2.5">
+                <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                {!collapsed && <span className="font-semibold">แผงควบคุมระบบ</span>}
+              </div>
+              {!collapsed && (
+                <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 group-hover:text-slate-700">
+                  Admin
+                </span>
+              )}
+            </Link>
+          )}
           <button
             onClick={handleBackToWorkspace}
             title={collapsed ? "Back to Workspace" : undefined}

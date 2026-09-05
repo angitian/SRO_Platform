@@ -19,7 +19,7 @@ Use this skill to plan the sequence of versions that take SRO App V2 from its cu
 
 Read these to understand where the project is today:
 - `docs/README.md` (phase status — note it is stale, dated April 2024)
-- `docs/plans/COMPREHENSIVE_IMPLEMENTATION_PLAN.md`
+- `docs/v2/plans/COMPREHENSIVE_IMPLEMENTATION_PLAN.md`
 - `.devin/workflows/phase-0-prerequisites.md` through `phase-5-integration-deployment.md`
 - `CTO_Consulting_Product_Business_Context.txt`
 - `docs/OBEC_INTEGRATION_DESIGN.md`

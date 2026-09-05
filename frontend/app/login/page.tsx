@@ -7,6 +7,7 @@ import { Eye, EyeOff, Loader2, LogIn, ShieldCheck, BarChart3, Target, Sparkles, 
 import { GoogleLogin } from "@react-oauth/google";
 import { loginApi, googleLoginApi, saveAuthData } from "@/lib/auth";
 import { useUIStore } from "@/lib/store/ui-store";
+import { hydrateAuthStore } from "@/lib/store/auth-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -32,6 +33,7 @@ export default function LoginPage() {
     try {
       const data = await loginApi(identifier, password);
       saveAuthData(data);
+      hydrateAuthStore(data);
       setActivePlugin(null);
       router.push("/");
     } catch (err: unknown) {
@@ -51,6 +53,7 @@ export default function LoginPage() {
     try {
       const data = await googleLoginApi(credentialResponse.credential);
       saveAuthData(data);
+      hydrateAuthStore(data);
       setActivePlugin(null);
       router.push("/");
     } catch (err: unknown) {

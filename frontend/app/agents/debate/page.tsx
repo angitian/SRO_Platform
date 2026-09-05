@@ -15,11 +15,13 @@ export default function DebateViewerPage() {
   const [currentRound, setCurrentRound] = useState(1);
   const [totalRounds] = useState(3);
 
-  const [agents] = useState([
-    { name: "Agent A", role: "Extraction Specialist", status: "active" as const, color: "#3b82f6" },
-    { name: "Agent B", role: "Validation Expert", status: "thinking" as const, color: "#10b981" },
-    { name: "Agent C", role: "Consensus Builder", status: "idle" as const, color: "#f59e0b" },
-    { name: "Agent D", role: "Quality Assurer", status: "idle" as const, color: "#8b5cf6" },
+  type AgentStatus = "idle" | "active" | "thinking" | "error";
+
+  const [agents] = useState<{ name: string; role: string; status: AgentStatus; color: string }[]>([
+    { name: "Agent A", role: "Extraction Specialist", status: "active", color: "#3b82f6" },
+    { name: "Agent B", role: "Validation Expert", status: "thinking", color: "#10b981" },
+    { name: "Agent C", role: "Consensus Builder", status: "idle", color: "#f59e0b" },
+    { name: "Agent D", role: "Quality Assurer", status: "idle", color: "#8b5cf6" },
   ]);
 
   const [contributions, setContributions] = useState([

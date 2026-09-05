@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
 import { postgresApi } from "@/lib/api";
+import { useAuthStore } from "@/lib/store/auth-store";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
 import { useUIStore } from "@/lib/store/ui-store";
 import { useLocale } from "@/lib/i18n/locale-provider";
@@ -37,6 +38,12 @@ const PAGE_TITLES: Record<string, string> = {
   "/documents": "Documents",
   "/plugins/kru": "KRU Platform — ระบบวิเคราะห์การเรียนรู้",
   "/plugins/paper": "PAPER Plugin — ระบบวิเคราะห์งานวิจัย",
+  "/admin/users": "จัดการผู้ใช้",
+  "/admin/rbac-management": "ระบบจัดการสิทธิ์ (RBAC)",
+  "/admin/curriculum-import": "นำเข้าหลักสูตร",
+  "/admin/usage": "การใช้งานและ Log",
+  "/admin/health": "System Health",
+  "/admin/key-management": "Key Management",
 };
 
 function getBreadcrumbs(pathname: string) {
@@ -151,7 +158,7 @@ function AppHeader() {
       {/* Breadcrumb + Title */}
       <div className="flex flex-col gap-0.5">
         <nav className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Link href="/dashboard" className="hover:text-foreground">
+          <Link href="/" className="hover:text-foreground">
             Home
           </Link>
           {breadcrumbs.map((crumb, i) => (
@@ -356,6 +363,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { systemScaleValue } = useFontSize();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
+  // Keep the zustand auth store in sync with the cached localStorage user.
+  // Login/register flows hydrate the store directly, but on a page reload the
+  // persisted store may be empty while `sro_user` is still in localStorage.
+  // Without this, role-gated UI (e.g. the sidebar "Administration" section)
+  // never renders until the next full login. We refresh from /auth/me so the
+  // role is authoritative (in case it changed server-side) and fall back to
+  // the cached profile if the network call fails.
+  const storeUser = useAuthStore((s) => s.user);
+  useEffect(() => {
+    if (isPublic) return;
+    if (storeUser) return; // already populated
+    if (!isAuthenticated()) return;
+
+    // Optimistically hydrate from localStorage so the UI renders immediately,
+    // then refresh from the backend for an authoritative role.
+    const cached = getUser();
+    if (cached) {
+      useAuthStore.setState({
+        user: cached as any,
+        isAuthenticated: true,
+        isLoading: false,
+        error: null,
+      });
+    }
+    useAuthStore.getState().refreshUser().catch(() => {
+      // Network/auth failure — leave the cached profile in place; the API
+      // client's 401 interceptor will redirect to /login if needed.
+    });
+  }, [isPublic, storeUser]);
+
   useEffect(() => {
     if (!isPublic && !isAuthenticated()) {
       router.replace("/login");
@@ -422,7 +459,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="text-sm font-medium text-foreground">SRO Platform</span>
         </div>
         <AppHeader />
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">{children}</main>
+        <main className="flex-1 min-h-0 overflow-y-auto p-4 md:p-6">{children}</main>
         <Footer />
       </div>
     </div>

@@ -16,10 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.models.extraction_run import ExtractionRun, ExtractionStatus
+from app.models.project import Project
 from plugins.kru.models import (
     LessonPlan, AssessmentItem, LearningObjective,
     AssessmentType, LearningOutcomeLevel,
 )
+from app.services.llm.usage import record_llm_usage, estimate_cost_thb
 from plugins.kru.document_processor import (
     extract_text_from_path, extract_text_from_bytes, format_extracted_document_text,
 )
@@ -268,6 +270,18 @@ async def _save_wave2_exam_items(
             confidence_map = {"LOW": 0.3, "MEDIUM": 0.6, "HIGH": 0.9}
             ai_confidence = confidence_map.get(str(confidence_str).upper(), 0.6)
 
+            # P13-followup: image provenance. If the item carries images (merged
+            # from the deterministic parser in scan_assessment_wave2), promote
+            # the first one to parent_image_url and mark has_parent_context so
+            # the frontend can render it. All images remain available in
+            # raw_extracted_json for the backfill path.
+            item_images = item.get("images") or []
+            if not isinstance(item_images, list):
+                item_images = []
+            parent_image_url = item_images[0] if item_images else None
+            has_parent_context = bool(parent_image_url)
+            parent_context_type = "image" if parent_image_url else None
+
             # Dedup guard: when batch_uuid is None, skip creating items that already exist by hash
             if not batch_uuid and q_body_hash:
                 dup_res = await db.execute(
@@ -312,10 +326,16 @@ async def _save_wave2_exam_items(
                 source_type="exam",
                 ai_confidence_score=ai_confidence,
                 raw_extracted_json=item,
-                review_status="pending_review",
+                # P14: fallback items (reconciled from structured_json because
+                # the LLM dropped them) have no correct_answer → flag for HITL.
+                # Count-mismatch items also need teacher verification.
+                review_status="needs_review" if (item.get("_reconciled_fallback") or item.get("_count_mismatch")) else "pending_review",
                 bloom_level=item.get("bloom_level"),
                 cognitive_demand=item.get("bloom_level"),
                 difficulty_label=item.get("difficulty_level"),
+                has_parent_context=has_parent_context,
+                parent_context_type=parent_context_type,
+                parent_image_url=parent_image_url,
             )
             db.add(ai)
             created += 1
@@ -479,6 +499,7 @@ async def _kru_phase1_read_setup(
                 "doc_text": doc_text,
                 "provider_name": _enum_val(provider_name),
                 "provider_config": provider_config,
+                "model": run.model or "unknown",
                 "lesson_plan": lesson_plan,
                 "docx_sections": docx_sections,
                 "pre_scanned_objectives": run_settings.get("pre_scanned_objectives") or [],
@@ -860,6 +881,8 @@ async def _kru_phase3_persist(
     total_completion_tokens: int,
     cost_thb: float,
     obec_alignment: Optional[Dict[str, Any]] = None,
+    provider_name: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> None:
     """Phase 3: Persist LLM results to database."""
     from app.config.database import AsyncSessionLocal
@@ -891,6 +914,34 @@ async def _kru_phase3_persist(
             )
             document = doc_res.scalar_one_or_none()
             document_filename = document.filename if document else None
+
+            # Persist a consolidated LLM usage log row for the full lesson-plan
+            # extraction (objectives + assessments + details + markdown phases).
+            # The per-phase usage metadata is accumulated by the caller; here we
+            # record one summary row tagged as `lesson_plan_extraction` so the
+            # admin dashboard sees all LLM work, not just exam-structure calls.
+            try:
+                owner_id = None
+                if document is not None:
+                    proj_res = await db.execute(
+                        select(Project).where(Project.id == document.project_id)
+                    )
+                    proj = proj_res.scalar_one_or_none()
+                    if proj is not None:
+                        owner_id = proj.owner_id
+                await record_llm_usage(
+                    db,
+                    user_id=owner_id,
+                    task_type="lesson_plan_extraction",
+                    provider=provider_name or "unknown",
+                    model=model or "unknown",
+                    prompt_tokens=total_prompt_tokens,
+                    output_tokens=total_completion_tokens,
+                    total_tokens=total_prompt_tokens + total_completion_tokens,
+                    success=True,
+                )
+            except Exception as exc:
+                logger.warning("KRU Phase 3: consolidated usage log failed (non-fatal): %s", exc)
 
             if isinstance(llm_meta, dict) and not isinstance(llm_meta, Exception):
                 lesson_plan.subject_area = llm_meta.get("subject_area") or lesson_plan.subject_area
@@ -1089,7 +1140,7 @@ async def _run_kru_background(
 
     total_prompt_tokens = phase2["total_prompt_tokens"] + md_prompt_tok
     total_completion_tokens = phase2["total_completion_tokens"] + md_completion_tok
-    cost_thb = (total_prompt_tokens * 0.10 / 1_000_000 * 35) + (total_completion_tokens * 12 / 1_000_000)
+    cost_thb = estimate_cost_thb(total_prompt_tokens, total_completion_tokens)
 
     await _kru_phase3_persist(
         run_id, lesson_plan_id, document_id,
@@ -1097,4 +1148,6 @@ async def _run_kru_background(
         markdown_text, phase1["doc_text"],
         total_prompt_tokens, total_completion_tokens, cost_thb,
         obec_alignment=phase2.get("obec_alignment"),
+        provider_name=phase1["provider_name"],
+        model=phase1.get("model"),
     )

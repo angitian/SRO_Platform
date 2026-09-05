@@ -136,6 +136,10 @@ class TestAuthEndpoints:
         assert "access_token" in data
         assert "refresh_token" in data
         assert data["token_type"] == "bearer"
+        # Role must be present so the frontend can gate admin surfaces
+        # (sidebar "Administration" section). New users default to 'teacher'.
+        assert "role" in data["user"]
+        assert data["user"]["role"] == "teacher"
     
     def test_login_with_username(self, client: TestClient):
         """Test login with username instead of email"""
@@ -295,6 +299,10 @@ class TestAuthEndpoints:
         assert data["email"] == "current@example.com"
         assert data["username"] == "current"
         assert data["full_name"] == "Current User"
+        # /auth/me must expose `role` so the frontend can role-gate admin
+        # surfaces (sidebar "Administration" section). Defaults to 'teacher'.
+        assert "role" in data
+        assert data["role"] == "teacher"
     
     def test_get_current_user_unauthorized(self, client: TestClient):
         """Test getting current user without authentication"""

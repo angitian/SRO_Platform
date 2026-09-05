@@ -166,7 +166,7 @@ function convertNumberToThai(
   const length = digits.length;
 
   for (let i = 0; i < length; i++) {
-    const digit = digits[i];
+    const digit = digits[i]!;
     const unitIndex = length - i - 1;
 
     if (digit === 0) continue;

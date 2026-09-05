@@ -15,7 +15,7 @@ from app.models.project import Project
 from app.models.document import Document
 from plugins.kru.models import AcademicContext, LLMUsageLog, LessonPlan, StudentPerformance, Teacher, School
 from plugins.kru.schemas import AcademicContextCreate, AcademicContextUpdate, LLMUsageSummaryResponse
-from app.api.dependencies.rbac import _inject_user_context
+from app.api.dependencies.rbac import _inject_user_context, require_role
 
 from ._shared import _get_or_create_school_teacher, _enum_val
 
@@ -27,12 +27,16 @@ logger = logging.getLogger(__name__)
 @router.get("/llm-usage-summary")
 async def get_llm_usage_summary(
     days: int = Query(30, description="Number of days to look back"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role(['admin', 'school_admin'])),
     db: AsyncSession = Depends(get_database_session),
 ) -> LLMUsageSummaryResponse:
     """
     Admin endpoint: Get LLM usage telemetry summary for billing monitoring.
     Aggregates by task_type and provider, with recent request details.
+
+    Access restricted to admin and school_admin roles. school_admin sees only
+    their own school's usage via RLS (`_inject_user_context`); platform admin
+    sees system-wide totals.
     """
     await _inject_user_context(db, current_user.id)
     cutoff = datetime.now(timezone.utc).replace(
@@ -61,6 +65,7 @@ async def get_llm_usage_summary(
             func.count(LLMUsageLog.id).label("requests"),
             func.coalesce(func.sum(LLMUsageLog.total_tokens), 0).label("tokens"),
             func.coalesce(func.sum(LLMUsageLog.estimated_cost_usd), 0).label("cost_usd"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_thb), 0).label("cost_thb"),
         ).where(LLMUsageLog.created_at >= cutoff)
         .group_by(LLMUsageLog.task_type)
     )
@@ -70,6 +75,7 @@ async def get_llm_usage_summary(
             "requests": row.requests,
             "tokens": row.tokens,
             "cost_usd": float(row.cost_usd),
+            "cost_thb": float(row.cost_thb),
         }
 
     # By provider
@@ -79,6 +85,7 @@ async def get_llm_usage_summary(
             func.count(LLMUsageLog.id).label("requests"),
             func.coalesce(func.sum(LLMUsageLog.total_tokens), 0).label("tokens"),
             func.coalesce(func.sum(LLMUsageLog.estimated_cost_usd), 0).label("cost_usd"),
+            func.coalesce(func.sum(LLMUsageLog.estimated_cost_thb), 0).label("cost_thb"),
         ).where(LLMUsageLog.created_at >= cutoff)
         .group_by(LLMUsageLog.provider)
     )
@@ -88,9 +95,10 @@ async def get_llm_usage_summary(
             "requests": row.requests,
             "tokens": row.tokens,
             "cost_usd": float(row.cost_usd),
+            "cost_thb": float(row.cost_thb),
         }
 
-    # Recent requests
+    # Recent requests (retention cap: LIMIT 20)
     recent_res = await db.execute(
         select(LLMUsageLog)
         .where(LLMUsageLog.created_at >= cutoff)
@@ -108,9 +116,71 @@ async def get_llm_usage_summary(
             "output_tokens": log.output_tokens,
             "total_tokens": log.total_tokens,
             "estimated_cost_usd": float(log.estimated_cost_usd) if log.estimated_cost_usd else 0,
+            "estimated_cost_thb": float(log.estimated_cost_thb) if log.estimated_cost_thb else 0,
             "success": log.success,
             "created_at": log.created_at.isoformat() if log.created_at else None,
         })
+
+    # ── Extended platform metrics (Phase 1.5) ────────────────────────────────
+    from app.models.user import User as UserModel
+    from datetime import timedelta as _timedelta
+    now = datetime.now(timezone.utc)
+    cutoff_7d = now - _timedelta(days=7)
+    cutoff_30d = now - _timedelta(days=30)
+
+    # Active users: count distinct users with last_login within the window.
+    # total_users counts all non-deleted users.
+    # Use three separate count queries instead of PostgreSQL-only FILTER(WHERE...)
+    # so the summary works on both SQLite (dev/test) and PostgreSQL (prod).
+    total_users = (await db.execute(
+        select(func.count(UserModel.id)).where(UserModel.is_deleted == False)
+    )).scalar() or 0
+
+    active_users_7d = (await db.execute(
+        select(func.count(func.distinct(UserModel.id)))
+        .where(UserModel.is_deleted == False, UserModel.last_login >= cutoff_7d)
+    )).scalar() or 0
+
+    active_users_30d = (await db.execute(
+        select(func.count(func.distinct(UserModel.id)))
+        .where(UserModel.is_deleted == False, UserModel.last_login >= cutoff_30d)
+    )).scalar() or 0
+
+    # Avg tokens per exam extraction
+    avg_exam_res = await db.execute(
+        select(
+            func.coalesce(func.avg(LLMUsageLog.total_tokens), 0).label("avg_tokens")
+        ).where(
+            LLMUsageLog.created_at >= cutoff,
+            LLMUsageLog.task_type == "exam_structure_extraction",
+        )
+    )
+    avg_tokens_per_exam = float(avg_exam_res.one().avg_tokens or 0)
+
+    # Total uploads (documents), assessment items, exam batches, score records
+    from app.models.document import Document as DocModel
+    uploads_res = await db.execute(
+        select(func.count(DocModel.id)).where(DocModel.created_at >= cutoff)
+    )
+    total_uploads = uploads_res.scalar() or 0
+
+    from plugins.kru.models import ExamBatch as ExamBatchModel
+    exam_batches_res = await db.execute(
+        select(func.count(ExamBatchModel.id)).where(ExamBatchModel.created_at >= cutoff)
+    )
+    total_exam_batches = exam_batches_res.scalar() or 0
+
+    from plugins.kru.models import AssessmentItem as AIModel
+    assess_items_res = await db.execute(
+        select(func.count(AIModel.id))
+    )
+    total_assessment_items = assess_items_res.scalar() or 0
+
+    from plugins.kru.models import StudentPerformance as SPModel
+    score_records_res = await db.execute(
+        select(func.count(SPModel.id))
+    )
+    total_score_records = score_records_res.scalar() or 0
 
     return LLMUsageSummaryResponse(
         total_requests=totals.total_requests or 0,
@@ -122,6 +192,14 @@ async def get_llm_usage_summary(
         by_task_type=by_task_type,
         by_provider=by_provider,
         recent_requests=recent,
+        avg_tokens_per_exam_extraction=round(avg_tokens_per_exam, 2),
+        total_users=total_users,
+        active_users_7d=active_users_7d,
+        active_users_30d=active_users_30d,
+        total_uploads=total_uploads,
+        total_assessment_items=total_assessment_items,
+        total_exam_batches=total_exam_batches,
+        total_score_records=total_score_records,
     )
 
 

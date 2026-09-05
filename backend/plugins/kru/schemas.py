@@ -788,6 +788,8 @@ class AssessmentScanResponse(BaseModel):
     unit_title: Optional[str] = None
     exam_title: Optional[str] = None
     total_items: int = 0
+    # P14: declared total score from the exam header (cross-check signal)
+    total_score: Optional[float] = None
     exam_items: List[ScannedExamItem] = []
     wave_used: int = 1
     llm_metadata_refined: bool = False
@@ -988,6 +990,15 @@ class LLMUsageSummaryResponse(BaseModel):
     by_task_type: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     by_provider: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     recent_requests: List[Dict[str, Any]] = Field(default_factory=list)
+    # Extended platform metrics (Phase 1.5)
+    avg_tokens_per_exam_extraction: float = 0.0
+    total_users: int = 0
+    active_users_7d: int = 0
+    active_users_30d: int = 0
+    total_uploads: int = 0
+    total_assessment_items: int = 0
+    total_exam_batches: int = 0
+    total_score_records: int = 0
 
 
 class ExamBatchResponse(BaseModel):

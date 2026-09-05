@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { FileUploader } from "@/components/upload/file-uploader";
-import { FileText, CheckCircle, AlertCircle, FolderOpen, Loader2, Info, Zap, ArrowLeft, GraduationCap, FileSearch, Eye } from "lucide-react";
+import { FileText, CheckCircle, AlertCircle, FolderOpen, Loader2, Info, Zap, ArrowLeft, GraduationCap, FileSearch, Eye, RefreshCw } from "lucide-react";
 import { apiFetch, apiUpload } from "@/lib/api/client";
 import { Modal, ModalContent, ModalHeader, ModalTitle } from "@/components/ui/modal";
 import { ExamSheetRenderer } from "@/components/exam/exam-sheet-renderer";

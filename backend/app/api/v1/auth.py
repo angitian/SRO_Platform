@@ -10,7 +10,7 @@ from pydantic import BaseModel, EmailStr
 
 from app.api.deps import get_database_session, get_current_user
 from app.schemas.user import UserCreate, UserLogin, GoogleLoginRequest, RefreshToken
-from app.services.auth_service import AuthService
+from app.services.auth_service import AuthService, resolve_client_ip
 from app.models.user import User
 from app.core.cookies import set_auth_cookies, clear_auth_cookies, set_csrf_cookie
 from app.config.settings import settings
@@ -56,37 +56,52 @@ class ResetPasswordRequest(BaseModel):
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(
+    request: Request,
     user_data: UserCreate,
     response: Response,
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
     """Register a new user"""
     auth_service = AuthService(db)
-    result = await auth_service.register_user(user_data)
+    result = await auth_service.register_user(
+        user_data,
+        ip_address=resolve_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
     return _attach_auth_cookies(response, result)
 
 
 @router.post("/login")
 async def login(
+    request: Request,
     login_data: UserLogin,
     response: Response,
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
     """Authenticate user and return tokens"""
     auth_service = AuthService(db)
-    result = await auth_service.authenticate_user(login_data)
+    result = await auth_service.authenticate_user(
+        login_data,
+        ip_address=resolve_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
     return _attach_auth_cookies(response, result)
 
 
 @router.post("/google")
 async def google_login(
+    request: Request,
     data: GoogleLoginRequest,
     response: Response,
     db: AsyncSession = Depends(get_database_session)
 ) -> Dict[str, Any]:
     """Authenticate user using Google OAuth ID token"""
     auth_service = AuthService(db)
-    result = await auth_service.authenticate_google_user(data.credential)
+    result = await auth_service.authenticate_google_user(
+        data.credential,
+        ip_address=resolve_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
     return _attach_auth_cookies(response, result)
 
 

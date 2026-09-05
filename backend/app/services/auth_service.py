@@ -3,7 +3,7 @@ Authentication Service for SRO App V2
 """
 
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from datetime import datetime, timezone, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from fastapi import HTTPException, status
 import uuid
 
 from ..models.user import User
+from ..models.audit_log import AuthAuditLog
 from ..schemas.user import UserCreate, UserLogin
 from app.core.security import (
     verify_password, hash_password, create_access_token, create_refresh_token,
@@ -19,8 +20,24 @@ from app.core.security import (
     is_token_expired,
 )
 from app.core.audit import audit_log, AuditAction as AuditEvent
+from app.core.audit_sanitize import sanitize_log_payload
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_client_ip(request) -> Optional[str]:
+    """Resolve the real client IP from a FastAPI Request.
+
+    Why: in production the app sits behind nginx/Cloudflare which set
+    ``X-Forwarded-For``. The first hop is the originating client; later
+    hops are intermediaries. Without this, ``request.client.host`` returns
+    the proxy's address and the Security Log shows the wrong source.
+    Falls back to the socket peer when no XFF header is present (dev).
+    """
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return request.client.host if request.client else None
 
 
 class AuthService:
@@ -29,9 +46,39 @@ class AuthService:
 Reference: docs/API_DOCUMENTATION.md#authentication-endpoints
 Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 """
-    
+
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _persist_auth_audit(
+        self,
+        *,
+        user_id: Any,
+        event: str,
+        success: bool,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Write an AuthAuditLog row (PDPA-sanitized) — non-fatal on error.
+
+        Co-located with the existing logger-only ``audit_log()`` calls so
+        security events are persisted to DB for the admin dashboard.
+        """
+        try:
+            row = AuthAuditLog(
+                user_id=user_id,
+                event=event,
+                success=success,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details=sanitize_log_payload(details or {}),
+            )
+            self.db.add(row)
+            await self.db.flush()
+            await self.db.commit()
+        except Exception as exc:
+            logger.warning("AuthAuditLog persist failed (non-fatal): %s", exc)
     
     def _get_active_user_filter(self):
         """Get standard filter for active users"""
@@ -56,7 +103,12 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             
         return base_output
     
-    async def register_user(self, user_data: UserCreate) -> Dict[str, Any]:
+    async def register_user(
+        self,
+        user_data: UserCreate,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Register a new user"""
         
         # Check if email or username already exists in single query
@@ -111,6 +163,11 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         logger.info(f"New user registered: {user_data.email}")
         audit_log(AuditEvent.REGISTER, "user", str(new_user.id), success=True,
                   details={"email": user_data.email})
+        await self._persist_auth_audit(
+            user_id=new_user.id, event="register", success=True,
+            ip_address=ip_address, user_agent=user_agent,
+            details={"email": user_data.email},
+        )
         
         return {
             "user": self._format_user_output(new_user),
@@ -123,7 +180,12 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
     _LOCKOUT_THRESHOLD = 5  # lock after 5 consecutive failures
     _LOCKOUT_DURATION_MINUTES = 15
 
-    async def authenticate_user(self, login_data: UserLogin) -> Dict[str, Any]:
+    async def authenticate_user(
+        self,
+        login_data: UserLogin,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Authenticate user and return tokens.
 
         Phase 2.4: enforces account lockout after consecutive failed attempts.
@@ -160,6 +222,11 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             )
             audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=False,
                       details={"reason": "account_locked", "remaining_minutes": remaining})
+            await self._persist_auth_audit(
+                user_id=auth_user.id, event="login_failed", success=False,
+                ip_address=ip_address, user_agent=user_agent,
+                details={"reason": "account_locked", "remaining_minutes": remaining},
+            )
             raise HTTPException(
                 status_code=status.HTTP_423_LOCKED,
                 detail=f"Account temporarily locked due to multiple failed login attempts. Try again in {remaining} minute(s)."
@@ -179,6 +246,12 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=False,
                       details={"reason": "bad_password",
                                "attempts": auth_user.failed_login_attempts})
+            await self._persist_auth_audit(
+                user_id=auth_user.id, event="login_failed", success=False,
+                ip_address=ip_address, user_agent=user_agent,
+                details={"reason": "bad_password",
+                         "attempts": auth_user.failed_login_attempts},
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid credentials"
@@ -198,6 +271,11 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         logger.info(f"User authenticated: {auth_user.email}")
         audit_log(AuditEvent.LOGIN, "user", str(auth_user.id), success=True,
                   details={"method": "password"})
+        await self._persist_auth_audit(
+            user_id=auth_user.id, event="login_success", success=True,
+            ip_address=ip_address, user_agent=user_agent,
+            details={"method": "password"},
+        )
 
         return {
             "user": self._format_user_output(auth_user, include_last_login=True),
@@ -206,7 +284,12 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             "token_type": "bearer"
         }
 
-    async def authenticate_google_user(self, credential: str) -> Dict[str, Any]:
+    async def authenticate_google_user(
+        self,
+        credential: str,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Authenticate user using Google OAuth 2.0 ID Token"""
         from google.oauth2 import id_token
         from google.auth.transport import requests as google_requests
@@ -272,6 +355,11 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
             logger.info(f"New user registered via Google OAuth: {email}")
             audit_log(AuditEvent.REGISTER, "user", str(auth_user.id), success=True,
                       details={"method": "google", "email": email})
+            await self._persist_auth_audit(
+                user_id=auth_user.id, event="register", success=True,
+                ip_address=ip_address, user_agent=user_agent,
+                details={"method": "google", "email": email},
+            )
         else:
             auth_user.last_login = datetime.now(timezone.utc)
             await self.db.commit()
@@ -478,6 +566,9 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
         
         logger.info(f"Password changed for user: {pwd_user.email}")
         audit_log(AuditEvent.PASSWORD_CHANGE, "user", str(pwd_user.id), success=True)
+        await self._persist_auth_audit(
+            user_id=pwd_user.id, event="password_change", success=True,
+        )
         
         return {"message": "Password changed successfully"}
     
@@ -588,6 +679,10 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 
         audit_log(AuditEvent.DATA_EXPORT, "user", str(user.id), success=True,
                   details={"scope": "pdpa_right_to_access"})
+        await self._persist_auth_audit(
+            user_id=user.id, event="export_data", success=True,
+            details={"scope": "pdpa_right_to_access"},
+        )
 
         return export
 
@@ -650,6 +745,10 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 
         audit_log(AuditEvent.DATA_DELETION, "user", str(user.id), success=True,
                   details={"scope": "pdpa_right_to_erasure", "email": user.email})
+        await self._persist_auth_audit(
+            user_id=user.id, event="delete_account", success=True,
+            details={"scope": "pdpa_right_to_erasure", "email": user.email},
+        )
 
         logger.info("User data erased (PDPA): %s", user.email)
 
@@ -852,5 +951,8 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
 
         logger.info(f"Password reset for user: {user.email}")
         audit_log(AuditEvent.PASSWORD_RESET, "user", str(user.id), success=True)
+        await self._persist_auth_audit(
+            user_id=user.id, event="password_reset", success=True,
+        )
 
         return {"message": "Password reset successfully"}

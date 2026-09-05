@@ -11,6 +11,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { EmptyChartPlaceholder } from "@/components/admin/EmptyChartPlaceholder";
 
 export interface AreaChartProps {
   data: any[];
@@ -21,9 +22,15 @@ export interface AreaChartProps {
   }[];
   xKey: string;
   height?: number;
+  emptyMessage?: string;
 }
 
-export function AreaChart({ data, areas, xKey, height = 300 }: AreaChartProps) {
+export function AreaChart({ data, areas, xKey, height = 300, emptyMessage }: AreaChartProps) {
+  // Empty-state guard — fixed-height placeholder prevents CLS / axis drift.
+  if (!data || data.length === 0) {
+    return <EmptyChartPlaceholder height={height} message={emptyMessage} />;
+  }
+
   return (
     <ResponsiveContainer width="100%" height={height}>
       <RechartsAreaChart data={data}>

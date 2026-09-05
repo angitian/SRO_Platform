@@ -85,7 +85,8 @@ export default function SROVisualizationPage() {
         const activeContexts = items || [];
         setContexts(activeContexts);
         if (activeContexts.length > 0) {
-          setSelectedContextId(activeContexts[0].id);
+          const firstContext = activeContexts[0];
+          if (firstContext) setSelectedContextId(firstContext.id);
         }
       })
       .catch(() => {})

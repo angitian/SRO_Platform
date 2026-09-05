@@ -110,12 +110,20 @@ async def _ensure_column(conn, table_name: str, column_name: str, column_def: st
 
 
 def _alembic_config() -> "object":
-    """Build an Alembic Config pointing at backend/alembic.ini."""
+    """Build an Alembic Config pointing at backend/alembic.ini.
+
+    ``script_location`` is set to an absolute path because Alembic resolves
+    it against the process CWD (``/app`` inside the Docker image), not the
+    ini file's directory — without this the container fails with
+    "Path doesn't exist: alembic".
+    """
     from alembic.config import Config as AlembicConfig
 
-    alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
+    backend_root = Path(__file__).resolve().parents[2]
+    alembic_ini = backend_root / "alembic.ini"
     cfg = AlembicConfig(str(alembic_ini))
     cfg.set_main_option("sqlalchemy.url", settings.database_url)
+    cfg.set_main_option("script_location", str(backend_root / "alembic"))
     return cfg
 
 

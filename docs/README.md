@@ -4,7 +4,11 @@
 
 นี่คือศูนย์รวมเอกสารทั้งหมดของ SRO App V2 แบ่งตาม Phase ของการพัฒนา
 
-## 📚 Documentation Structure
+## � เวอร์ชันถัดไป (v3.0 — School Suite)
+
+แผนเวอร์ชันถัดไป (ตารางสอน / เอกสารคำสั่ง / โครงการครู + KRU Suite dual-mode) อยู่ที่ **[v2/README.md](./v2/README.md)** — รวมแผนแม่, แผนฟีเจอร์, checklist กติกา และแผนเดิมที่ย้ายไปไว้ใน `docs/v2/plans/`
+
+## �📚 Documentation Structure
 
 ### Phase 1: Foundation & Core Infrastructure ✅ COMPLETED
 
@@ -47,8 +51,8 @@
   - Security configuration
   - Maintenance procedures
 
-### Phase 2: Plugin Architecture 🚧 IN PROGRESS
-*(Coming soon)*
+### Phase 2: Plugin Architecture ✅ COMPLETED
+*ดูแผนเวอร์ชันถัดไปได้ที่ [v2/README.md](./v2/README.md)*
 
 ### Phase 3: SRO Extraction Engine 📋 PLANNED
 *(Coming soon)*

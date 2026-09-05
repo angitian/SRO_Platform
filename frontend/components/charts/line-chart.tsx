@@ -11,6 +11,7 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
+import { EmptyChartPlaceholder } from "@/components/admin/EmptyChartPlaceholder";
 
 export interface LineChartProps {
   data: any[];
@@ -22,9 +23,15 @@ export interface LineChartProps {
   }[];
   xKey: string;
   height?: number;
+  emptyMessage?: string;
 }
 
-export function LineChart({ data, lines, xKey, height = 300 }: LineChartProps) {
+export function LineChart({ data, lines, xKey, height = 300, emptyMessage }: LineChartProps) {
+  // Empty-state guard — fixed-height placeholder prevents CLS / axis drift.
+  if (!data || data.length === 0) {
+    return <EmptyChartPlaceholder height={height} message={emptyMessage} />;
+  }
+
   return (
     <ResponsiveContainer width="100%" height={height}>
       <RechartsLineChart data={data}>

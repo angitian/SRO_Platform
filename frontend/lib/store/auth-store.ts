@@ -17,6 +17,37 @@ interface AuthState {
   clearError: () => void;
 }
 
+/**
+ * Shape of the auth response returned by /auth/login, /auth/register, /auth/google.
+ * The backend `_format_user_output` includes `role`, `is_superuser`, etc.
+ */
+interface AuthResponseShape {
+  user: User;
+  access_token?: string;
+  refresh_token?: string;
+  token?: string;
+  token_type?: string;
+}
+
+/**
+ * Hydrate the zustand auth store from a raw auth API response.
+ *
+ * Login/register/google flows in the app use `saveAuthData()` (which only
+ * writes the non-sensitive user profile to localStorage). Without this helper,
+ * `useAuthStore.user` stays null and role-gated UI (e.g. the sidebar
+ * "Administration" section) never renders. Call this immediately after
+ * `saveAuthData(data)` so the store mirrors the freshly-authenticated user.
+ */
+export function hydrateAuthStore(data: AuthResponseShape): void {
+  useAuthStore.setState({
+    user: data.user,
+    token: data.access_token ?? data.token ?? null,
+    isAuthenticated: true,
+    isLoading: false,
+    error: null,
+  });
+}
+
 export const useAuthStore = create<AuthState>()(
   devtools(
     persist(
