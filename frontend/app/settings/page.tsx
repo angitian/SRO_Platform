@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { apiFetch } from "@/lib/api/client";
 import { Loader2, Save, Key, Server, Zap, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,13 +46,8 @@ export default function SettingsPage() {
 
   const loadPluginSettings = async () => {
     try {
-      const response = await fetch("/api/v1/users/me/plugins", {
-        credentials: "include",
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setPluginSettings(data.items);
-      }
+      const data = await apiFetch<{ items: PluginSetting[] }>("/users/me/plugins");
+      setPluginSettings(data.items);
     } catch (error) {
       console.error("Failed to load plugin settings:", error);
     } finally {
@@ -62,24 +58,16 @@ export default function SettingsPage() {
   const updatePluginSetting = async (pluginType: PluginType, updates: Partial<PluginSetting>, apiKey?: string) => {
     setSaving(true);
     try {
-      const response = await fetch(`/api/v1/users/me/plugins/${pluginType}`, {
+      const data = await apiFetch<PluginSetting>(`/users/me/plugins/${pluginType}`, {
         method: "PUT",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-        },
         body: JSON.stringify({
           ...updates,
           api_key: apiKey,
         }),
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        setPluginSettings((prev) =>
-          prev.map((s) => (s.plugin_type === pluginType ? data : s))
-        );
-      }
+      setPluginSettings((prev) =>
+        prev.map((s) => (s.plugin_type === pluginType ? data : s))
+      );
     } catch (error) {
       console.error("Failed to update plugin setting:", error);
     } finally {
@@ -99,19 +87,15 @@ export default function SettingsPage() {
   const handleAddKruConfig = async () => {
     setSaving(true);
     try {
-      const response = await fetch("/api/v1/users/me/plugins/kru", {
+      await apiFetch("/users/me/plugins/kru", {
         method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           is_enabled: true,
           provider: "gemini",
           model: "gemini-2.5-flash-lite",
         }),
       });
-      if (response.ok) {
-        await loadPluginSettings();
-      }
+      await loadPluginSettings();
     } catch (error) {
       console.error("Failed to add KRU config:", error);
     } finally {

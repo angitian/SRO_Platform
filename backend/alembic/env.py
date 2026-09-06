@@ -161,7 +161,13 @@ config = context.config
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
-if config.config_file_name is not None:
+# Guard: when running inside the FastAPI app (alembic upgrade at startup),
+# the app already configured root logging (app/config/logging_config.py).
+# fileConfig() with alembic.ini would clobber it — root→WARN, replace the
+# handler, and disable existing loggers — silently dropping all request
+# logs. Only apply alembic.ini logging when running standalone (no root
+# handlers configured yet), e.g. manual `alembic upgrade` from the CLI.
+if config.config_file_name is not None and not logging.getLogger().handlers:
     fileConfig(config.config_file_name)
 
 # add your model's MetaData object here

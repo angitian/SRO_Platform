@@ -20,7 +20,9 @@ from app.models.user import User
 from plugins.kru.models import (
     AssessmentItem, ExamBatch, LLMUsageLog, TaxonomyCache,
 )
-from app.services.llm.usage import record_llm_usage, LLMCallTimer
+from app.services.llm.usage import (
+    record_llm_usage, LLMCallTimer, estimate_cost_usd, estimate_cost_thb, _extract_tokens,
+)
 from plugins.kru.lesson_plan_parser import MetadataExtractor
 from app.services.spatial_graph import (
     process_pdf_to_payload, build_exam_structure_user_prompt, EXAM_STRUCTURE_SYSTEM_PROMPT,
@@ -907,6 +909,12 @@ async def scan_assessment_wave2(
 
         await db.commit()
 
+        # P14: LLM usage summary from the main structure-extraction call.
+        # The verifier + indicator-mapping calls also consume tokens but do
+        # not expose reliable per-call metadata here; the structure call is
+        # the dominant cost.
+        usage_p, usage_o, usage_t = _extract_tokens(usage_meta)
+
         return {
             "exam_items": exam_items,
             "obec_coverage": obec_coverage,
@@ -930,11 +938,11 @@ async def scan_assessment_wave2(
             "verifier_confidence": (verifier_summary or {}).get("confidence"),
             "verifier_notes": (verifier_summary or {}).get("notes"),
             "llm_usage": {
-                "prompt_tokens": prompt_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": total_tokens,
-                "estimated_cost_usd": round(total_cost_usd, 6),
-                "estimated_cost_thb": round(total_cost_thb, 4),
+                "prompt_tokens": usage_p,
+                "output_tokens": usage_o,
+                "total_tokens": usage_t,
+                "estimated_cost_usd": round(estimate_cost_usd(usage_p, usage_o), 6),
+                "estimated_cost_thb": round(estimate_cost_thb(usage_p, usage_o), 4),
             },
         }
 
