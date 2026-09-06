@@ -100,7 +100,7 @@ export default function OnboardingPage() {
         body: JSON.stringify({
           persona: selectedPersona,
           enabled_plugins: enabledPlugins,
-          default_provider: "ollama",
+          default_provider: "gemini",
         }),
       });
 

@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.rbac import require_role, _inject_user_context
 from app.config.database import get_db
-from app.config import settings as app_settings
+from app.config.settings import settings as app_settings
 from app.models.user import User
 from app.models.document import Document
 from app.models.project import Project
@@ -392,10 +392,7 @@ async def get_per_school_usage(
         .outerjoin(
             LLMUsageLog,
             and_(
-                or_(
-                    LLMUsageLog.user_id == Teacher.user_id,
-                    LLMUsageLog.user_id == cast(Teacher.user_id, String),
-                ),
+                LLMUsageLog.user_id == Teacher.user_id,
                 LLMUsageLog.created_at >= cutoff,
             ),
         )

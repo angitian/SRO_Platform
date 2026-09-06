@@ -1,14 +1,21 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Loader2, Save, Key, Server, Zap } from "lucide-react";
+import { Loader2, Save, Key, Server, Zap, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 
 type PluginType = "kru" | "paper";
-type ProviderType = "openai" | "ollama" | "custom";
+type ProviderType = "gemini" | "openai" | "ollama" | "custom";
+
+const DEFAULT_MODEL_BY_PROVIDER: Record<ProviderType, string> = {
+  gemini: "gemini-2.5-flash-lite",
+  ollama: "llama3.2:3b",
+  openai: "gpt-4o-mini",
+  custom: "",
+};
 
 interface PluginSetting {
   user_id: string;
@@ -85,7 +92,31 @@ export default function SettingsPage() {
   };
 
   const handleProviderChange = (pluginType: PluginType, provider: ProviderType) => {
-    updatePluginSetting(pluginType, { provider });
+    const defaultModel = DEFAULT_MODEL_BY_PROVIDER[provider];
+    updatePluginSetting(pluginType, { provider, ...(defaultModel ? { model: defaultModel } : {}) });
+  };
+
+  const handleAddKruConfig = async () => {
+    setSaving(true);
+    try {
+      const response = await fetch("/api/v1/users/me/plugins/kru", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          is_enabled: true,
+          provider: "gemini",
+          model: "gemini-2.5-flash-lite",
+        }),
+      });
+      if (response.ok) {
+        await loadPluginSettings();
+      }
+    } catch (error) {
+      console.error("Failed to add KRU config:", error);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleModelChange = (pluginType: PluginType, model: string) => {
@@ -140,8 +171,8 @@ export default function SettingsPage() {
                     <Server className="h-4 w-4" />
                     Provider
                   </label>
-                  <div className="flex gap-2">
-                    {(["ollama", "openai", "custom"] as ProviderType[]).map((provider) => (
+                  <div className="flex gap-2 flex-wrap">
+                    {(["gemini", "ollama", "openai", "custom"] as ProviderType[]).map((provider) => (
                       <Button
                         key={provider}
                         variant={setting.provider === provider ? "default" : "outline"}
@@ -217,6 +248,27 @@ export default function SettingsPage() {
           </Card>
         ))}
       </div>
+
+      {pluginSettings.length === 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>No AI configuration</CardTitle>
+            <CardDescription>
+              You have not configured any AI plugin yet. Add a KRU AI configuration to start using lesson plan extraction and exam analysis.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button onClick={handleAddKruConfig} disabled={saving}>
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+              ) : (
+                <Plus className="h-4 w-4 mr-2" />
+              )}
+              Add KRU AI configuration
+            </Button>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
