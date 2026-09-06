@@ -115,6 +115,15 @@ services:
       STRUCTURED_LOGGING: "true"
       DEBUG: "false"
       LOG_LEVEL: INFO
+    # Persist teacher-uploaded exam files (.docx/.pdf) across container
+    # recreates — without this, `docker compose up -d --build` wipes uploads.
+    # Path matches document_service.py `upload_dir = "uploads"` (WORKDIR /app).
+    volumes:
+      - sro_uploads:/app/uploads
+      # OBEC curriculum SQLite DB (read-only) — used by plugins/kru/obec_db.py
+      # for curriculum indicators/strands. Path matches DEFAULT_DB_PATH
+      # (parents[3] of backend/plugins/kru/obec_db.py = /app).
+      - ./obec/obec_curriculum.db:/app/obec/obec_curriculum.db:ro
     depends_on:
       postgresql:
         condition: service_healthy
@@ -214,6 +223,8 @@ volumes:
   postgresql_backups:
     driver: local
   redis_data:
+    driver: local
+  sro_uploads:
     driver: local
 
 networks:

@@ -1,0 +1,4 @@
+# Ensure shell scripts always use LF line endings — CRLF breaks shebangs
+# in Alpine/Debian containers (causes "not found" / exit 127).
+*.sh text eol=lf
+*.ps1 text eol=crlf
