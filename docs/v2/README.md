@@ -29,7 +29,7 @@
 | เอกสารคำสั่ง | 📋 วางแผน | `features/official-documents.md` (Phase C) |
 | โครงการครู/งบ | 📋 วางแผน | `features/teacher-projects.md` (Phase D) |
 | Portability + standalone deploy | 📋 วางแผน | `features/suite-dual-mode.md` (Phase E) |
-| AI Teaching Assistant (ร่างแผน/สื่อ/คศ.4) | 📋 วางแผน ⚠️ **debate ยังเป็น stub — ต้อง wiring ใหม่** | `features/ai-teaching-assistant.md` (Phase F) |
+| AI Teaching Assistant (ร่างแผน/สื่อ/คศ.4 — flow ข้ามปี) | 📋 วางแผน ⚠️ **debate ยังเป็น stub — ต้อง wiring ใหม่**; ออกแบบครบ (master plan + handoff) | `features/ai-teaching-assistant.md` (Phase F) |
 | UX/UI v2 (Board จาก board_v2.html) | 📋 วางแผน (mockup มีแล้ว) | `features/ux-ui-v2.md` (Phase G) |
 
 ## วิธีใช้ (ตามกฎ AGENTS 11–12)

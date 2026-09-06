@@ -103,6 +103,9 @@ backend/test_output.txt
 # OBEC backups
 obec/backup/
 
+# DB backups (pg_dump, SQLite dumps, etc.)
+backups/
+
 # Backend runtime state (snapshots, backups, states.json)
 backend/data/state/
 

@@ -43,7 +43,7 @@
 | **เอกสารคำสั่ง** | [features/official-documents.md](features/official-documents.md) | models (documents, tags, read_receipts) + file + signed download + แจ้งเตือน + เชื่อมตารางสอน |
 | **โครงการครู/งบ** | [features/teacher-projects.md](features/teacher-projects.md) | models (teacher_projects) + approval workflow (teacher → school_admin) |
 | **KRU Suite dual-mode** | [features/suite-dual-mode.md](features/suite-dual-mode.md) | `APP_MODE` (standalone/platform), `SuiteContext`, entitlements (free/paid/package), portability (export/import bundle) |
-| **AI Teaching Assistant** | [features/ai-teaching-assistant.md](features/ai-teaching-assistant.md) | multi-agent: ร่างแผนการสอน (OBEC→รายสัปดาห์→ทีละส่วน), สื่อ/นวัตกรรม/โครงงาน, เล่มวิจัย คศ.4 — ⚠️ **agent_core มีโค้ดแต่ยังไม่ต่อใช้งาน (API/service เป็น stub, core ไม่เรียก LLM)** → ต้องสร้าง wiring + DRAFT_PROFILES + benchmark gate |
+| **AI Teaching Assistant** | [features/ai-teaching-assistant.md](features/ai-teaching-assistant.md) | multi-agent 3 งานไหลต่อกัน (สื่อ→โครงงาน→คศ.4) — **โมเดล "ตัดจบทีละงาน + ส่งข้อมูลตั้งต้น (handoff)"**, master plan ของเทอมเป็นตัวตั้ง, คศ.4 ผลจาก score DB — ⚠️ **agent_core ยังไม่ต่อใช้งาน (API/service เป็น stub)** → wiring + DRAFT_PROFILES + benchmark gate |
 | **UX/UI v2 (Board)** | [features/ux-ui-v2.md](features/ux-ui-v2.md) | port `board_v2.html` → Kanban board + AI debate cards (sidebar context + canvas) |
 | **งานใหม่แฝง (infra)** | ใน features/ | backend notifications, signed download token, suite auth |
 
@@ -83,11 +83,11 @@
 | **C. Official Documents** | models + file + signed download + notifications + substitute matching | B (substitute ใช้ timetable) | |
 | **D. Teacher Projects** | models + approval workflow | A | |
 | **E. Portability + Deploy** | export/import bundle, standalone deployment, upgrade path | B–D | เปิดขาย suite ได้ |
-| **F. AI Teaching Assistant** | ร่างแผน (OBEC→รายสัปดาห์→ทีละส่วน) → สื่อ/นวัตกรรม → คศ.4 | A (ใช้ agent_core + LLM + OBEC ที่มี) | งานสร้างรายได้หลัก B2C |
+| **F. AI Teaching Assistant** | wiring → master plan + obec_allocator → ร่างแผน (batch/ทีละแผน) → สื่อ/โครงงาน (handoff) → คศ.4 (score DB) | A (ใช้ agent_core + LLM + OBEC ที่มี) | งานสร้างรายได้หลัก B2C; ดู features/ai-teaching-assistant.md |
 | **G. UX/UI v2 (Board)** | port board_v2.html: board layout + drag-drop + AI debate cards | หลัง B/C (ข้อมูลจริงพร้อม) | ต้องผ่าน ux-review ก่อน |
 | **H. ปิดของค้างแผนเดิม** | PDPA/curriculum/analytics ที่เหลือ | ขนาน A–G | ดู §3 ตารางค้าง |
 
-**Milestones:** A เสร็จ = รัน standalone skeleton ได้ · B เสร็จ = auto-assign ครู→ห้องทำงาน · C เสร็จ = เอกสารแจ้งเตือน+หาครูแทน · D เสร็จ = ครบ 3 ฟีเจอร์ · E เสร็จ = suite แยก deploy + upgrade ต่อระบบหลักได้ · F เสร็จ = ร่างแผน/สื่อ/คศ.4 ผ่าน HITL · G เสร็จ = board ใช้กับข้อมูลจริง
+**Milestones:** A เสร็จ = รัน standalone skeleton ได้ · B เสร็จ = auto-assign ครู→ห้องทำงาน · C เสร็จ = เอกสารแจ้งเตือน+หาครูแทน · D เสร็จ = ครบ 3 ฟีเจอร์ · E เสร็จ = suite แยก deploy + upgrade ต่อระบบหลักได้ · F เสร็จ = master plan + ร่างแผนผ่าน HITL + handoff ระหว่างงาน + คศ.4 ผลจาก DB · G เสร็จ = board ใช้กับข้อมูลจริง
 
 ---
 

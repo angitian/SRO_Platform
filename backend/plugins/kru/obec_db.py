@@ -27,9 +27,11 @@ def _get_conn(db_path: str):
 def _map_subject_area(value: Optional[str]) -> str:
     """Normalize subject-area strings from sheet names and English enums to Thai display names.
 
-    Aligned with OBEC 8 canonical core subjects (สพฐ.):
+    Aligned with OBEC 8 canonical core subjects (สพฐ.) + 2 additional:
       - ภาษาไทย, คณิตศาสตร์, วิทยาศาสตร์และเทคโนโลยี, สังคมศึกษา ศาสนา และวัฒนธรรม,
         สุขศึกษาและพลศึกษา, ศิลปะ, การงานอาชีพ, ภาษาต่างประเทศ
+      - ภูมิศาสตร์ (separate from social studies, ส5.x strand)
+      - วิทยาศาสตร์เพิ่มเติม (additional science, strands 5-8)
     """
     if not value:
         return ""
@@ -39,11 +41,11 @@ def _map_subject_area(value: Optional[str]) -> str:
         "science": "วิทยาศาสตร์และเทคโนโลยี",
         "thai": "ภาษาไทย",
         "eng": "ภาษาต่างประเทศ",
-        "geo": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+        "geo": "ภูมิศาสตร์",
         "sport": "สุขศึกษาและพลศึกษา",
         "art": "ศิลปะ",
         "legion": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "stem": "วิทยาศาสตร์และเทคโนโลยี",
+        "stem": "การงานอาชีพ",
         # full English enum values (legacy)
         "mathematics": "คณิตศาสตร์",
         "language_arts": "ภาษาไทย",
@@ -54,6 +56,7 @@ def _map_subject_area(value: Optional[str]) -> str:
         "music": "ศิลปะ",  # music → arts (OBEC canonical)
         # OBEC canonical additions
         "career": "การงานอาชีพ",
+        "geography": "ภูมิศาสตร์",
         "health_physical": "สุขศึกษาและพลศึกษา",
         # Legacy merged/separate → OBEC canonical
         "career_technology": "การงานอาชีพ",                 # merged → career only

@@ -8,7 +8,7 @@
  * ให้เป็นชื่อ canonical ที่สอดคล้องกับมาตรฐาน OBEC
  */
 
-/** 8 สาระการเรียนรู้กลุ่มหลักตามหลักสูตรแกนกลาง (OBEC Canonical) */
+/** 8 สาระการเรียนรู้กลุ่มหลักตามหลักสูตรแกนกลาง (OBEC Canonical) + 2 วิชาเพิ่มเติม */
 export const OBEC_CANONICAL_SUBJECTS = {
   THAI: "ภาษาไทย",
   MATH: "คณิตศาสตร์",
@@ -18,6 +18,9 @@ export const OBEC_CANONICAL_SUBJECTS = {
   ARTS: "ศิลปะ",
   CAREER: "การงานอาชีพ",
   FOREIGN_LANGUAGES: "ภาษาต่างประเทศ",
+  // วิชาเพิ่มเติม (queryable แยกจาก core 8)
+  GEOGRAPHY: "ภูมิศาสตร์",
+  ADDITIONAL_SCIENCE: "วิทยาศาสตร์เพิ่มเติม",
 } as const;
 
 /** รายการ canonical ทั้งหมด (สำหรับใช้ใน dropdown) */
@@ -44,6 +47,10 @@ export const OBEC_SUBJECT_CODE_TO_CANONICAL: Record<string, string> = {
   career_technology: OBEC_CANONICAL_SUBJECTS.CAREER,
   foreign_language: OBEC_CANONICAL_SUBJECTS.FOREIGN_LANGUAGES,
   foreign_languages: OBEC_CANONICAL_SUBJECTS.FOREIGN_LANGUAGES,
+  geography: OBEC_CANONICAL_SUBJECTS.GEOGRAPHY,
+  geo: OBEC_CANONICAL_SUBJECTS.GEOGRAPHY,
+  additional_science: OBEC_CANONICAL_SUBJECTS.ADDITIONAL_SCIENCE,
+  science_additional: OBEC_CANONICAL_SUBJECTS.ADDITIONAL_SCIENCE,
 };
 
 /**
@@ -77,9 +84,9 @@ export const SUBJECT_LEGACY_TO_CANONICAL: Record<string, string> = {
   music: OBEC_CANONICAL_SUBJECTS.ARTS,
   technology: OBEC_CANONICAL_SUBJECTS.SCIENCE_TECH,
   career_technology: OBEC_CANONICAL_SUBJECTS.CAREER,
-  // วิชาเสริมที่ไม่ใช่ OBEC core → map ไปหาที่ใกล้ที่สุด
-  วิทยาศาสตร์เพิ่มเติม: OBEC_CANONICAL_SUBJECTS.SCIENCE_TECH,
-  ภูมิศาสตร์: OBEC_CANONICAL_SUBJECTS.SOCIAL_STUDIES,
+  // วิชาเสริมที่มีข้อมูลแยกใน OBEC DB (queryable แยกจาก core 8)
+  วิทยาศาสตร์เพิ่มเติม: OBEC_CANONICAL_SUBJECTS.ADDITIONAL_SCIENCE,
+  ภูมิศาสตร์: OBEC_CANONICAL_SUBJECTS.GEOGRAPHY,
   ประวัติศาสตร์: OBEC_CANONICAL_SUBJECTS.SOCIAL_STUDIES,
   ดนตรี: OBEC_CANONICAL_SUBJECTS.ARTS,
   นาฏศิลป์: OBEC_CANONICAL_SUBJECTS.ARTS,

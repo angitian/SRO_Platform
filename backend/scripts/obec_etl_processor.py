@@ -43,21 +43,49 @@ DEFAULT_DB_PATH  = DEFAULT_OBEC_DIR / "obec_curriculum.db"
 SKIP_SHEETS = {"Sheet9"}  # Math 2560 – ข้อมูลรูปแบบพิเศษ ไม่ import
 
 # ไฟล์หลัก → metadata
+# subject_area ใน registry เป็น canonical name (ชนะค่าใน Excel)
 FILE_REGISTRY = {
     "Core Curriculum Master Book_cleaned.xlsx": {
         "subject_area": "__master__",
         "curriculum_year": None,
     },
-    "math 2560_cleaned.xlsx":    {"subject_area": "คณิตศาสตร์",      "curriculum_year": 2560},
-    "science 2560_cleaned.xlsx": {"subject_area": "วิทยาศาสตร์",      "curriculum_year": 2560},
-    "geo 2560_cleaned.xlsx":     {"subject_area": "ภูมิศาสตร์",        "curriculum_year": 2560},
-    "thai 2551_cleaned.xlsx":    {"subject_area": "ภาษาไทย",           "curriculum_year": 2551},
-    "eng 2551_cleaned.xlsx":     {"subject_area": "ภาษาต่างประเทศ",    "curriculum_year": 2551},
-    "art 2551_cleaned.xlsx":     {"subject_area": "ศิลปะ",             "curriculum_year": 2551},
-    "sport 2551_cleaned.xlsx":   {"subject_area": "สุขศึกษาและพลศึกษา","curriculum_year": 2551},
-    "stem 2551_cleaned.xlsx":    {"subject_area": "การงานอาชีพ",        "curriculum_year": 2551},
-    "legion 2551_cleaned.xlsx":  {"subject_area": "ศาสนาและวัฒนธรรม",  "curriculum_year": 2551},
+    "math 2560_cleaned.xlsx":    {"subject_area": "คณิตศาสตร์",         "curriculum_year": 2560},
+    "science 2560_cleaned.xlsx": {"subject_area": "วิทยาศาสตร์และเทคโนโลยี", "curriculum_year": 2560},
+    "geo 2560_cleaned.xlsx":     {"subject_area": "ภูมิศาสตร์",          "curriculum_year": 2560},
+    "thai 2551_cleaned.xlsx":    {"subject_area": "ภาษาไทย",            "curriculum_year": 2551},
+    "eng 2551_cleaned.xlsx":     {"subject_area": "ภาษาต่างประเทศ",     "curriculum_year": 2551},
+    "art 2551_cleaned.xlsx":     {"subject_area": "ศิลปะ",              "curriculum_year": 2551},
+    "sport 2551_cleaned.xlsx":   {"subject_area": "สุขศึกษาและพลศึกษา", "curriculum_year": 2551},
+    "stem 2551_cleaned.xlsx":    {"subject_area": "การงานอาชีพ",         "curriculum_year": 2551},
+    "legion 2551_cleaned.xlsx":  {"subject_area": "สังคมศึกษา ศาสนา และวัฒนธรรม", "curriculum_year": 2551},
 }
+
+# Canonical subject normalization: Excel source values → canonical DB name
+# NOTE: FILE_REGISTRY subject_area is the single source of truth.
+# This map is only used for reference, not for overriding meta.
+SUBJECT_CANONICAL = {
+    "วิทยาศาสตร์": "วิทยาศาสตร์และเทคโนโลยี",
+    "การงานอาชีพและเทคโนโลยี": "การงานอาชีพ",
+    "ศาสนาและวัฒนธรรม": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+}
+
+# Strand name normalization: fix typos from Excel source
+STRAND_NAME_CANONICAL = {
+    "การวัด and เรขาคณิต": "การวัดและเรขาคณิต",
+}
+
+# Additional science strand mapping: strand_name → (new strand_number, code prefix)
+# Basic science strands are 1-4; additional science strands are 5-8
+ADDITIONAL_SCIENCE_STRANDS = {
+    "สาระฟิสิกส์": "5",
+    "สาระเคมี": "6",
+    "สาระชีววิทยา": "7",
+    "สาระโลก ดาราศาสตร์ และอวกาศ": "8",
+}
+
+# Additional science standard_code patterns that indicate additional science
+# (used to split science 2560 Excel into basic vs additional)
+ADDITIONAL_SCIENCE_CODE_PREFIXES = ("ชีววิทยา_", "เคมี_", "โลกฯ_", "ฟิสิกส์_")
 
 # ---------------------------------------------------------------------------
 # Cleaning Utilities
@@ -86,6 +114,49 @@ def normalize_gid(gid: Optional[str]) -> Optional[str]:
         return gid
     gid = str(gid).strip().translate(_THAI_DIGIT_MAP)
     return gid
+
+
+def canonicalize_subject(raw: Optional[str], meta_subject: str) -> str:
+    """Return canonical subject_area.
+
+    FILE_REGISTRY (meta_subject) is the single source of truth.
+    The Excel raw value is intentionally ignored to prevent cross-name duplicates.
+    """
+    return meta_subject
+
+
+def canonicalize_strand_name(name: Optional[str]) -> Optional[str]:
+    """Fix strand name typos from Excel source."""
+    if not name:
+        return name
+    name = str(name).strip()
+    return STRAND_NAME_CANONICAL.get(name, name)
+
+
+def is_additional_science_code(code: Optional[str]) -> bool:
+    """Check if a standard_code belongs to additional science (not basic science)."""
+    if not code:
+        return False
+    code = str(code).strip()
+    return any(code.startswith(p) for p in ADDITIONAL_SCIENCE_CODE_PREFIXES)
+
+
+def fix_additional_science_strand(strand_name: Optional[str], strand_number: Optional[str]) -> Optional[str]:
+    """Return new strand_number for additional science strands (5-8)."""
+    if strand_name and str(strand_name).strip() in ADDITIONAL_SCIENCE_STRANDS:
+        return ADDITIONAL_SCIENCE_STRANDS[str(strand_name).strip()]
+    return strand_number
+
+
+def fix_additional_science_code(code: Optional[str]) -> Optional[str]:
+    """Convert 'X_ข้อN' → 'X-N' for additional science codes."""
+    if not code:
+        return code
+    code = str(code).strip()
+    m = re.match(r"^(.+?)_ข้อ(\d+)$", code)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}"
+    return code
 
 
 def expand_comma_gids(rows: List[Dict], gid_col: str = "indicator_group_id") -> List[Dict]:
@@ -311,26 +382,37 @@ CREATE TABLE IF NOT EXISTS skills_glossary (
 );
 
 CREATE TABLE IF NOT EXISTS curriculum_structure (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    academic_level  TEXT,
-    subject_area    TEXT,
-    hours_per_year  REAL,
-    notes           TEXT,
-    source_file     TEXT
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    academic_level       TEXT,
+    grade_level          TEXT,
+    structure_type       TEXT,
+    subject_area         TEXT,
+    hours_per_year       TEXT,
+    hours_per_term       TEXT,
+    credits_per_term     TEXT,
+    governance_condition TEXT,
+    source_file          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS assessment_governance (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    topic       TEXT,
-    detail      TEXT,
-    source_file TEXT
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    governance_category     TEXT,
+    target_level            TEXT,
+    rule_code               TEXT,
+    rule_name               TEXT,
+    constraint_threshold    TEXT,
+    governance_description  TEXT,
+    source_file             TEXT
 );
 
 CREATE TABLE IF NOT EXISTS governance_glossary (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    term        TEXT,
-    definition  TEXT,
-    source_file TEXT
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    governance_category TEXT,
+    term_code           TEXT,
+    term_name_th        TEXT,
+    term_name_en        TEXT,
+    term_description    TEXT,
+    source_file         TEXT
 );
 """
 
@@ -381,6 +463,22 @@ def _safe_str(v: Any) -> Optional[str]:
 def insert_indicators(cur: sqlite3.Cursor, records: List[Dict], meta: Dict) -> int:
     inserted = 0
     for r in records:
+        raw_subject = _safe_str(r.get("subject_area"))
+        std_code = normalize_std_code(_safe_str(r.get("standard_code")))
+        strand_name = canonicalize_strand_name(_safe_str(r.get("strand_name")))
+        strand_number = _safe_str(r.get("strand_number"))
+
+        # Determine if this is additional science
+        is_add_sci = is_additional_science_code(std_code)
+
+        # Canonical subject: additional science gets its own subject_area
+        if is_add_sci:
+            subject = "วิทยาศาสตร์เพิ่มเติม"
+            strand_number = fix_additional_science_strand(strand_name, strand_number)
+            std_code = fix_additional_science_code(std_code)
+        else:
+            subject = canonicalize_subject(raw_subject, meta["subject_area"])
+
         cur.execute("""
             INSERT INTO indicators
               (subject_area, strand_number, strand_name, standard_code,
@@ -388,10 +486,10 @@ def insert_indicators(cur: sqlite3.Cursor, records: List[Dict], meta: Dict) -> i
                indicator_group_id, source_file, curriculum_year)
             VALUES (?,?,?,?,?,?,?,?,?,?)
         """, (
-            _safe_str(r.get("subject_area")) or meta["subject_area"],
-            _safe_str(r.get("strand_number")),
-            _safe_str(r.get("strand_name")),
-            normalize_std_code(_safe_str(r.get("standard_code"))),
+            subject,
+            strand_number,
+            strand_name,
+            std_code,
             _safe_str(r.get("grade_level")),
             _safe_str(r.get("indicator_number")),
             _safe_str(r.get("indicator_description")),
@@ -413,6 +511,21 @@ def insert_core_content(cur: sqlite3.Cursor, records: List[Dict], meta: Dict,
         # normalise column name variant: "project_examples / use_cases" → "project_examples"
         proj = r.get("project_examples") or r.get("project_examples / use_cases")
 
+        raw_subject = _safe_str(r.get("subject_area"))
+        std_code = normalize_std_code(_safe_str(r.get("standard_code")))
+        strand_name = canonicalize_strand_name(_safe_str(r.get("strand_name")))
+        strand_number = _safe_str(r.get("strand_number"))
+
+        # Determine if this is additional science
+        is_add_sci = is_science and is_additional_science_code(std_code)
+
+        if is_add_sci:
+            subject = "วิทยาศาสตร์เพิ่มเติม"
+            strand_number = fix_additional_science_strand(strand_name, strand_number)
+            std_code = fix_additional_science_code(std_code)
+        else:
+            subject = canonicalize_subject(raw_subject, meta["subject_area"])
+
         cur.execute("""
             INSERT INTO core_content
               (subject_area, strand_number, strand_name, standard_code,
@@ -421,10 +534,10 @@ def insert_core_content(cur: sqlite3.Cursor, records: List[Dict], meta: Dict,
                indicator_group_id, source_file, curriculum_year)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
-            _safe_str(r.get("subject_area")) or meta["subject_area"],
-            _safe_str(r.get("strand_number")),
-            _safe_str(r.get("strand_name")),
-            normalize_std_code(_safe_str(r.get("standard_code"))),
+            subject,
+            strand_number,
+            strand_name,
+            std_code,
             _safe_str(r.get("grade_level")),
             _safe_str(r.get("main_topic")),
             _safe_str(r.get("core_content")),
@@ -445,15 +558,29 @@ def insert_standards(cur: sqlite3.Cursor, records: List[Dict], meta: Dict) -> in
         std_code = normalize_std_code(_safe_str(r.get("standard_code")))
         if not std_code:
             continue
+        raw_subject = _safe_str(r.get("subject_area"))
+        strand_name = canonicalize_strand_name(_safe_str(r.get("strand_name")))
+        strand_number = _safe_str(r.get("strand_number"))
+
+        # Determine if this is additional science
+        is_add_sci = is_additional_science_code(std_code)
+
+        if is_add_sci:
+            subject = "วิทยาศาสตร์เพิ่มเติม"
+            strand_number = fix_additional_science_strand(strand_name, strand_number)
+            std_code = fix_additional_science_code(std_code)
+        else:
+            subject = canonicalize_subject(raw_subject, meta["subject_area"])
+
         cur.execute("""
             INSERT OR REPLACE INTO standards
               (subject_area, strand_number, strand_name, standard_code,
                description, source_file, curriculum_year)
             VALUES (?,?,?,?,?,?,?)
         """, (
-            _safe_str(r.get("subject_area")) or meta["subject_area"],
-            _safe_str(r.get("strand_number")),
-            _safe_str(r.get("strand_name")),
+            subject,
+            strand_number,
+            strand_name,
             std_code,
             _safe_str(r.get("description") or r.get("standard_description")),
             meta["source_file"],
@@ -469,12 +596,14 @@ def insert_learner_quality(cur: sqlite3.Cursor, records: List[Dict], meta: Dict)
         detail = _safe_str(r.get("learner_quality_detail") or r.get("learner_quality"))
         if not detail:
             continue
+        raw_subject = _safe_str(r.get("subject_area"))
+        subject = canonicalize_subject(raw_subject, meta["subject_area"])
         cur.execute("""
             INSERT INTO learner_quality
               (subject_area, learner_quality_detail, source_file, curriculum_year)
             VALUES (?,?,?,?)
         """, (
-            _safe_str(r.get("subject_area")) or meta["subject_area"],
+            subject,
             detail,
             meta["source_file"],
             meta["curriculum_year"],
@@ -521,35 +650,52 @@ def process_master_book(wb: Any, cur: sqlite3.Cursor, source_file: str) -> None:
             for r in records:
                 cur.execute("""
                     INSERT INTO curriculum_structure
-                      (academic_level, subject_area, hours_per_year, notes, source_file)
-                    VALUES (?,?,?,?,?)
+                      (academic_level, grade_level, structure_type, subject_area,
+                       hours_per_year, hours_per_term, credits_per_term,
+                       governance_condition, source_file)
+                    VALUES (?,?,?,?,?,?,?,?,?)
                 """, (
-                    _safe_str(r.get("academic_level")),
+                    _safe_str(r.get("level_group") or r.get("academic_level")),
+                    _safe_str(r.get("grade_level")),
+                    _safe_str(r.get("structure_type")),
                     _safe_str(r.get("subject_area")),
-                    r.get("hours_per_year"),
-                    _safe_str(r.get("notes") or r.get("remark")),
+                    _safe_str(r.get("hours_per_year")),
+                    _safe_str(r.get("hours_per_term")),
+                    _safe_str(r.get("credits_per_term")),
+                    _safe_str(r.get("governance_condition") or r.get("notes") or r.get("remark")),
                     source_file,
                 ))
 
         elif sheet_name == "assessment_governance":
             for r in records:
                 cur.execute("""
-                    INSERT INTO assessment_governance (topic, detail, source_file)
-                    VALUES (?,?,?)
+                    INSERT INTO assessment_governance
+                      (governance_category, target_level, rule_code, rule_name,
+                       constraint_threshold, governance_description, source_file)
+                    VALUES (?,?,?,?,?,?,?)
                 """, (
-                    _safe_str(r.get("topic") or r.get("aspect")),
-                    _safe_str(r.get("detail") or r.get("description")),
+                    _safe_str(r.get("governance_category") or r.get("topic") or r.get("aspect")),
+                    _safe_str(r.get("target_level")),
+                    _safe_str(r.get("rule_code")),
+                    _safe_str(r.get("rule_name")),
+                    _safe_str(r.get("constraint_threshold")),
+                    _safe_str(r.get("governance_description") or r.get("detail") or r.get("description")),
                     source_file,
                 ))
 
         elif sheet_name == "governance_glossary":
             for r in records:
                 cur.execute("""
-                    INSERT INTO governance_glossary (term, definition, source_file)
-                    VALUES (?,?,?)
+                    INSERT INTO governance_glossary
+                      (governance_category, term_code, term_name_th,
+                       term_name_en, term_description, source_file)
+                    VALUES (?,?,?,?,?,?)
                 """, (
-                    _safe_str(r.get("term") or r.get("word")),
-                    _safe_str(r.get("definition") or r.get("meaning")),
+                    _safe_str(r.get("governance_category")),
+                    _safe_str(r.get("term_code") or r.get("term") or r.get("word")),
+                    _safe_str(r.get("term_name_th")),
+                    _safe_str(r.get("term_name_en")),
+                    _safe_str(r.get("term_description") or r.get("definition") or r.get("meaning")),
                     source_file,
                 ))
 
@@ -595,6 +741,12 @@ def process_subject_file(wb: Any, cur: sqlite3.Cursor, fname: str, meta: Dict) -
         elif sheet_name == "standards":
             n = insert_standards(cur, records, meta)
             log.info("  %s/standards        → %d rows", fname, n)
+
+        elif sheet_name == "strand_summary":
+            # strand_summary contains standard definitions (code, strand, description)
+            # that may not be in the standards sheet (e.g., โลกฯ additional science)
+            n = insert_standards(cur, records, meta)
+            log.info("  %s/strand_summary   → %d rows (as standards)", fname, n)
 
         elif sheet_name == "learner_quality":
             n = insert_learner_quality(cur, records, meta)
@@ -678,9 +830,11 @@ def check_data_completeness(cur: sqlite3.Cursor) -> None:
 # Main
 # ---------------------------------------------------------------------------
 
-def run(obec_dir: Path, db_path: Path) -> None:
+def run(obec_dir: Path, db_path: Path, rebuild: bool = False) -> None:
     log.info("OBEC ETL  —  dir: %s", obec_dir)
     log.info("           db:  %s", db_path)
+    if rebuild:
+        log.info("           mode: REBUILD (clear all data before import)")
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path)
@@ -689,6 +843,16 @@ def run(obec_dir: Path, db_path: Path) -> None:
     # Create schema
     cur.executescript(DDL_TABLES)
     con.commit()
+
+    # If rebuild mode, clear all data tables before importing
+    if rebuild:
+        for tbl in ("indicators", "core_content", "standards", "learner_quality",
+                     "skills_glossary", "curriculum_structure",
+                     "assessment_governance", "governance_glossary"):
+            cur.execute(f"DELETE FROM {tbl}")
+        con.commit()
+        log.info("All tables cleared (rebuild mode).")
+
     log.info("Schema ready.")
 
     # Process each file
@@ -738,5 +902,13 @@ if __name__ == "__main__":
         "--db", type=Path, default=DEFAULT_DB_PATH,
         help="Output SQLite database path",
     )
+    parser.add_argument(
+        "--rebuild", action="store_true", default=True,
+        help="Clear all data tables before import (default: on, prevents duplicates).",
+    )
+    parser.add_argument(
+        "--append", action="store_true",
+        help="Append to existing data without clearing (may produce duplicates on rerun).",
+    )
     args = parser.parse_args()
-    run(args.obec_dir, args.db)
+    run(args.obec_dir, args.db, rebuild=not args.append)

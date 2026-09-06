@@ -2,6 +2,8 @@
 """
 Migration script to seed OBEC Curriculum from SQLite to PostgreSQL
 Supports argparse for dry-run mode and limit scoping.
+
+Uses asyncpg directly to avoid circular import issues with SQLAlchemy models.
 """
 
 import os
@@ -19,10 +21,8 @@ for path in [PROJECT_ROOT, BACKEND_ROOT]:
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.config.database import AsyncSessionLocal
-from plugins.kru.models import CurriculumStandard
+import asyncpg
+from app.config.settings import settings
 
 
 def map_grade_to_int(grade_str: str) -> int:
@@ -52,15 +52,18 @@ def map_subject_area(subject: str) -> str:
     mapping = {
         "คณิตศาสตร์": "mathematics",
         "วิทยาศาสตร์": "science",
+        "วิทยาศาสตร์และเทคโนโลยี": "science",
         "วิทยาศาสตร์เพิ่มเติม": "science",
         "ภาษาไทย": "language_arts",
         "สังคมศึกษา": "social_studies",
         "สังคมศึกษา ศาสนา และวัฒนธรรม": "social_studies",
+        "ภูมิศาสตร์": "geography",
         "สุขศึกษาและพลศึกษา": "physical_education",
         "พลศึกษา": "physical_education",
         "ศิลปะ": "arts",
         "ดนตรี": "music",
-        "การงานอาชีพและเทคโนโลยี": "technology",
+        "การงานอาชีพ": "career",
+        "การงานอาชีพและเทคโนโลยี": "career",
         "เทคโนโลยี": "technology",
         "ภาษาต่างประเทศ": "foreign_language",
     }
@@ -92,7 +95,32 @@ async def run_migration(dry_run: bool, limit: int = None):
     inserted_count = 0
     updated_count = 0
 
-    async with AsyncSessionLocal() as pg_session:
+    # Convert DATABASE_URL for asyncpg (sqlalchemy format → asyncpg format)
+    db_url = settings.database_url
+    if db_url.startswith("postgresql+asyncpg://"):
+        db_url = db_url.replace("postgresql+asyncpg://", "postgresql://")
+    elif db_url.startswith("postgresql://"):
+        pass
+    else:
+        print(f"Error: unexpected database_url format: {db_url}")
+        return
+
+    # Parse connection params from URL
+    import urllib.parse as up
+    parsed = up.urlparse(db_url)
+    pg_host = parsed.hostname or "localhost"
+    pg_port = parsed.port or 5432
+    pg_user = parsed.username
+    pg_password = parsed.password
+    pg_database = parsed.path.lstrip("/")
+
+    pg_conn = await asyncpg.connect(
+        host=pg_host, port=pg_port,
+        user=pg_user, password=pg_password,
+        database=pg_database,
+    )
+
+    try:
         for idx, row in enumerate(standards_rows):
             std_code = row["standard_code"]
             subject_th = row["subject_area"]
@@ -102,13 +130,17 @@ async def run_migration(dry_run: bool, limit: int = None):
             year = row["curriculum_year"]
 
             # Query all indicators linked to this standard code
+            # Filter by subject_area and curriculum_year to avoid mixing indicators
+            # from different subjects/years that share the same standard_code
             indicator_rows = cursor.execute(
                 """
                 SELECT grade_level, indicator_number, indicator_description, indicator_group_id
                 FROM indicators
                 WHERE standard_code = ?
+                  AND subject_area = ?
+                  AND curriculum_year = ?
                 """,
-                (std_code,)
+                (std_code, subject_th, year)
             ).fetchall()
 
             # Parse performance indicators
@@ -124,55 +156,65 @@ async def run_migration(dry_run: bool, limit: int = None):
                 })
 
             primary_grade_level = min(grade_level_ints) if grade_level_ints else None
+            standard_name = f"มาตรฐาน {std_code}"
+            academic_level = "primary" if primary_grade_level and primary_grade_level <= 6 else "secondary"
+            now = datetime.now(timezone.utc)
 
             # Check if standard exists in Postgres
-            stmt = select(CurriculumStandard).where(
-                CurriculumStandard.standard_code == std_code,
-                CurriculumStandard.standard_body == "OBEC"
+            existing = await pg_conn.fetchval(
+                "SELECT id FROM curriculum_standards WHERE standard_code = $1 AND standard_body = $2",
+                std_code, "OBEC"
             )
-            pg_res = await pg_session.execute(stmt)
-            existing = pg_res.scalar_one_or_none()
-
-            standard_name = f"มาตรฐาน {std_code}"
-            
-            data_dict = {
-                "standard_code": std_code,
-                "standard_name": standard_name,
-                "description": desc,
-                "standard_body": "OBEC",
-                "subject_area": subject_en,
-                "academic_level": "primary" if primary_grade_level and primary_grade_level <= 6 else "secondary",
-                "grade_level": primary_grade_level,
-                "strand": strand,
-                "performance_indicators": performance_indicators,
-                "learning_expectations": [],
-                "assessment_criteria": [],
-                "is_active": True,
-            }
 
             if existing:
                 updated_count += 1
                 if not dry_run:
-                    for key, val in data_dict.items():
-                        setattr(existing, key, val)
-                    existing.updated_at = datetime.now(timezone.utc)
+                    await pg_conn.execute(
+                        """
+                        UPDATE curriculum_standards SET
+                            standard_name = $1, description = $2, subject_area = $3,
+                            academic_level = $4, grade_level = $5, strand = $6,
+                            performance_indicators = $7, learning_expectations = $8,
+                            assessment_criteria = $9, is_active = $10, updated_at = $11
+                        WHERE id = $12
+                        """,
+                        standard_name, desc, subject_en, academic_level,
+                        primary_grade_level, strand,
+                        __import__("json").dumps(performance_indicators),
+                        __import__("json").dumps([]),
+                        __import__("json").dumps([]),
+                        True, now, existing
+                    )
             else:
                 inserted_count += 1
                 if not dry_run:
-                    new_std = CurriculumStandard(
-                        id=uuid.uuid4(),
-                        **data_dict
+                    new_id = str(uuid.uuid4())
+                    import json
+                    await pg_conn.execute(
+                        """
+                        INSERT INTO curriculum_standards
+                            (id, standard_code, standard_name, description, standard_body,
+                             subject_area, academic_level, grade_level, strand,
+                             learning_expectations, performance_indicators, assessment_criteria,
+                             is_active, created_at, updated_at)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                        """,
+                        uuid.UUID(new_id), std_code, standard_name, desc, "OBEC",
+                        subject_en, academic_level, primary_grade_level, strand,
+                        json.dumps([]), json.dumps(performance_indicators), json.dumps([]),
+                        True, now, now
                     )
-                    pg_session.add(new_std)
 
             if (idx + 1) % 50 == 0 or (idx + 1) == len(standards_rows):
                 print(f"Processed {idx + 1}/{len(standards_rows)} standards...")
 
         if not dry_run:
-            await pg_session.commit()
             print("PostgreSQL transaction committed.")
         else:
-            print("Dry-run mode: Transaction rollbacked (no write occurred).")
+            print("Dry-run mode: no writes occurred.")
+
+    finally:
+        await pg_conn.close()
 
     conn.close()
 

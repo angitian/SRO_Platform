@@ -70,7 +70,12 @@
 - [ ] Solver: preflight feasibility + INFEASIBLE คืน conflict ที่อ่านรู้เรื่อง
 - [ ] **Debate wiring (AI Assistant):** integration test API → orchestrator → `services/llm/` → DB ผ่าน proxy; test ว่าไม่ใช้ stub เดิม
 - [ ] **Token budget:** ทุก DRAFT_PROFILE มี limit (agents/rounds/tokens) + test เกิน limit = fail
-- [ ] **Benchmark gate:** cost/latency/token-saved/success rate ครบก่อนเปิด (features/ai-teaching-assistant.md §3.5)
+- [ ] **Benchmark gate:** cost/latency/token-saved/success rate ครบก่อนเปิด (features/ai-teaching-assistant.md §9)
+- [ ] **Master plan:** `obec_allocator` กระจาย OBEC ถูก (ตัวชี้วัดครบ/ไม่ซ้ำ — เทียบ curriculum_standards) + ครู review ได้ก่อนร่าง
+- [ ] **Coherence:** ร่างแบบ batch และทีละแผน ได้ผลเหมือนกัน (chain จาก master เดียวกัน)
+- [ ] **Handoff:** `handoff-preview` แสดงฟิลจากต้นทาง + provenance ครบ (derived_from_id/ฟิล/วันที่); snapshot ไม่ live link
+- [ ] **Completeness gate:** คศ.4 unlock เฉพาะต้นทาง done + checklist ครบ + ครูยืนยัน
+- [ ] **คศ.4 บท 4:** ผลดึงจาก score DB (`score_analytics`) — ไม่มี field กรอกผลเอง
 
 ## G. Docs (ทุกสิ้นเฟส)
 

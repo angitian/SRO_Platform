@@ -69,9 +69,13 @@ class Settings(BaseSettings):
     google_client_secret: Optional[str] = None
     
     # CORS Settings
+    # Dev: localhost:3000 (npm run dev), 3001 (alt/preview), 3005, 51097
+    # Prod: https://app.kru-platform.com (and any deployed domain)
     allowed_origins: List[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "http://localhost:3005",
         "http://127.0.0.1:3005",
         "http://localhost:51097",
