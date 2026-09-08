@@ -49,7 +49,7 @@ async def _get_classroom_students(
                 Student.school_id == teacher.school_id,
                 Student.is_active == True,
             )
-        ).order_by(Student.created_at.desc())
+        ).order_by(Student.created_at.asc())
     )
     students = result.scalars().all()
     return [
@@ -57,6 +57,7 @@ async def _get_classroom_students(
             "id": str(s.id),
             "anonymized_id": s.anonymized_id or "",
             "encrypted_name": s.encrypted_name or "",
+            "encrypted_student_id": s.encrypted_student_id or "",
             "encryption_key_version": s.encryption_key_version or 1,
             "classroom": s.classroom or "",
             "grade_level": s.grade_level or 0,

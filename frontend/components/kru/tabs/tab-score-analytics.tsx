@@ -9,6 +9,7 @@ import { keyring } from "@/lib/keyring";
 import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
 import { getMapping } from "@/lib/lookup-matrix";
 import { useAuthStore } from "@/lib/store/auth-store";
+import { resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 import { ScoreStatCards } from "./score-analytics/score-stat-cards";
 import { PerformanceGroupingChart } from "./score-analytics/performance-grouping-chart";
 import { AtRiskStudents } from "./score-analytics/at-risk-students";
@@ -51,7 +52,10 @@ export function TabScoreAnalytics({ courseId, filter }: TabScoreAnalyticsProps) 
   useEffect(() => {
     if (reportCards.length > 0) {
       const matched = reportCards.find((rc) => {
-        const matchesContext = rc.academic_context_id === courseId || rc.course_id === courseId;
+        // P16-audit (W2.5): match by academic_context_id, course_id, OR
+        // classroom_id — courseId may be a classroom.id when the course was
+        // created via the /plugins/kru/students flow.
+        const matchesContext = rc.academic_context_id === courseId || rc.course_id === courseId || rc.classroom_id === courseId;
         if (!matchesContext) return false;
         if (filter?.classrooms?.length) {
           const selectedCls = filter.classrooms[0];
@@ -80,13 +84,12 @@ export function TabScoreAnalytics({ courseId, filter }: TabScoreAnalyticsProps) 
     if (!detail?.records || detail.records.length === 0) { setStudentNameMap({}); return; }
     let cancelled = false;
     async function resolveNames() {
-      let teacherId = user?.id || (user as any)?.teacher_id || "";
-      if (!teacherId && typeof window !== "undefined") {
-        try {
-          const raw = localStorage.getItem("sro_user");
-          if (raw) { const u = JSON.parse(raw); teacherId = u?.id || u?.teacher_id || ""; }
-        } catch {}
-      }
+      // Prefer cached authoritative Teacher.id; fall back to user.teacher_id.
+      // NEVER fall back to user.id — that is a different identity scope and
+      // would cause cross-teacher keyring lookups (audit C1.4).
+      let teacherId = getCachedTeacherId();
+      if (!teacherId) teacherId = (user as any)?.teacher_id || "";
+      if (!teacherId) teacherId = await resolveTeacherProfile();
       const classroomId = detail?.classroom_id;
       const map: Record<string, string> = {};
       if (classroomId) {

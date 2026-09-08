@@ -97,6 +97,17 @@ export default function ExecutiveDashboardPage() {
       if (classroomRes.status === "fulfilled") {
         const items = (classroomRes.value as any)?.data?.items || [];
         newStats.totalClassrooms = items.length;
+        // P16-audit (C2.6): when academic_contexts is empty (production state
+        // for the primary student-creation flow), fall back to classrooms for
+        // course/student counts so the exec dashboard doesn't show 0/0.
+        if (newStats.totalCourses === 0) {
+          newStats.totalCourses = items.length;
+        }
+        if (newStats.totalStudents === 0) {
+          newStats.totalStudents = items.reduce(
+            (sum: number, c: any) => sum + (c.class_size || 0), 0
+          );
+        }
       }
 
       if (llmRes.status === "fulfilled") {

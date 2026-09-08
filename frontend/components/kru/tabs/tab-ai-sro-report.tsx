@@ -3,11 +3,11 @@
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { useSearchParams } from "next/navigation";
-import { FileText, Save } from "lucide-react";
+import { FileText, Save, AlertTriangle } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { getDisplayName } from "@/lib/pdpa-utils";
 import { useAuthStore } from "@/lib/store/auth-store";
-import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { getEffectiveTeacherId, resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 import { SrcBadge, RiskBadge } from "../shared";
 import { AiStudentList, Student } from "../sub/ai-student-list";
 import { AiNarrative } from "../sub/ai-narrative";
@@ -22,7 +22,20 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
   const searchParams = useSearchParams();
   const studentParam = searchParams.get("student");
   const user = useAuthStore((s) => s.user);
-  const teacherId = getEffectiveTeacherId(user);
+  // P16-audit (W1.4): resolve authoritative Teacher.id via API if cache empty.
+  const [teacherId, setTeacherId] = useState<string>(() => getEffectiveTeacherId(user));
+  useEffect(() => {
+    if (teacherId) return;
+    let cancelled = false;
+    async function loadTeacher() {
+      const cached = getCachedTeacherId();
+      if (cached) { if (!cancelled) setTeacherId(cached); return; }
+      const id = await resolveTeacherProfile();
+      if (!cancelled) setTeacherId(id);
+    }
+    loadTeacher();
+    return () => { cancelled = true; };
+  }, [teacherId]);
 
   const [studentsList, setStudentsList] = useState<Student[]>([]);
   const [selectedStudent, setSelectedStudent] = useState(studentParam || "");
@@ -39,11 +52,15 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
   const [nextSteps, setNextSteps] = useState<string[]>([]);
   const [failedObjective, setFailedObjective] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  // P16-audit (C3.10): surface student-list and AI narrative failures.
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
+      setDataError(null);
       try {
         const res = await kruApi.getStudentPerformances(undefined, { academicContextId: courseId || undefined });
         const items = (res as any)?.data?.items || [];
@@ -79,8 +96,11 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
             setNextSteps(firstWithData.next_steps || []);
           }
         }
-      } catch {
-        if (!cancelled) setStudentsList([]);
+      } catch (err: any) {
+        if (!cancelled) {
+          setStudentsList([]);
+          setDataError(err?.response?.data?.detail || err?.message || "โหลดรายชื่อนักเรียนไม่สำเร็จ");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -92,17 +112,23 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
   const handleRunAI = async () => {
     if (!selectedStudent) return;
     setAiPlaceholder(true);
+    setAiError(null);
     try {
+      // P16-audit (W2.6): send classroom_id alongside academic_context_id
+      // so the backend can match when courseId is a classroom.id (created via
+      // /plugins/kru/students flow) rather than an academic_context.id.
       const response = await kruApi.generateAINarrative({
         composite_token: courseId || selectedStudent,
         student_id: selectedStudent,
         academic_context_id: courseId || undefined,
+        classroom_id: courseId || undefined,
       });
       if (response?.narrative_text) {
         setNarrativeText(response.narrative_text);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("AI narrative generation failed:", err);
+      setAiError(err?.response?.data?.detail || err?.message || "สร้าง AI narrative ไม่สำเร็จ");
     } finally {
       setAiPlaceholder(false);
     }
@@ -115,6 +141,25 @@ export function TabAiSroReport({ courseId = "" }: { courseId?: string }) {
 
   return (
     <div className="space-y-5">
+      {/* P16-audit (C3.10): surface data/AI load failures. */}
+      {dataError && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+            <p className="font-medium">โหลดข้อมูลไม่สำเร็จ</p>
+            <p className="text-xs mt-0.5">{dataError}</p>
+          </div>
+        </div>
+      )}
+      {aiError && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+            <p className="font-medium">สร้าง AI narrative ไม่สำเร็จ</p>
+            <p className="text-xs mt-0.5">{aiError}</p>
+          </div>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <AiStudentList
           students={studentsList}

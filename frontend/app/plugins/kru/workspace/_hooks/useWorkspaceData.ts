@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { kruApi, type FullScanMetadata, type AssessmentScanResponse } from "@/lib/kru-api";
 import { clearApiCache } from "@/lib/api";
 import { normalizeSubjectName } from "@/lib/constants/obec";
+import { loadCourseByIdWithFallback } from "@/lib/course-source";
 
 interface Course {
   id: string;
@@ -78,6 +79,14 @@ export function useWorkspaceData(courseId: string | null) {
   const [lessonPlansRaw, setLessonPlansRaw] = useState<any[]>([]);
   const [documents, setDocuments] = useState<UploadedFile[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  // P16-audit (C2.2/C3.1): surface course-load failure so the workspace
+  // header doesn't render blank without explanation.
+  const [courseLoadError, setCourseLoadError] = useState<string | null>(null);
+  // P16-audit (C3.1): surface lesson-plan / document load failures instead
+  // of swallowing them — users saw "no lesson plans" when the API actually
+  // returned an error.
+  const [lessonPlansError, setLessonPlansError] = useState<string | null>(null);
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
 
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const isPollingRef = useRef(false);
@@ -103,6 +112,7 @@ export function useWorkspaceData(courseId: string | null) {
 
   const refreshLessonPlans = useCallback(async () => {
     if (!courseId) return;
+    setLessonPlansError(null);
     try {
       const lpRes = await kruApi.getLessonPlans(courseId);
       const lpItems = (lpRes as any)?.data?.items || [];
@@ -113,13 +123,17 @@ export function useWorkspaceData(courseId: string | null) {
         objectives: lp.description || "",
         status: (lp.processing_status as LessonPlan["status"]) || "pending",
       })));
-    } catch {
-      // silent
+    } catch (err: any) {
+      // P16-audit (C3.1): surface the error instead of swallowing it.
+      setLessonPlansError(
+        err?.response?.data?.detail || err?.message || "โหลดแผนการสอนไม่สำเร็จ"
+      );
     }
   }, [courseId]);
 
   const refreshDocuments = useCallback(async () => {
     if (!course.projectId) return;
+    setDocumentsError(null);
     try {
       const docRes = await kruApi.getDocuments(course.projectId, 100);
       const docItems = (docRes as any)?.data?.documents || [];
@@ -162,8 +176,11 @@ export function useWorkspaceData(courseId: string | null) {
         }
         return doc;
       }));
-    } catch {
-      // silent
+    } catch (err: any) {
+      // P16-audit (C3.1): surface the error instead of swallowing it.
+      setDocumentsError(
+        err?.response?.data?.detail || err?.message || "โหลดเอกสารไม่สำเร็จ"
+      );
     }
   }, [course.projectId, fetchActualItemCount]);
 
@@ -207,41 +224,37 @@ export function useWorkspaceData(courseId: string | null) {
     return () => stopPolling();
   }, [lessonPlans, documents, startPolling, stopPolling]);
 
-  // Load course details
+  // Load course details — classrooms first, academic_contexts fallback (audit C2.2)
   useEffect(() => {
     async function load() {
       if (!courseId) return;
       setLoadingWorkspace(true);
+      setCourseLoadError(null);
       clearApiCache();
       try {
-        const res = await kruApi.getAcademicContexts();
-        const items = (res as any)?.data?.items || [];
-        const found = items.find((c: any) => c.id === courseId);
+        const found = await loadCourseByIdWithFallback(courseId);
         if (found) {
-          const loadedCourse = {
+          setCourse({
             id: found.id,
             name: found.name,
             subject: found.subject_area,
-            grade: (() => {
-              const gl = found.grade_level;
-              const al = found.academic_level;
-              if (!gl) return "ป.1";
-              if (al === "kindergarten") return `อ.${gl}`;
-              if (al === "primary") return `ป.${gl}`;
-              if (al === "lower_secondary") return `ม.${gl - 6}`;
-              if (al === "upper_secondary") return `ม.${gl - 6}`;
-              return `ป.${gl}`;
-            })(),
+            grade: found.grade_label || "ป.1",
             year: found.academic_year || "2567",
             semester: found.semester || "1",
             studentCount: found.class_size || 0,
             projectId: found.project_id || undefined,
             color: "#3b82f6",
-          };
-          setCourse(loadedCourse);
+          });
+        } else {
+          setCourseLoadError(
+            `ไม่พบห้องเรียน (id: ${courseId}) — อาจถูกลบ หรือสร้างโดยผู้ใช้อื่น`
+          );
         }
-      } catch {
-        // silent
+      } catch (err: any) {
+        console.error("[useWorkspaceData] Failed to load course:", err);
+        setCourseLoadError(
+          err?.response?.data?.detail || err?.message || "โหลดข้อมูลห้องเรียนไม่สำเร็จ"
+        );
       } finally {
         setLoadingWorkspace(false);
       }
@@ -261,6 +274,9 @@ export function useWorkspaceData(courseId: string | null) {
     lessonDocs,
     examDocs,
     loadingWorkspace,
+    courseLoadError,
+    lessonPlansError,
+    documentsError,
     refreshAll,
     setLessonPlans,
     setDocuments,

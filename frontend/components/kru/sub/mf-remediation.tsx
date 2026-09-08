@@ -11,6 +11,7 @@ import { keyring } from "@/lib/keyring";
 import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
 import { getMapping } from "@/lib/lookup-matrix";
 import { useAuthStore } from "@/lib/store/auth-store";
+import { resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 
 interface RedZoneRow {
   classroom: string;
@@ -69,7 +70,11 @@ export function MfRemediation({ courseId, filter }: MfRemediationProps) {
     if (remediationGroups.length === 0) return;
     let cancelled = false;
     async function resolveNames() {
-      const teacherId = user?.id || (user as any)?.teacher_id || "";
+      // Prefer cached authoritative Teacher.id; fall back to user.teacher_id.
+      // NEVER fall back to user.id (audit C1.5).
+      let teacherId = getCachedTeacherId();
+      if (!teacherId) teacherId = (user as any)?.teacher_id || "";
+      if (!teacherId) teacherId = await resolveTeacherProfile();
       const map: Record<string, string> = {};
 
       for (const group of remediationGroups) {

@@ -121,6 +121,9 @@ export default function StudentClassroomPickerPage() {
 
   // Encryption key state
   const [teacherId, setTeacherId] = useState<string | null>(null);
+  // P16-audit (C3.12/C3.13): surface teacher-profile and import failures.
+  const [teacherProfileError, setTeacherProfileError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const hasKey = useMemo(() => {
     if (!teacherId) return false;
     return keyring.hasKeys(teacherId);
@@ -129,13 +132,17 @@ export default function StudentClassroomPickerPage() {
   // Load teacher profile to get real teacher ID
   useEffect(() => {
     async function fetchProfile() {
+      setTeacherProfileError(null);
       try {
         const res = await postgresApi.post("/kru/teacher-profile");
         if (res.data?.id) {
           setTeacherId(res.data.id);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to load teacher profile:", err);
+        setTeacherProfileError(
+          err?.response?.data?.detail || err?.message || "โหลดข้อมูลโปรไฟล์ครูไม่สำเร็จ — การเข้ารหัส/ถอดรหัสจะไม่ทำงาน"
+        );
       }
     }
     fetchProfile();
@@ -404,6 +411,11 @@ export default function StudentClassroomPickerPage() {
               );
             } catch (err: any) {
               console.error(`Student import failed for ${room.name}:`, err);
+              // P16-audit (C3.13): surface import failure so the user knows
+              // the classroom was created but students weren't imported.
+              setImportError(
+                `นำเข้านักเรียนไม่สำเร็จสำหรับห้อง ${room.name}: ${err?.response?.data?.detail || err?.message || "ข้อผิดพลาด"}`
+              );
             }
           }
         }
@@ -654,6 +666,20 @@ export default function StudentClassroomPickerPage() {
             <div className="col-span-full flex items-center gap-2 py-8 px-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-red-700 dark:text-red-300 text-sm">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               {classroomsError}
+            </div>
+          )}
+
+          {/* P16-audit (C3.12/C3.13): surface teacher-profile + import errors. */}
+          {teacherProfileError && (
+            <div className="col-span-full flex items-center gap-2 py-4 px-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-amber-700 dark:text-amber-300 text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {teacherProfileError}
+            </div>
+          )}
+          {importError && (
+            <div className="col-span-full flex items-center gap-2 py-4 px-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-amber-700 dark:text-amber-300 text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {importError}
             </div>
           )}
 

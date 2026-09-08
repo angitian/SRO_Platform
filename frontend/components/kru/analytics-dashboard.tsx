@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Filter, Loader2 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
+import { loadCoursesWithFallback } from "@/lib/course-source";
 import { SidebarFilter } from "./sidebar-filter";
 import { OverviewDashboard } from "./overview-dashboard";
 import { SingleFactorAnalysis } from "./single-factor-analysis";
@@ -103,21 +104,26 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview
     };
   }, []);
 
-  // Load courses when year/semester/subject changes
+  // Load courses when year/semester/subject changes — classrooms first,
+  // academic_contexts fallback (audit C2.11). The primary student-creation
+  // flow writes to `classrooms`, so reading only academic_contexts left the
+  // analytics dashboard unable to select any course in production.
   useEffect(() => {
     if (!year || !semester) { setCourseOptions([]); setSelectedCourseId(""); return; }
     let cancelled = false;
     setCoursesLoading(true);
-    kruApi.getAcademicContexts({ academic_year: year, semester, subject_area: subject || undefined })
-      .then((res) => {
+    loadCoursesWithFallback({ academic_year: year, semester, subject_area: subject || undefined })
+      .then((items) => {
         if (!cancelled) {
-          const items: Array<{ id: string; name: string }> = (res as any)?.data?.items || [];
-          setCourseOptions(items);
-          if (items.length > 0) {
-            // Check if current course id is in the list, otherwise select the first one
-            const currentInList = items.find(item => item.id === selectedCourseId);
+          const courseOpts: Array<{ id: string; name: string }> = items.map((c) => ({
+            id: c.id,
+            name: c.name,
+          }));
+          setCourseOptions(courseOpts);
+          if (courseOpts.length > 0) {
+            const currentInList = courseOpts.find(item => item.id === selectedCourseId);
             if (!currentInList) {
-              setSelectedCourseId(items[0]?.id || "");
+              setSelectedCourseId(courseOpts[0]?.id || "");
             }
           } else {
             setSelectedCourseId("");
@@ -159,12 +165,34 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview
     name: `${b.source_filename || "ชุดข้อสอบ"} (${b.total_items_extracted || 0} ข้อ)`,
   }));
 
-  // Load cascading options on mount
+  // Load cascading options on mount — classrooms first, academic_contexts
+  // fallback (audit C2.11). Derive options from whichever source returns data.
   useEffect(() => {
     async function loadOptions() {
       try {
-        const res = await kruApi.getAcademicContexts();
-        const opts = (res as any)?.data?.options || {};
+        // Try classrooms first; derive options from items if backend doesn't
+        // return an `options` block for classrooms.
+        let opts: any = null;
+        try {
+          const res = await kruApi.getClassrooms();
+          const items = (res as any)?.data?.items || [];
+          if (items.length > 0) {
+            const years = Array.from(new Set(items.map((c: any) => c.academic_year).filter(Boolean))) as string[];
+            const sems = Array.from(new Set(items.map((c: any) => c.semester).filter(Boolean))) as string[];
+            const subs = Array.from(new Set(items.map((c: any) => c.subject_area).filter(Boolean))) as string[];
+            opts = {
+              academic_years: years,
+              semesters: sems.length > 0 ? sems : ["1", "2"],
+              subject_areas: subs,
+            };
+          }
+        } catch {
+          // fall through to academic_contexts
+        }
+        if (!opts) {
+          const acRes = await kruApi.getAcademicContexts();
+          opts = (acRes as any)?.data?.options || {};
+        }
         setContextOptions({
           academic_years: opts.academic_years ?? [],
           semesters: opts.semesters ?? [],

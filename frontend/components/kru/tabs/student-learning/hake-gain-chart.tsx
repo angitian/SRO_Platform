@@ -18,30 +18,15 @@ import { kruApi } from "@/lib/kru-api";
 import { useChartFont } from "@/lib/accessibility/chart-font";
 import { saveMappings, getMappingsCount, StudentMapping } from "@/lib/lookup-matrix";
 import { keyring } from "@/lib/keyring";
-import { useAuthStore } from "@/lib/store/auth-store";
 import { formatStudentFallbackLabel } from "@/lib/token-utils";
 import { resolveStudentName } from "@/lib/decryption-helper";
 import { traceDecryptionFlow } from "@/lib/decryption-trace";
+import { resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 
 function hakeColor(g: number) {
   if (g >= 0.7) return "#10b981";
   if (g >= 0.3) return "#f59e0b";
   return "#ef4444";
-}
-
-function resolveTeacherId(user: any): string {
-  let teacherId = user?.id || user?.teacher_id || "";
-  if (!teacherId && typeof window !== "undefined") {
-    try {
-      const rawUser = localStorage.getItem("sro_user") || localStorage.getItem("user") || localStorage.getItem("auth-storage");
-      if (rawUser) {
-        const parsed = JSON.parse(rawUser);
-        const u = parsed.state?.user || parsed.user || parsed;
-        teacherId = u?.id || u?.teacher_id || "";
-      }
-    } catch (e) {}
-  }
-  return teacherId;
 }
 
 interface HakeRow {
@@ -62,17 +47,29 @@ interface HakeGainChartProps {
 
 export function HakeGainChart({ data, loading, courseId, classroomTokens }: HakeGainChartProps) {
   const { chartFont } = useChartFont();
-  const { user } = useAuthStore();
   const [studentNameMap, setStudentNameMap] = useState<Record<string, string>>({});
   const [isKeyMissing, setIsKeyMissing] = useState(false);
+  const [teacherId, setTeacherId] = useState<string>("");
   const classroomKey = (classroomTokens || []).join(",");
 
+  // Resolve authoritative Teacher.id once on mount (cached in localStorage).
   useEffect(() => {
-    if (data.length === 0) return;
+    let cancelled = false;
+    async function loadTeacher() {
+      const cached = getCachedTeacherId();
+      if (cached) { if (!cancelled) setTeacherId(cached); return; }
+      const id = await resolveTeacherProfile();
+      if (!cancelled) setTeacherId(id);
+    }
+    loadTeacher();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (data.length === 0 || !teacherId) return;
     let cancelled = false;
 
     async function resolveNames() {
-      const teacherId = resolveTeacherId(user);
       const map: Record<string, string> = {};
 
       // 1. Check Keyring status for alert banner
@@ -153,7 +150,7 @@ export function HakeGainChart({ data, loading, courseId, classroomTokens }: Hake
     }
     resolveNames();
     return () => { cancelled = true; };
-  }, [data, user, courseId, classroomKey]);
+  }, [data, teacherId, courseId, classroomKey]);
 
   const chartData = data.map((r) => ({
     name: studentNameMap[r.studentId] || formatStudentFallbackLabel(r.studentId),

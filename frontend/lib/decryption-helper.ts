@@ -18,6 +18,7 @@ export interface StudentEntity {
   anonymized_id?: string;
   raw_student_id?: string;
   encrypted_name?: string | null;
+  encrypted_student_id?: string | null;
   encryption_key_version?: number;
 }
 
@@ -150,4 +151,80 @@ export async function resolveStudentName(
 
   const displayName = isDecrypted ? realName : formatStudentFallbackLabel(targetId);
   return { realName, isDecrypted, displayName };
+}
+
+/**
+ * Decrypt the real student number (encrypted_student_id, e.g. "10001")
+ * using the same AES-256-GCM envelope as encrypted_name.
+ *
+ * Falls back to anonymized_id when:
+ *  - encrypted_student_id is missing (legacy rows)
+ *  - decryption fails (wrong key version / corrupted payload)
+ *
+ * Used to sort rosters/templates/grids in the teacher's natural numbering
+ * (1, 2, 3, ..., 10, 11) instead of by created_at which is non-deterministic
+ * on PostgreSQL when a CSV is bulk-inserted in one transaction.
+ */
+export async function resolveStudentNumber(
+  student: StudentEntity,
+  teacherId: string
+): Promise<string> {
+  if (student.encrypted_student_id) {
+    try {
+      const version = student.encryption_key_version ?? 1;
+      const keyData = keyring.getKeyWithFallback(teacherId || "", version);
+      if (keyData?.key) {
+        const unwrapped = unwrapEncryptedName(student.encrypted_student_id);
+        if (unwrapped) {
+          try {
+            const cryptoKey = await importAesKey(keyData.key);
+            const decryptedVal = await aesGcmDecrypt(unwrapped.jsonStr, cryptoKey);
+            if (decryptedVal && decryptedVal.trim()) {
+              return decryptedVal.trim();
+            }
+          } catch (e1) {
+            try {
+              const clientEncryption = new ClientEncryption();
+              const keyBytes = await clientEncryption.importKey(keyData.key);
+              const decryptedVal = await clientEncryption.decrypt(
+                { ciphertext: unwrapped.ct, nonce: unwrapped.nonce },
+                keyBytes
+              );
+              if (decryptedVal && decryptedVal.trim()) {
+                return decryptedVal.trim();
+              }
+            } catch (e2) {}
+          }
+        }
+      }
+    } catch {}
+  }
+  // Fallback: anonymized_id (STD-xxx) — better than nothing for sorting
+  return student.anonymized_id || student.student_id || student.id || "";
+}
+
+/**
+ * Natural numeric sort comparator using resolveStudentNumber output.
+ * Returns -1 / 0 / 1 so Array.sort produces 1, 2, ..., 10, 11 order
+ * instead of 1, 10, 11, 2, 3 lexicographic order.
+ */
+export function numericStudentNoComparator(a: string, b: string): number {
+  const numA = extractNumber(a);
+  const numB = extractNumber(b);
+  if (numA !== null && numB !== null) {
+    if (numA < numB) return -1;
+    if (numA > numB) return 1;
+    return 0;
+  }
+  if (numA !== null) return -1;
+  if (numB !== null) return 1;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function extractNumber(value: string): number | null {
+  if (!value) return null;
+  const m = value.match(/\d+/);
+  return m ? parseInt(m[0], 10) : null;
 }

@@ -13,11 +13,11 @@ import { SrcBadge } from "../shared";
 
 import { keyring } from "@/lib/keyring";
 import { saveMappings, getMappingsCount, StudentMapping } from "@/lib/lookup-matrix";
-import { useAuthStore } from "@/lib/store/auth-store";
 import { useChartFont } from "@/lib/accessibility/chart-font";
 import { formatStudentFallbackLabel } from "@/lib/token-utils";
 import { resolveStudentName } from "@/lib/decryption-helper";
 import { traceDecryptionFlow } from "@/lib/decryption-trace";
+import { resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 
 const CHART_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#84cc16"];
 
@@ -28,28 +28,12 @@ function hakeColor(g: number) {
   return "#991b1b";
 }
 
-function resolveTeacherId(user: any): string {
-  let teacherId = user?.id || user?.teacher_id || "";
-  if (!teacherId && typeof window !== "undefined") {
-    try {
-      const rawUser = localStorage.getItem("sro_user") || localStorage.getItem("user") || localStorage.getItem("auth-storage");
-      if (rawUser) {
-        const parsed = JSON.parse(rawUser);
-        const u = parsed.state?.user || parsed.user || parsed;
-        teacherId = u?.id || u?.teacher_id || "";
-      }
-    } catch (e) {}
-  }
-  return teacherId;
-}
-
 interface MfWeeklyTrendsProps {
   courseId: string;
   filter?: FilterContext | null;
 }
 
 export function MfWeeklyTrends({ courseId, filter }: MfWeeklyTrendsProps) {
-  const { user } = useAuthStore();
   const { chartFont } = useChartFont();
   const classroomTokens: string[] = filter?.classrooms?.filter(Boolean) ?? [];
   const classroomKey = classroomTokens.join(",");
@@ -61,6 +45,20 @@ export function MfWeeklyTrends({ courseId, filter }: MfWeeklyTrendsProps) {
   const [loadingWeekly, setLoadingWeekly] = useState(false);
   const [loadingHake, setLoadingHake] = useState(false);
   const [isKeyMissing, setIsKeyMissing] = useState(false);
+  const [teacherId, setTeacherId] = useState<string>("");
+
+  // Resolve authoritative Teacher.id once on mount (cached in localStorage).
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTeacher() {
+      const cached = getCachedTeacherId();
+      if (cached) { if (!cancelled) setTeacherId(cached); return; }
+      const id = await resolveTeacherProfile();
+      if (!cancelled) setTeacherId(id);
+    }
+    loadTeacher();
+    return () => { cancelled = true; };
+  }, []);
 
   const fetchAll = useCallback(async () => {
     if (!courseId) return;
@@ -84,11 +82,10 @@ export function MfWeeklyTrends({ courseId, filter }: MfWeeklyTrendsProps) {
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
   useEffect(() => {
-    if (hakeData.length === 0) return;
+    if (hakeData.length === 0 || !teacherId) return;
     let cancelled = false;
 
     async function resolveNames() {
-      const teacherId = resolveTeacherId(user);
       const map: Record<string, string> = {};
 
       // 1. Check Keyring status for alert banner
@@ -171,7 +168,7 @@ export function MfWeeklyTrends({ courseId, filter }: MfWeeklyTrendsProps) {
     }
     resolveNames();
     return () => { cancelled = true; };
-  }, [hakeData, user, classroomKey]);
+  }, [hakeData, teacherId, classroomKey]);
 
   const hakeChartData = hakeData.map((r) => ({
     name: studentNameMap[r.studentId] || formatStudentFallbackLabel(r.studentId),

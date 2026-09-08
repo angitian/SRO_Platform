@@ -58,6 +58,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _numeric_sort_key(value: str) -> tuple:
+    """Sort key that orders numeric prefixes naturally (1, 2, ..., 10, 11).
+
+    Returns (has_number, number, raw_string) so pure-numeric values sort
+    numerically while non-numeric values fall back to lexicographic order
+    after numeric ones.
+    """
+    if not value:
+        return (False, 0, "")
+    import re
+    m = re.search(r"\d+", str(value))
+    if m:
+        return (True, int(m.group(0)), str(value))
+    return (False, 0, str(value))
+
+
 @router.get("/scores/exam-batches")
 async def list_exam_batches(
     course_id: Optional[str] = Query(None),
@@ -241,17 +257,26 @@ async def preview_scores(
     match_result = await run_in_threadpool(match_students, df, columns, students, keyring)
 
     # Build db_students list for the frontend override dropdown
+    # Decrypt the real student number (encrypted_student_id) so the UI can
+    # show "เลขที่" exactly like the template xlsx and so the dropdown is
+    # sorted in the same natural order the teacher expects.
     db_students_for_ui = []
     for s in students:
         key_b64 = _resolve_key_for_student(s, keyring)
         raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
+        raw_student_no = decrypt_student_name(s.get("encrypted_student_id", ""), key_b64)
         anon_id = s.get("anonymized_id", "")
         display_name = raw_name if raw_name else f"นักเรียน ({anon_id})" if anon_id else f"นักเรียน ({s['id'][:8]})"
         db_students_for_ui.append({
             "id": s["id"],
             "anonymized_id": anon_id,
+            "student_no": raw_student_no or "",
             "name": display_name,
+            "_sort_key": _numeric_sort_key(raw_student_no or anon_id or ""),
         })
+    db_students_for_ui.sort(key=lambda r: r["_sort_key"])
+    for r in db_students_for_ui:
+        r.pop("_sort_key", None)
 
     # Fetch exam batch items and suggest column mappings
     assessment_items: List[Dict[str, Any]] = []
@@ -390,18 +415,34 @@ async def download_score_template(
             pass
 
     # Build decrypted roster rows
+    # Decrypt both the student name AND the real student number
+    # (encrypted_student_id, e.g. "10001") so the template's "เลขที่"
+    # column shows the teacher's actual roster numbering instead of the
+    # internal anonymized_id (STD-xxx). Sort rows by the real number so
+    # the downloaded xlsx matches the order teachers expect (1, 2, 3...).
     roster_rows: List[Dict[str, Any]] = []
     for s in students:
         key_b64 = _resolve_key_for_student(s, keyring)
         raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
+        raw_student_no = decrypt_student_name(s.get("encrypted_student_id", ""), key_b64)
         anon_id = s.get("anonymized_id", "")
         display_name = raw_name if raw_name else (
             f"นักเรียน ({anon_id})" if anon_id else f"นักเรียน ({s['id'][:8]})"
         )
         roster_rows.append({
-            "เลขที่": anon_id or "",
+            "เลขที่": raw_student_no or anon_id or "",
             "ชื่อ-สกุล": display_name,
+            "_anon_id": anon_id,  # internal — not exported, used for matching
+            "_sort_key": _numeric_sort_key(raw_student_no or anon_id or ""),
         })
+
+    # Sort by real student number ascending (1, 2, 3, ..., 10, 11, ...)
+    # Falls back to anonymized_id lexicographic when student_no is absent.
+    roster_rows.sort(key=lambda r: r["_sort_key"])
+    # Strip internal keys after sorting
+    for r in roster_rows:
+        r.pop("_sort_key", None)
+        r.pop("_anon_id", None)
 
     # Optional: per-item columns from exam batch
     assessment_items: List[Dict[str, Any]] = []

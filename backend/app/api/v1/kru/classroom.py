@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, and_, delete
+from sqlalchemy import select, and_, delete, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,6 +102,21 @@ async def get_classrooms(
     result = await db.execute(q.order_by(Classroom.created_at.desc()))
     classrooms = result.scalars().all()
 
+    # P16-audit (Step 2): aggregate real student counts per classroom name.
+    # Student.classroom is a name string (not FK), so we group by name and
+    # match against Classroom.name. This lets the dashboard show the real
+    # student count instead of the configured class_size capacity.
+    count_stmt = (
+        select(Student.classroom, func.count(Student.id))
+        .where(
+            Student.teacher_id == teacher.id,
+            Student.is_active == True,
+        )
+        .group_by(Student.classroom)
+    )
+    count_rows = (await db.execute(count_stmt)).all()
+    student_counts = {row[0]: row[1] for row in count_rows}
+
     items = []
     for c in classrooms:
         items.append({
@@ -111,6 +126,7 @@ async def get_classrooms(
             "semester": c.semester,
             "academic_year": c.academic_year,
             "class_size": c.class_size,
+            "student_count": student_counts.get(c.name, 0),
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "updated_at": c.updated_at.isoformat() if c.updated_at else None,
         })
@@ -308,7 +324,7 @@ async def list_students(
         query_conditions.append(Student.classroom == cls_filter_name)
 
     result = await db.execute(
-        select(Student).where(and_(*query_conditions)).order_by(Student.created_at.desc())
+        select(Student).where(and_(*query_conditions)).order_by(Student.created_at.asc())
     )
     students = result.scalars().all()
 
@@ -326,7 +342,7 @@ async def list_students(
                     Student.school_id == school.id,
                     Student.is_active == True,
                 )
-            ).order_by(Student.created_at.desc())
+            ).order_by(Student.created_at.asc())
         )
         students = fallback_res.scalars().all()
 

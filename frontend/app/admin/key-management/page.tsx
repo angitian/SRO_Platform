@@ -5,6 +5,7 @@ import { TeacherKeyGenerator } from "@/components/TeacherKeyGenerator";
 import { SchoolKeyGenerator } from "@/components/SchoolKeyGenerator";
 import { KeyMigrationTool } from "@/components/KeyMigrationTool";
 import { KeyUploadForm } from "@/components/KeyUploadForm";
+import { ExistingTeacherKeys } from "@/components/ExistingTeacherKeys";
 import { postgresApi } from "@/lib/api";
 import { Shield, AlertCircle } from "lucide-react";
 
@@ -98,9 +99,13 @@ export default function KeyManagementPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Teacher Key - Available for all roles */}
-        <div className="bg-card rounded-xl p-6 shadow-sm border border-border">
-          <h2 className="text-lg font-semibold mb-4">👨‍🏫 สร้าง Teacher Key</h2>
-          <TeacherKeyGenerator />
+        <div className="bg-card rounded-xl p-6 shadow-sm border border-border space-y-4">
+          <h2 className="text-lg font-semibold">🔑 Teacher Key ในเครื่องนี้</h2>
+          <ExistingTeacherKeys />
+          <div className="pt-2 border-t border-border">
+            <h2 className="text-lg font-semibold mb-4">👨‍🏫 สร้าง Teacher Key ใหม่</h2>
+            <TeacherKeyGenerator />
+          </div>
         </div>
 
         {/* School Key - Admin and School Admin only */}

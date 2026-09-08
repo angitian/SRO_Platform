@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { postgresApi } from "@/lib/api";
+import { loadCoursesWithFallback } from "@/lib/course-source";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 interface PendingItem {
@@ -91,13 +92,16 @@ export function PendingTasks({ maxItems = 8 }: PendingTasksProps) {
       }
 
       // 3. Courses with scores not yet analyzed (scores uploaded but no analysis run)
+      // P16-audit (C2.9): classrooms first, academic_contexts fallback.
       try {
-        const ctxRes = await kruApi.getAcademicContexts();
-        const ctxItems = (ctxRes as any)?.data?.items || [];
+        const ctxItems = await loadCoursesWithFallback();
         for (const ctx of ctxItems) {
           // If course has exams but no score-analytics run, flag it
           // This is a heuristic — the backend doesn't expose a "needs analysis" flag
-          if (ctx.exam_count > 0 && (!ctx.last_analysis_at || ctx.scores_count === 0)) {
+          const examCount = (ctx.raw?.exam_count || ctx.raw?.exams || 0) as number;
+          const lastAnalysisAt = ctx.raw?.last_analysis_at;
+          const scoresCount = (ctx.raw?.scores_count || 0) as number;
+          if (examCount > 0 && (!lastAnalysisAt || scoresCount === 0)) {
             collected.push({
               id: ctx.id,
               type: "score",

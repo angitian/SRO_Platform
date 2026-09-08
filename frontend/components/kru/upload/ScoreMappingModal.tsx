@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { resolveStudentName } from "@/lib/decryption-helper";
 import { formatStudentFallbackLabel } from "@/lib/token-utils";
+import { resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 
 export interface PreviewMatch {
   row: number;
@@ -107,18 +108,14 @@ function normalizeStudentNumber(val: string): string {
 }
 
 function resolveTeacherId(user: any): string {
-  let teacherId = user?.id || user?.teacher_id || "";
-  if (!teacherId && typeof window !== "undefined") {
-    try {
-      const rawUser = localStorage.getItem("sro_user") || localStorage.getItem("user") || localStorage.getItem("auth-storage");
-      if (rawUser) {
-        const parsed = JSON.parse(rawUser);
-        const u = parsed.state?.user || parsed.user || parsed;
-        teacherId = u?.id || u?.teacher_id || "";
-      }
-    } catch (e) {}
-  }
-  return teacherId;
+  // Prefer cached authoritative Teacher.id; fall back to user.teacher_id only.
+  // NEVER fall back to user.id — that is a different identity scope and would
+  // cause cross-teacher keyring lookups (audit C1.3).
+  const cached = getCachedTeacherId();
+  if (cached) return cached;
+  if (user && typeof user !== "string" && user.teacher_id) return user.teacher_id;
+  if (typeof user === "string") return user;
+  return "";
 }
 
 export function ScoreMappingModal({
@@ -196,7 +193,11 @@ export function ScoreMappingModal({
 
     async function decryptRoster() {
       const user = useAuthStore.getState().user;
-      const defaultTeacherId = resolveTeacherId(user);
+      let defaultTeacherId = resolveTeacherId(user);
+      // If no cached Teacher.id yet, resolve authoritative id via profile API.
+      if (!defaultTeacherId) {
+        defaultTeacherId = await resolveTeacherProfile();
+      }
       const list: DbStudent[] = [];
 
       for (const s of previewData!.db_students) {

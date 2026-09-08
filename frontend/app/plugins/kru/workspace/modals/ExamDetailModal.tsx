@@ -499,6 +499,9 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                         await kruApi.bulkCreateAssessmentItems({
                           lesson_plan_id: planId,
                           academic_context_id: courseId || undefined,
+                          // P16-audit (W2.7): send classroom_id too so the
+                          // backend can match when courseId is a classroom.id.
+                          classroom_id: courseId || undefined,
                           document_id: examDetailId || undefined,
                           source_type: "exam",
                           items: editedItems.map((it: any, idx: number) => ({
@@ -585,6 +588,8 @@ export function ExamDetailModal(props: ExamDetailModalProps) {
                       const response = await kruApi.bulkCreateAssessmentItems({
                         lesson_plan_id: planId,
                         academic_context_id: courseId || undefined,
+                        // P16-audit (W2.7): send classroom_id too.
+                        classroom_id: courseId || undefined,
                         document_id: examDetailId || undefined,
                         source_type: "exam",
                         items: editedItems.map((it: any, idx: number) => {

@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Users, ShieldAlert, Unlock, Lock } from "lucide-react";
+import { Users, ShieldAlert, Unlock, Lock, AlertTriangle } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { LoadingState, EmptyState, SectionHeader } from "../../shared";
 import { keyring } from "@/lib/keyring";
 import { useAuthStore } from "@/lib/store/auth-store";
-import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { getEffectiveTeacherId, resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 import { resolveStudentName } from "@/lib/decryption-helper";
 import type { FilterContext } from "../../analytics-dashboard";
 
@@ -17,17 +17,35 @@ interface DataStudentsProps {
 
 export function DataStudents({ courseId, filter }: DataStudentsProps) {
   const { user } = useAuthStore();
-  const teacherId = getEffectiveTeacherId(user);
+  // P16-audit (W1.2): getEffectiveTeacherId now reads cached Teacher.id first.
+  // If the cache is empty (user landed here directly), resolve via API.
+  const [teacherId, setTeacherId] = useState<string>(() => getEffectiveTeacherId(user));
+
+  // Resolve authoritative Teacher.id on mount if not yet cached.
+  useEffect(() => {
+    if (teacherId) return;
+    let cancelled = false;
+    async function loadTeacher() {
+      const cached = getCachedTeacherId();
+      if (cached) { if (!cancelled) setTeacherId(cached); return; }
+      const id = await resolveTeacherProfile();
+      if (!cancelled) setTeacherId(id);
+    }
+    loadTeacher();
+    return () => { cancelled = true; };
+  }, [teacherId]);
 
   const [classrooms, setClassrooms] = useState<any[]>([]);
   const [selectedCls, setSelectedCls] = useState<string>("");
   const [students, setStudents] = useState<any[]>([]);
   const [loadingCls, setLoadingCls] = useState(true);
   const [loadingStu, setLoadingStu] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoadingCls(true);
+    setError(null);
     kruApi.getClassrooms()
       .then((res) => {
         if (!cancelled) {
@@ -36,7 +54,7 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
           if (items.length > 0) setSelectedCls(items[0].id);
         }
       })
-      .catch(() => { if (!cancelled) setClassrooms([]); })
+      .catch((err) => { if (!cancelled) { setClassrooms([]); setError(err?.message || "โหลดข้อมูลห้องเรียนไม่สำเร็จ"); } })
       .finally(() => { if (!cancelled) setLoadingCls(false); });
     return () => { cancelled = true; };
   }, []);
@@ -45,6 +63,7 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
     if (!selectedCls) { setStudents([]); return; }
     let cancelled = false;
     setLoadingStu(true);
+    setError(null);
     kruApi.getStudentsByClassroom(selectedCls)
       .then(async (res) => {
         if (cancelled) return;
@@ -62,7 +81,7 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
 
         if (!cancelled) setStudents(decrypted);
       })
-      .catch(() => { if (!cancelled) setStudents([]); })
+      .catch((err) => { if (!cancelled) { setStudents([]); setError(err?.message || "โหลดข้อมูลนักเรียนไม่สำเร็จ"); } })
       .finally(() => { if (!cancelled) setLoadingStu(false); });
     return () => { cancelled = true; };
   }, [selectedCls, teacherId]);
@@ -72,6 +91,15 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
   return (
     <div className="bg-card border border-border rounded-2xl p-5 shadow-sm">
       <SectionHeader icon={Users} title="รายชื่อนักเรียน" subtitle="เลือกห้องเรียนเพื่อดูรายชื่อนักเรียน" />
+      {error && (
+        <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+            <p className="font-medium">โหลดข้อมูลไม่สำเร็จ</p>
+            <p className="text-xs mt-0.5">{error}</p>
+          </div>
+        </div>
+      )}
       {loadingCls ? <LoadingState label="กำลังโหลดห้องเรียน..." /> : (
         <>
           {!hasKey && teacherId && (

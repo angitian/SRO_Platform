@@ -61,6 +61,22 @@ def extract_student_number(val: str) -> str:
     return m.group(0) if m else ""
 
 
+def _numeric_sort_key(value: str) -> tuple:
+    """Sort key that orders numeric prefixes naturally (1, 2, ..., 10, 11).
+
+    Returns (has_number, number, raw_string) so pure-numeric values sort
+    numerically while non-numeric values fall back to lexicographic order
+    after numeric ones. Used to keep roster/template/grid ordering aligned
+    across backend exports and frontend displays.
+    """
+    if not value:
+        return (False, 0, "")
+    m = re.search(r"\d+", str(value))
+    if m:
+        return (True, int(m.group(0)), str(value))
+    return (False, 0, str(value))
+
+
 # ── Heuristic column detection keywords ──
 _NO_KEYWORDS = ["เลขที่", "เลขที่นักเรียน", "no", "number", "id", "ลำดับ", "เลข", "รหัส"]
 _NAME_KEYWORDS = ["ชื่อ-สกุล", "ชื่อนักเรียน", "ชื่อ", "name", "student name", "full name", "ชื่อและนามสกุล"]
@@ -405,18 +421,25 @@ def match_students(
     no_col = columns.get("student_no")
     score_cols = columns.get("scores", [])
 
-    # Decrypt and clean classroom student names
+    # Decrypt and clean classroom student names + real student numbers
     db_students: List[Dict[str, Any]] = []
     for s in classroom_students:
         key_b64 = _resolve_key_for_student(s, keyring)
         raw_name = decrypt_student_name(s.get("encrypted_name", ""), key_b64)
+        # encrypted_student_id uses the same AES-GCM envelope as encrypted_name;
+        # decrypt it so we can match against the teacher's real roster number
+        # (e.g. "10001") in addition to the internal anonymized_id (STD-xxx).
+        raw_student_no = decrypt_student_name(s.get("encrypted_student_id", ""), key_b64)
         clean = clean_name(raw_name)
         clean_no_prefix = clean_thai_name(raw_name or clean)
         anon_id = s.get("anonymized_id", "")
         num_str = extract_student_number(anon_id)
+        student_no_str = extract_student_number(raw_student_no)
         db_students.append({
             "id": s.get("id"),
             "anonymized_id": anon_id,
+            "student_no": raw_student_no or "",
+            "student_no_str": student_no_str,
             "raw_name": raw_name,
             "clean_name": clean,
             "clean_no_prefix": clean_no_prefix,
@@ -454,12 +477,18 @@ def match_students(
             db_clean = db_s["clean_no_prefix"]
             db_anon = db_s["anonymized_id"]
             db_num = db_s["num_str"]
+            db_student_no = db_s.get("student_no", "")
+            db_student_no_str = db_s.get("student_no_str", "")
 
-            # Priority 1: Exact Number Match
+            # Priority 1: Exact Number Match (anonymized_id OR real student_no)
             if excel_num and (
                 excel_no == db_anon
                 or (db_num and excel_num == db_num)
                 or (len(excel_no) >= 2 and (excel_no in db_anon or db_anon in excel_no))
+                # P14-followup: also match the real student number (e.g. "10001")
+                # that the new template xlsx writes into the "เลขที่" column.
+                or (db_student_no and excel_no == db_student_no)
+                or (db_student_no_str and excel_num == db_student_no_str)
             ):
                 score = 100
 
@@ -520,10 +549,15 @@ def match_students(
         {
             "id": s["id"],
             "anonymized_id": s["anonymized_id"],
+            "student_no": s.get("student_no", ""),
             "name": s["raw_name"] or s["clean_name"] or s["anonymized_id"],
+            "_sort_key": _numeric_sort_key(s.get("student_no", "") or s["anonymized_id"] or ""),
         }
         for s in db_students
     ]
+    db_students_for_ui.sort(key=lambda r: r["_sort_key"])
+    for r in db_students_for_ui:
+        r.pop("_sort_key", None)
 
     return {
         "matches": matches,

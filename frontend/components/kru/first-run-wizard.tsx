@@ -15,6 +15,7 @@ import {
   GraduationCap,
   KeyRound,
   ExternalLink,
+  Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,15 +76,22 @@ export function FirstRunWizard({ onClose, initialStep = 1 }: FirstRunWizardProps
   const [classroomStatus, setClassroomStatus] = useState<StepStatus>("pending");
   const [keyStatus, setKeyStatus] = useState<StepStatus>("pending");
   const [teacherId, setTeacherId] = useState<string | null>(null);
+  // P16-audit (C3.12): surface teacher-profile load failure so the key step
+  // doesn't silently break when teacherId is null.
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   // Load teacher id (needed for key step)
   useEffect(() => {
     async function fetchProfile() {
+      setProfileError(null);
       try {
         const res = await postgresApi.post("/kru/teacher-profile");
         if (res.data?.id) setTeacherId(res.data.id);
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to load teacher profile:", err);
+        setProfileError(
+          err?.response?.data?.detail || err?.message || "โหลดข้อมูลโปรไฟล์ครูไม่สำเร็จ — ขั้นตอนสร้าง key จะไม่ทำงานจนกว่าจะแก้ไข"
+        );
       }
     }
     fetchProfile();
@@ -114,6 +122,16 @@ export function FirstRunWizard({ onClose, initialStep = 1 }: FirstRunWizardProps
       aria-labelledby="firstrun-title"
     >
       <Card className="w-full max-w-2xl my-8 p-0 overflow-hidden">
+        {/* P16-audit (C3.12): surface teacher-profile load failure. */}
+        {profileError && (
+          <div className="m-4 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+            <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+              <p className="font-medium">โหลดข้อมูลโปรไฟล์ครูไม่สำเร็จ</p>
+              <p className="text-xs mt-0.5">{profileError}</p>
+            </div>
+          </div>
+        )}
         {/* Header */}
         <div className="bg-gradient-to-r from-indigo-600 to-purple-600 text-white p-6">
           <div className="flex items-start justify-between">
@@ -552,6 +570,14 @@ function StepKey({
   const [hasKey, setHasKey] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Raw key + version captured right after generation so we can show it once
+  // and offer a password-protected download. The backend never returns this
+  // value again (only its hash is stored), so the only chance to back it up
+  // is right here in the wizard.
+  const [newKey, setNewKey] = useState<string | null>(null);
+  const [newKeyVersion, setNewKeyVersion] = useState<number>(1);
+  const [exportPassword, setExportPassword] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (teacherId) setHasKey(keyring.hasKeys(teacherId));
@@ -568,16 +594,45 @@ function StepKey({
       // Generate a random 32-byte AES key, base64-encode it, store in keyring
       const keyBytes = crypto.getRandomValues(new Uint8Array(32));
       const keyB64 = btoa(String.fromCharCode(...keyBytes));
-      keyring.storeKey(teacherId, 1, keyB64);
+      // Pick the next version: 1 if none, otherwise latest+1 so re-running
+      // the wizard does not silently overwrite an existing key.
+      const existing = keyring.getLatestKey(teacherId);
+      const version = existing ? existing.version + 1 : 1;
+      keyring.storeKey(teacherId, version, keyB64);
       // Verify it was stored
       const stored = keyring.getLatestKey(teacherId);
       if (!stored) throw new Error("เก็บกุญแจในเบราว์เซอร์ไม่สำเร็จ");
+      setNewKey(keyB64);
+      setNewKeyVersion(version);
       setHasKey(true);
       onComplete();
     } catch (err: any) {
       setError(err?.message || "สร้างกุญแจไม่สำเร็จ");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!newKey) return;
+    if (!exportPassword || exportPassword.length < 8) {
+      setError("รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร");
+      return;
+    }
+    setExporting(true);
+    setError(null);
+    try {
+      const { keyStorage } = await import("@/lib/keyStorage");
+      await keyStorage.exportKeyFileProtected(
+        newKey,
+        `teacher-key-v${newKeyVersion}.json`,
+        exportPassword
+      );
+      setExportPassword("");
+    } catch (err: any) {
+      setError(err?.message || "ส่งออกกุญแจไม่สำเร็จ");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -595,8 +650,48 @@ function StepKey({
       </div>
 
       {hasKey ? (
-        <div className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg p-3">
-          <CheckCircle2 className="w-5 h-5" /> มีกุญแจเข้ารหัสในเบราว์เซอร์แล้ว — สามารถถอดรหัสชื่อนักเรียนได้
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg p-3">
+            <CheckCircle2 className="w-5 h-5" /> มีกุญแจเข้ารหัสในเบราว์เซอร์แล้ว — สามารถถอดรหัสชื่อนักเรียนได้
+          </div>
+          {newKey && (
+            <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg p-3 space-y-2">
+              <p className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                ⚠️ กุญแจเวอร์ชัน {newKeyVersion} ถูกสร้างแล้ว — เซิร์ฟเวอร์เก็บเฉพาะ hash
+                จึงไม่สามารถแสดงค่านี้ซ้ำได้ กรุณาสำรองไฟล์ Key ทันที
+              </p>
+              <div className="bg-card p-2 rounded border border-border">
+                <code className="text-xs break-all font-mono text-muted-foreground">{newKey}</code>
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs text-amber-700 dark:text-amber-400 font-medium">
+                  รหัสผ่านสำหรับเข้ารหัสไฟล์ Key (อย่างน้อย 8 ตัวอักษร)
+                </label>
+                <input
+                  type="password"
+                  value={exportPassword}
+                  onChange={(e) => setExportPassword(e.target.value)}
+                  placeholder="ตั้งรหัสผ่านเพื่อปกป้องไฟล์ Key"
+                  className="w-full border border-amber-300 dark:border-amber-700 bg-card rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-amber-400 outline-none"
+                />
+                <button
+                  onClick={handleDownload}
+                  disabled={!exportPassword || exportPassword.length < 8 || exporting}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                >
+                  {exporting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> กำลังเข้ารหัส...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" /> ดาวน์โหลด Key File (เข้ารหัส)
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3">

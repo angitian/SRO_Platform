@@ -21,6 +21,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { kruApi } from "@/lib/kru-api";
+import { loadCoursesWithFallback, type UnifiedCourse } from "@/lib/course-source";
 import { SUBJECT_TH, SUBJECT_ICON, GRADE_MAP, THIS_YEAR_BE, YEAR_OPTIONS } from "@/lib/constants/kru-education";
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -50,6 +51,31 @@ const gradeLabel = (gl: number | null, al: string | null): string => {
   if (al === "lower_secondary" || al === "upper_secondary") return `ม.${gl - 6}`;
   return `ป.${gl}`;
 };
+
+// P16-audit (C2.4): Map a UnifiedCourse (from classrooms or academic_contexts)
+// to the Course shape used by this page. Counts (plans/exams/scores) are only
+// present in academic_contexts — classrooms items will show 0, which is
+// accurate since those counts come from a different table.
+const COURSE_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
+function mapUnifiedCourse(item: UnifiedCourse, idx: number): Course {
+  const raw = item.raw || {};
+  return {
+    id: item.id,
+    name: item.name,
+    subject: item.subject_area,
+    grade: item.grade_label || gradeLabel(item.grade_level, item.academic_level || null),
+    year: item.academic_year || THIS_YEAR_BE,
+    semester: item.semester || "1",
+    studentCount: item.class_size || 0,
+    plans: raw.lesson_plans_count || 0,
+    verifiedPlans: raw.verified_lesson_plans_count || 0,
+    exams: raw.assessments_count || 0,
+    savedExams: raw.saved_assessments_count || 0,
+    scores: raw.student_performances_count || 0,
+    projectId: item.project_id,
+    color: COURSE_COLORS[idx % COURSE_COLORS.length] ?? "#3b82f6",
+  };
+}
 
 function getCourseStatus(course: Course): { label: string; color: string; bg: string; dot: string } {
   const total = course.plans + course.exams + course.scores;
@@ -96,30 +122,13 @@ export default function CourseLibraryPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Course | null>(null);
 
-  // Load courses from API
+  // Load courses from API — classrooms first, academic_contexts fallback (audit C2.4)
   useEffect(() => {
     async function load() {
       try {
         setCoursesLoading(true);
-        const res = await kruApi.getAcademicContexts();
-        const items = (res as any)?.data?.items || [];
-        const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
-        const mapped: Course[] = items.map((item: any, idx: number) => ({
-          id: item.id,
-          name: item.name,
-          subject: item.subject_area,
-          grade: gradeLabel(item.grade_level, item.academic_level),
-          year: item.academic_year || THIS_YEAR_BE,
-          semester: item.semester || "1",
-          studentCount: item.class_size || 0,
-          plans: item.lesson_plans_count || 0,
-          verifiedPlans: item.verified_lesson_plans_count || 0,
-          exams: item.assessments_count || 0,
-          savedExams: item.saved_assessments_count || 0,
-          scores: item.student_performances_count || 0,
-          projectId: item.project_id || undefined,
-          color: colors[idx % colors.length],
-        }));
+        const items = await loadCoursesWithFallback();
+        const mapped: Course[] = items.map((item, idx) => mapUnifiedCourse(item, idx));
         console.log("[ID-VALIDATION] courses loaded:", mapped.map(c => ({ id: c.id, name: c.name, projectId: c.projectId })));
         setCourses(mapped);
       } catch (err: any) {
@@ -153,26 +162,9 @@ export default function CourseLibraryPage() {
         academic_year: newCourse.year,
         class_size: newCourse.studentCount,
       });
-      // Refetch after create
-      const res = await kruApi.getAcademicContexts();
-      const items = (res as any)?.data?.items || [];
-      const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
-      const mapped: Course[] = items.map((item: any, idx: number) => ({
-        id: item.id,
-        name: item.name,
-        subject: item.subject_area,
-        grade: gradeLabel(item.grade_level, item.academic_level),
-        year: item.academic_year || THIS_YEAR_BE,
-        semester: item.semester || "1",
-        studentCount: item.class_size || 0,
-        plans: item.lesson_plans_count || 0,
-        verifiedPlans: item.verified_lesson_plans_count || 0,
-        exams: item.assessments_count || 0,
-        savedExams: item.saved_assessments_count || 0,
-        scores: item.student_performances_count || 0,
-        projectId: item.project_id || undefined,
-        color: colors[idx % colors.length],
-      }));
+      // Refetch after create — classrooms first, academic_contexts fallback
+      const items = await loadCoursesWithFallback();
+      const mapped: Course[] = items.map((item, idx) => mapUnifiedCourse(item, idx));
       setCourses(mapped);
       setShowNewCourseModal(false);
       setNewCourse({
@@ -222,26 +214,9 @@ export default function CourseLibraryPage() {
         academic_year: editForm.year,
         class_size: editForm.studentCount,
       });
-      // Refetch
-      const res = await kruApi.getAcademicContexts();
-      const items = (res as any)?.data?.items || [];
-      const colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
-      const mapped: Course[] = items.map((item: any, idx: number) => ({
-        id: item.id,
-        name: item.name,
-        subject: item.subject_area,
-        grade: gradeLabel(item.grade_level, item.academic_level),
-        year: item.academic_year || THIS_YEAR_BE,
-        semester: item.semester || "1",
-        studentCount: item.class_size || 0,
-        plans: item.lesson_plans_count || 0,
-        verifiedPlans: item.verified_lesson_plans_count || 0,
-        exams: item.assessments_count || 0,
-        savedExams: item.saved_assessments_count || 0,
-        scores: item.student_performances_count || 0,
-        projectId: item.project_id || undefined,
-        color: colors[idx % colors.length],
-      }));
+      // Refetch — classrooms first, academic_contexts fallback
+      const items = await loadCoursesWithFallback();
+      const mapped: Course[] = items.map((item, idx) => mapUnifiedCourse(item, idx));
       setCourses(mapped);
       setShowEditModal(false);
     } catch (err: any) {

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Plus, Search, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { kruApi } from "@/lib/kru-api";
+import { loadCoursesWithFallback } from "@/lib/course-source";
 import { THIS_YEAR_BE } from "@/lib/constants/kru-education";
 import { OBECTools } from "@/components/kru/obec-tools";
 import { TelemetryCounters } from "@/components/kru/telemetry-counters";
@@ -30,11 +31,14 @@ function mapApiItem(item: any): Course {
   return {
     id: item.id,
     name: item.name,
-    subject: item.subject_area,
-    grade: item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1",
+    subject: item.subject_area || "",
+    grade: item.grade_label || (item.grade_level ? `ม.${item.grade_level - 6}` : "ม.1"),
     year: item.academic_year || THIS_YEAR_BE,
     semester: item.semester || "1",
-    studentCount: item.class_size || 0,
+    // P16-audit (Step 3): prefer real student_count from backend aggregate
+    // (matches "แสดงจำนวนจริงเท่านั้น" decision). Falls back to class_size
+    // (capacity) only when backend didn't provide a real count.
+    studentCount: item.student_count ?? item.class_size ?? 0,
     plans: 0,
     verifiedPlans: 0,
     exams: 0,
@@ -53,8 +57,10 @@ export default function KRUPage() {
   const loadCourses = useCallback(async () => {
     try {
       setCoursesLoading(true);
-      const res = await kruApi.getAcademicContexts();
-      const items = (res as any)?.data?.items || [];
+      // P16-audit (C2.5): classrooms first, academic_contexts fallback.
+      // The primary student-creation flow writes to `classrooms`, so reading
+      // only academic_contexts left the KRU landing page empty in production.
+      const items = await loadCoursesWithFallback();
       setCourses(items.map(mapApiItem));
     } catch (err: any) {
       setCoursesError(err?.message || "โหลดข้อมูลไม่สำเร็จ");

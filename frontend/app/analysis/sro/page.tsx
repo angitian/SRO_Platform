@@ -77,19 +77,37 @@ export default function SROVisualizationPage() {
     document: contexts.find((c) => c.id === selectedContextId)?.name || "Academic Context",
   }));
 
-  // Load academic contexts
+  // Load academic contexts — classrooms first, academic_contexts fallback (audit C2.7)
   useEffect(() => {
     setContextsLoading(true);
-    apiFetch<{ items: AcademicContext[] }>("/kru/academic-contexts")
+    // Try classrooms first (primary student-creation flow writes here).
+    apiFetch<{ items: AcademicContext[] }>("/kru/classrooms")
       .then(({ items }) => {
         const activeContexts = items || [];
-        setContexts(activeContexts);
         if (activeContexts.length > 0) {
-          const firstContext = activeContexts[0];
-          if (firstContext) setSelectedContextId(firstContext.id);
+          setContexts(activeContexts);
+          setSelectedContextId(activeContexts[0]!.id);
+        } else {
+          // Fallback to academic_contexts for legacy records.
+          apiFetch<{ items: AcademicContext[] }>("/kru/academic-contexts")
+            .then(({ items: acItems }) => {
+              const legacy = acItems || [];
+              setContexts(legacy);
+              if (legacy.length > 0) setSelectedContextId(legacy[0]!.id);
+            })
+            .catch(() => { setContexts([]); });
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        // classrooms failed — try academic_contexts as fallback.
+        apiFetch<{ items: AcademicContext[] }>("/kru/academic-contexts")
+          .then(({ items: acItems }) => {
+            const legacy = acItems || [];
+            setContexts(legacy);
+            if (legacy.length > 0) setSelectedContextId(legacy[0]!.id);
+          })
+          .catch(() => { setContexts([]); });
+      })
       .finally(() => setContextsLoading(false));
   }, []);
 

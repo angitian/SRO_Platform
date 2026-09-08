@@ -7,6 +7,7 @@ import { ScorePasteGrid, type GridStudent, type GridItem } from "@/components/kr
 import { kruApi } from "@/lib/kru-api";
 import { keyring } from "@/lib/keyring";
 import { importAesKey, aesGcmDecrypt } from "@/lib/encryption";
+import { resolveStudentNumber, numericStudentNoComparator } from "@/lib/decryption-helper";
 
 interface UploadedFile {
   id: string;
@@ -184,21 +185,27 @@ export function TabPerformance(props: TabPerformanceProps) {
               if (keyData?.key) {
                 const cryptoKey = await importAesKey(keyData.key);
                 const decrypted = await aesGcmDecrypt(s.encrypted_name, cryptoKey);
-                if (decrypted && decrypted.trim()) name = decrypted.trim();
+                if (decrypted) name = decrypted;
               }
-            } catch {
-              // decryption failed — fall back to placeholder below
-            }
+            } catch {}
           }
           if (!name) {
             name = `นักเรียน (${s.anonymized_id || (s.id || "").slice(0, 8)})`;
           }
+          // Decrypt the real student number (e.g. "10001") so the grid
+          // can be sorted in the teacher's natural roster order and the
+          // "เลขที่" column matches the template xlsx.
+          const studentNo = await resolveStudentNumber(s, tid);
           mapped.push({
             id: s.id,
             anonymized_id: s.anonymized_id || "",
+            student_no: studentNo,
             name,
           });
         }
+        // Sort by real student number (1, 2, ..., 10, 11) — matches the
+        // template xlsx and the students table.
+        mapped.sort((a, b) => numericStudentNoComparator(a.student_no || "", b.student_no || ""));
         setGridStudents(mapped);
 
         // Fetch exam batch items if an exam batch is selected

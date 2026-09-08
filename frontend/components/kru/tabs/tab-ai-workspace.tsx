@@ -48,6 +48,9 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
   const [gradeData, setGradeData] = useState<GradeRow[]>([]);
   const [curriculumStandards, setCurriculumStandards] = useState<CurriculumStandard[]>([]);
   const [loading, setLoading] = useState(false);
+  // P16-audit (C3.8/C3.9): surface data-load and AI-generation failures.
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!filter?.courseId) return;
@@ -83,8 +86,11 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
             })));
           }
         }
-      } catch {
-        // Fail silently
+      } catch (err: any) {
+        // P16-audit (C3.8): surface the error instead of failing silently.
+        if (!cancelled) {
+          setDataError(err?.response?.data?.detail || err?.message || "โหลดข้อมูลคะแนน/มาตรฐานหลักสูตรไม่สำเร็จ");
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -103,6 +109,7 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
   const handleRunAI = async () => {
     if (!filter?.courseId) return;
     setAiPlaceholder(true);
+    setAiError(null);
     try {
       const res = await kruApi.getScoreAnalytics(filter.courseId);
       const analytics = (res as any)?.data;
@@ -119,8 +126,10 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
           );
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      // P16-audit (C3.9): surface AI generation failure to the user.
       console.error("AI diagnostic generation failed:", err);
+      setAiError(err?.response?.data?.detail || err?.message || "สร้าง AI diagnostic ไม่สำเร็จ");
     } finally {
       setAiPlaceholder(false);
     }
@@ -145,6 +154,26 @@ export function TabAiWorkspace({ filter }: { filter?: FilterContext | null }) {
 
   return (
     <div className="space-y-5">
+
+      {/* P16-audit (C3.8/C3.9): surface data/AI load failures. */}
+      {dataError && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+            <p className="font-medium">โหลดข้อมูลไม่สำเร็จ</p>
+            <p className="text-xs mt-0.5">{dataError}</p>
+          </div>
+        </div>
+      )}
+      {aiError && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+          <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+            <p className="font-medium">สร้าง AI diagnostic ไม่สำเร็จ</p>
+            <p className="text-xs mt-0.5">{aiError}</p>
+          </div>
+        </div>
+      )}
 
       {/* BLOCK 1: AI Classroom Summary */}
       <div className="bg-purple-50/40 dark:bg-purple-950/30 border border-purple-100/80 dark:border-purple-900/50 rounded-2xl p-5 shadow-sm">

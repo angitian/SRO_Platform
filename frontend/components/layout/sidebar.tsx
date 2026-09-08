@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { kruApi } from "@/lib/kru-api";
+import { loadCoursesWithFallback } from "@/lib/course-source";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
 
 // Roles permitted to access admin surfaces (user/key/curriculum/RBAC management
@@ -246,17 +247,19 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
   const router = useRouter();
   const { activePlugin, setActivePlugin } = useUIStore();
 
-  // Load real course/classroom data for sidebar
+  // Load real course/classroom data for sidebar — classrooms first, then
+  // academic_contexts fallback (audit C2.8). The primary student-creation
+  // flow writes to `classrooms`, so reading only academic_contexts left the
+  // "Course Library" sidebar empty in production.
   useEffect(() => {
     if (activePlugin !== "kru") return;
-    kruApi.getAcademicContexts()
-      .then((res: any) => {
-        const items = res?.data?.items || [];
+    loadCoursesWithFallback()
+      .then((items) => {
         setCourseLibItems(
-          items.map((item: any) => ({
+          items.map((item) => ({
             id: item.id,
             name: item.name,
-            grade: gradeDisplay(item),
+            grade: item.grade_label || gradeDisplay(item.raw),
             year: item.academic_year || "",
             semester: item.semester || "1",
             icon: SUBJECT_ICON[item.subject_area] || "📚",
@@ -265,7 +268,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
         );
       })
       .catch(() => {
-        setCourseLibItems([]); // Fail silently
+        setCourseLibItems([]);
       });
   }, [activePlugin]);
 

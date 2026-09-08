@@ -1,11 +1,25 @@
 import "@testing-library/jest-dom";
 
-// Mock localStorage
+// In-memory localStorage mock. Tests that need isolation can call
+// localStorage.clear() in beforeEach. A real backing store (rather than
+// jest.fn() returning undefined) is required so modules like the keyring
+// that read/write localStorage at runtime can be exercised end-to-end.
+const _store = new Map();
 const localStorageMock = {
-  getItem: jest.fn(),
-  setItem: jest.fn(),
-  removeItem: jest.fn(),
-  clear: jest.fn(),
+  getItem: (key) => (_store.has(key) ? _store.get(key) : null),
+  setItem: (key, value) => {
+    _store.set(key, String(value));
+  },
+  removeItem: (key) => {
+    _store.delete(key);
+  },
+  clear: () => {
+    _store.clear();
+  },
+  key: (i) => Array.from(_store.keys())[i] ?? null,
+  get length() {
+    return _store.size;
+  },
 };
 global.localStorage = localStorageMock;
 

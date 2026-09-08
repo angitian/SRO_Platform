@@ -7,6 +7,7 @@ import { Loader2, Save, ClipboardPaste, AlertTriangle, Table, UserPlus, Info, X 
 export interface GridStudent {
   id: string;
   anonymized_id: string;
+  student_no?: string;
   name: string;
 }
 
@@ -612,7 +613,9 @@ export function ScorePasteGrid({
                   <tr key={s.id} className="hover:bg-muted/20">
                     <td className="p-0 sticky left-0 bg-card z-10 border border-slate-200 dark:border-slate-800">
                       <div className="flex items-center gap-2 px-3 py-1.5">
-                        <span className="text-xxs text-muted-foreground font-mono shrink-0 w-6 text-right">{ri + 1}</span>
+                        <span className="text-xxs text-muted-foreground font-mono shrink-0 w-8 text-right">
+                          {s.student_no || ri + 1}
+                        </span>
                         <span className="text-foreground whitespace-nowrap">{s.name}</span>
                       </div>
                     </td>

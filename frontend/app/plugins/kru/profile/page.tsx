@@ -59,6 +59,10 @@ function ProfilePageContent() {
   });
   const [errors, setErrors] = useState<Partial<Record<keyof TeacherProfile, string>>>({});
   const [saved, setSaved] = useState(false);
+  // P16-audit (C3.11): surface backend save failures — previously setSaved(true)
+  // ran unconditionally even when the backend rejected the request, so users
+  // saw "บันทึกสำเร็จ" while the DB write failed.
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isMandatory, setIsMandatory] = useState(false);
 
@@ -137,29 +141,39 @@ function ProfilePageContent() {
   const handleSave = async () => {
     if (!validate()) return;
 
+    setSaveError(null);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
-    setSaved(true);
     setIsEditing(false);
     setIsMandatory(false);
 
     // Save/Update teacher profile in SRO DB
+    let backendOk = true;
     try {
       await postgresApi.put("/teacher-profile/me", profile);
       console.log("Teacher profile saved successfully in backend");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save teacher profile in backend:", err);
+      backendOk = false;
+      setSaveError(err?.response?.data?.detail || err?.message || "บันทึกโปรไฟล์ใน backend ไม่สำเร็จ");
     }
 
     // Also create KRU teacher profile
     try {
       await postgresApi.post("/kru/teacher-profile");
       console.log("KRU teacher profile created successfully");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to create KRU teacher profile:", err);
+      // Don't override a more specific error from the primary save.
+      if (!backendOk) {
+        setSaveError(prev => prev || (err?.response?.data?.detail || err?.message || "สร้าง KRU teacher profile ไม่สำเร็จ"));
+      }
     }
 
-    // Auto-hide success message after 3 seconds
-    setTimeout(() => setSaved(false), 3000);
+    // P16-audit (C3.11): only show success when the backend actually accepted.
+    if (backendOk) {
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    }
   };
 
   const handleEdit = () => {
@@ -394,6 +408,12 @@ function ProfilePageContent() {
                 <div className="flex items-center gap-1.5 text-sm text-emerald-600">
                   <CheckCircle2 className="w-4 h-4" />
                   บันทึกข้อมูลสำเร็จ
+                </div>
+              )}
+              {saveError && (
+                <div className="flex items-center gap-1.5 text-sm text-amber-600">
+                  <AlertCircle className="w-4 h-4" />
+                  {saveError}
                 </div>
               )}
               <div className="ml-auto flex items-center gap-3">

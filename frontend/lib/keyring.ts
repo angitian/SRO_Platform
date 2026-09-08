@@ -55,13 +55,69 @@ export class VersionedKeyRing {
   }
 
   public getLatestKey(teacherId: string): { key: string; version: number } | null {
-    if (!teacherId || teacherId === "current") return null;
     const data = this.loadAll();
-    const ring = data[teacherId];
-    if (!ring || ring.latest_version === 0) return null;
-    const key = ring.keys[ring.latest_version]?.key;
-    if (!key) return null;
-    return { key, version: ring.latest_version };
+
+    // Try the exact teacherId first (authoritative source).
+    if (teacherId && teacherId !== "current") {
+      const ring = data[teacherId];
+      if (ring && ring.latest_version > 0) {
+        const key = ring.keys[ring.latest_version]?.key;
+        if (key) return { key, version: ring.latest_version };
+      }
+    }
+
+    // Fallback: search every keyring and return the highest version available.
+    // This keeps getLatestKey consistent with hasKeys() and getKeyWithFallback(),
+    // which already fall back across keyrings. Without this, a workspace that
+    // derives teacherId from User.id (because the backend user payload does not
+    // expose teacher_id) would never find a key stored under Teacher.id, causing
+    // student uploads to be silently skipped.
+    let best: { key: string; version: number } | null = null;
+    for (const tid of Object.keys(data)) {
+      const ring = data[tid];
+      if (!ring) continue;
+      const versions = Object.keys(ring.keys)
+        .map(Number)
+        .sort((a, b) => b - a);
+      for (const version of versions) {
+        const key = ring.keys[version]?.key;
+        if (key && (best === null || version > best.version)) {
+          best = { key, version };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Lists every key currently stored locally across all keyrings.
+   * Used by the key-management page to surface existing keys (with download
+   * actions) instead of only offering "create new key".
+   *
+   * Returns entries sorted by version descending. The raw key is included so
+   * the UI can offer a password-protected export; it never leaves the browser.
+   */
+  public listAvailableKeys(): Array<{
+    teacherId: string;
+    version: number;
+    key: string;
+    importedAt: string;
+  }> {
+    const data = this.loadAll();
+    const out: Array<{ teacherId: string; version: number; key: string; importedAt: string }> = [];
+    for (const tid of Object.keys(data)) {
+      const ring = data[tid];
+      if (!ring) continue;
+      for (const verStr of Object.keys(ring.keys)) {
+        const ver = Number(verStr);
+        const entry = ring.keys[ver];
+        if (entry && entry.key) {
+          out.push({ teacherId: tid, version: ver, key: entry.key, importedAt: entry.importedAt });
+        }
+      }
+    }
+    out.sort((a, b) => b.version - a.version);
+    return out;
   }
 
   public getKeyWithFallback(teacherId: string, targetVersion: number): { key: string; version: number } | null {

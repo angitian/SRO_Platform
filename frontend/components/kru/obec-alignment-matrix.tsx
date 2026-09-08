@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { postgresApi } from "@/lib/api";
+import { loadCoursesWithFallback } from "@/lib/course-source";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/store/toast-store";
 
@@ -49,12 +50,11 @@ export function OBECAlignmentMatrix({ subjectFilter, yearFilter }: OBECAlignment
     setLoading(true);
     setError(null);
     try {
-      // 1. Fetch all courses (academic contexts)
-      const ctxRes = await kruApi.getAcademicContexts();
-      const courses = (ctxRes as any)?.data?.items || [];
+      // 1. Fetch all courses — classrooms first, academic_contexts fallback (audit C2.10)
+      const courses = await loadCoursesWithFallback();
 
       // Filter by subject/year if provided
-      const filteredCourses = courses.filter((c: any) => {
+      const filteredCourses = courses.filter((c) => {
         if (subjectFilter && c.subject_area !== subjectFilter) return false;
         if (yearFilter && c.academic_year !== yearFilter) return false;
         return true;
@@ -68,12 +68,12 @@ export function OBECAlignmentMatrix({ subjectFilter, yearFilter }: OBECAlignment
 
       // 2. Fetch curriculum alignment for each course
       const alignmentResults = await Promise.allSettled(
-        filteredCourses.map((c: any) =>
+        filteredCourses.map((c) =>
           kruApi.getCurriculumAlignment(c.id).then((res: any) => ({
             courseId: c.id,
             courseName: c.name,
             subjectArea: c.subject_area,
-            grade: c.grade_level ? `ม.${c.grade_level - 6}` : "—",
+            grade: c.grade_label || "—",
             alignment: res?.data,
           }))
         )

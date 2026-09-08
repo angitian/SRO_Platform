@@ -123,6 +123,47 @@ export default function GradebookPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Classroom context — replaces the previous hardcoded "ม.1/1" / "2569"
+  // values in handleSave. The teacher must pick a classroom before saving
+  // so scores are bound to the right room + academic year on the backend
+  // (StudentPerformance.classroom_token + academic_year are indexed and
+  // used by every downstream report/analytics query).
+  const [classroomList, setClassroomList] = useState<Array<{
+    id: string;
+    name: string;
+    academic_year?: string;
+    grade_level?: number;
+    semester?: string;
+    class_size?: number;
+  }>>([]);
+  const [selectedClassroomId, setSelectedClassroomId] = useState<string>("");
+  const [classroomLoading, setClassroomLoading] = useState(false);
+  const [classroomError, setClassroomError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadClassrooms() {
+      setClassroomLoading(true);
+      setClassroomError(null);
+      try {
+        const res = await kruApi.getClassrooms();
+        if (cancelled) return;
+        const items = (res as any)?.data?.items || (res as any)?.items || [];
+        setClassroomList(items);
+        if (items.length > 0) setSelectedClassroomId(items[0].id);
+      } catch (err: any) {
+        if (cancelled) return;
+        setClassroomError(err?.message || "โหลดรายการห้องเรียนไม่สำเร็จ");
+      } finally {
+        if (!cancelled) setClassroomLoading(false);
+      }
+    }
+    loadClassrooms();
+    return () => { cancelled = true; };
+  }, []);
+
+  const selectedClassroom = classroomList.find((c) => c.id === selectedClassroomId) || null;
+
   // Load last exam analysis on mount
   useEffect(() => {
     try {
@@ -200,15 +241,20 @@ export default function GradebookPage() {
 
   const handleSave = async () => {
     if (!uploadedStudents || uploadedStudents.length === 0) return;
+    if (!selectedClassroom) {
+      setUploadError("กรุณาเลือกห้องเรียนก่อนบันทึกคะแนน");
+      return;
+    }
     setIsSaving(true);
+    setUploadError(null);
     try {
       const items = uploadedStudents.map(s => ({
         composite_token: s.student_id,
         score: avg(Object.values(s.scores)),
         max_score: 100,
         subject_code: examAnalysis?.subject || "MATH",
-        classroom_token: "ม.1/1", // TODO: derive from context
-        academic_year: "2569",
+        classroom_token: selectedClassroom.name,
+        academic_year: selectedClassroom.academic_year || "",
         assessment_date: new Date().toISOString().slice(0, 10),
       }));
       await kruApi.bulkCreatePerformances({ items });
@@ -300,7 +346,11 @@ export default function GradebookPage() {
               สมุดคะแนนตามตัวชี้วัด
             </h1>
             <p className="text-sm text-gray-500 mt-1">
-              คณิตศาสตร์ · ป.4 · ปีการศึกษา 2567 · ภาค 1
+              {selectedClassroom
+                ? `${selectedClassroom.name} · ปีการศึกษา ${selectedClassroom.academic_year || "-"}${selectedClassroom.semester ? ` · ภาค ${selectedClassroom.semester}` : ""}`
+                : classroomLoading
+                  ? "กำลังโหลดรายการห้องเรียน…"
+                  : "ยังไม่ได้เลือกห้องเรียน"}
               {uploadedStudents && (
                 <span className="ml-2 inline-flex items-center gap-1 text-xxs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
                   ข้อมูลจาก Excel
@@ -341,6 +391,39 @@ export default function GradebookPage() {
                 ต้องอัปโหลดรายชื่อนักเรียนก่อนเพื่อให้ระบบจับคู่ชื่อได้
               </span>
             </p>
+            <div className="flex items-center gap-3 flex-wrap mb-3">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="gradebook-classroom" className="text-xs font-medium text-gray-600">
+                  ห้องเรียน
+                </label>
+                <select
+                  id="gradebook-classroom"
+                  value={selectedClassroomId}
+                  onChange={(e) => setSelectedClassroomId(e.target.value)}
+                  disabled={classroomLoading || classroomList.length === 0}
+                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-teal-400 focus:outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
+                >
+                  {classroomLoading && <option value="">กำลังโหลด…</option>}
+                  {!classroomLoading && classroomList.length === 0 && (
+                    <option value="">— ยังไม่มีห้องเรียน —</option>
+                  )}
+                  {!classroomLoading && classroomList.length > 0 && (
+                    <option value="">— เลือกห้องเรียน —</option>
+                  )}
+                  {classroomList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · ปี {c.academic_year || "-"}{c.semester ? ` ภาค ${c.semester}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {classroomError && (
+              <div className="mb-3 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs text-amber-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {classroomError}
+              </div>
+            )}
             <div className="flex items-center gap-3 flex-wrap">
               <label className="flex items-center gap-2 px-4 py-2 bg-teal-600 text-white rounded-lg text-sm font-medium cursor-pointer hover:bg-teal-700 transition-colors">
                 <Upload className="w-4 h-4" />
@@ -356,8 +439,9 @@ export default function GradebookPage() {
               {uploadedStudents && (
                 <Button
                   onClick={handleSave}
-                  disabled={isSaving}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  disabled={isSaving || !selectedClassroom}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={!selectedClassroom ? "กรุณาเลือกห้องเรียนก่อนบันทึก" : undefined}
                 >
                   <Save className="w-4 h-4 mr-1.5" />
                   {isSaving ? "กำลังบันทึก…" : "บันทึกลงระบบ"}

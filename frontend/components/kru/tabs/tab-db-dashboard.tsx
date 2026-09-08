@@ -5,7 +5,7 @@ import { postgresApi } from "@/lib/api";
 import { kruApi } from "@/lib/kru-api";
 import { FilterContext } from "../analytics-dashboard";
 import { useAuthStore } from "@/lib/store/auth-store";
-import { getEffectiveTeacherId } from "@/lib/teacher-utils";
+import { getEffectiveTeacherId, resolveTeacherProfile, getCachedTeacherId } from "@/lib/teacher-utils";
 import { resolveStudentName } from "@/lib/decryption-helper";
 import { StatCards } from "./db-dashboard/stat-cards";
 import { BehavioralScatter } from "./db-dashboard/behavioral-scatter";
@@ -44,7 +44,20 @@ interface TabDbDashboardProps {
 
 export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
   const { user } = useAuthStore();
-  const teacherId = getEffectiveTeacherId(user);
+  // P16-audit (W1.3): resolve authoritative Teacher.id via API if cache empty.
+  const [teacherId, setTeacherId] = useState<string>(() => getEffectiveTeacherId(user));
+  useEffect(() => {
+    if (teacherId) return;
+    let cancelled = false;
+    async function loadTeacher() {
+      const cached = getCachedTeacherId();
+      if (cached) { if (!cancelled) setTeacherId(cached); return; }
+      const id = await resolveTeacherProfile();
+      if (!cancelled) setTeacherId(id);
+    }
+    loadTeacher();
+    return () => { cancelled = true; };
+  }, [teacherId]);
 
   const [filterAttempts, setFilterAttempts] = useState<"all" | "1" | ">1">("all");
   const [viewMode, setViewMode] = useState<"grouped" | "raw">("grouped");
@@ -56,6 +69,10 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState("");
   const [hasTriedStatsLoad, setHasTriedStatsLoad] = useState(false);
+  // P16-audit (C3.7): surface performance + roster load failures so the
+  // dashboard doesn't silently show 0 students / 0% when the API failed.
+  const [perfError, setPerfError] = useState<string | null>(null);
+  const [rosterError, setRosterError] = useState<string | null>(null);
   const [hasTriedPerfLoad, setHasTriedPerfLoad] = useState(false);
   const [perfRes, setPerfRes] = useState<any>(null);
   const [perfLoading, setPerfLoading] = useState(false);
@@ -73,9 +90,15 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
     let cancelled = false;
     setHasTriedPerfLoad(true);
     setPerfLoading(true);
+    setPerfError(null);
     kruApi.getStudentPerformances(undefined, { academicContextId: courseId, size: 500 })
       .then((res) => { if (!cancelled) setPerfRes(res); })
-      .catch(() => { if (!cancelled) setPerfRes(null); })
+      .catch((err: any) => {
+        if (!cancelled) {
+          setPerfRes(null);
+          setPerfError(err?.response?.data?.detail || err?.message || "โหลดข้อมูลผลการเรียนไม่สำเร็จ");
+        }
+      })
       .finally(() => { if (!cancelled) setPerfLoading(false); });
     return () => { cancelled = true; };
   }, [courseId]);
@@ -85,11 +108,15 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
     let cancelled = false;
     async function loadRoster() {
       try {
+        setRosterError(null);
         const clsRes = await kruApi.getClassrooms();
         const classrooms = (clsRes as any)?.data?.items || (clsRes as any)?.data || [];
         let targetClsId = filter?.classrooms?.[0];
         if (!targetClsId && classrooms.length > 0) {
-          const matched = classrooms.find((c: any) => c.academic_context_id === courseId || c.course_id === courseId) || classrooms[0];
+          // P16-audit (W2.4): classrooms schema doesn't have academic_context_id
+          // or course_id fields — match by classroom.id directly. Fall back to
+          // the first classroom only when no direct match exists.
+          const matched = classrooms.find((c: any) => c.id === courseId) || classrooms[0];
           targetClsId = matched.id;
         }
         if (targetClsId) {
@@ -97,8 +124,11 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
           const stItems = (stRes as any)?.data?.items || [];
           if (!cancelled) setClassroomRoster(stItems);
         }
-      } catch (e) {
-        console.warn("Failed to load classroom roster:", e);
+      } catch (e: any) {
+        // P16-audit (C3.7): surface the error instead of console.warn only.
+        if (!cancelled) {
+          setRosterError(e?.response?.data?.detail || e?.message || "โหลดรายชื่อนักเรียนไม่สำเร็จ");
+        }
       }
     }
     loadRoster();
@@ -112,7 +142,7 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
       return;
     }
     setStatsLoading(true);
-    setStatsError("");
+    setStatsError(""); // clear previous error on retry
     const timeoutId = setTimeout(() => {
       setStatsLoading(false);
       setHasTriedStatsLoad(true);
@@ -120,7 +150,11 @@ export function TabDbDashboard({ courseId, filter }: TabDbDashboardProps) {
 
     postgresApi.get(`/analytics/hard-stats/${courseId}`)
       .then(res => { setStats(res.data); clearTimeout(timeoutId); })
-      .catch(() => { setStatsError(""); clearTimeout(timeoutId); })
+      .catch((err: any) => {
+        // P16-audit (C3.7): set the actual error message, not an empty string.
+        setStatsError(err?.response?.data?.detail || err?.message || "โหลดสถิติไม่สำเร็จ");
+        clearTimeout(timeoutId);
+      })
       .finally(() => { setStatsLoading(false); setHasTriedStatsLoad(true); clearTimeout(timeoutId); });
   }, [courseId]);
 

@@ -565,6 +565,7 @@ export const kruApi = {
   bulkCreateAssessmentItems: (payload: {
     lesson_plan_id: string;
     academic_context_id?: string;
+    classroom_id?: string;
     document_id?: string;
     source_type?: string;
     items: Array<{
@@ -852,7 +853,7 @@ export const kruApi = {
       },
     }),
 
-  generateAINarrative: (data: { composite_token: string; student_id: string; academic_context_id?: string }) =>
+  generateAINarrative: (data: { composite_token: string; student_id: string; academic_context_id?: string; classroom_id?: string }) =>
     postgresApi.post("kru/generate-ai-narrative", data, { timeout: 90000 })
       .then(res => res.data),
 

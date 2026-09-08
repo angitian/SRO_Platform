@@ -26,6 +26,7 @@ import { Card } from "@/components/ui/card";
 import { WorkspaceTabs } from "@/components/kru/workspace-tabs";
 import { kruApi, type AssessmentScanResponse } from "@/lib/kru-api";
 import { postgresApi, clearApiCache } from "@/lib/api";
+import { loadCourseByIdWithFallback } from "@/lib/course-source";
 import { SUBJECT_TH, GRADE_MAP, MICRO_SKILLS_BY_SUBJECT } from "@/lib/constants/kru-education";
 import { OBEC_CANONICAL_SUBJECT_LIST, normalizeSubjectName } from "@/lib/constants/obec";
 import { getExamTitle } from "@/lib/constants/exam-types";
@@ -709,40 +710,43 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [course, setCourse] = useState<Course>({
     id: "", name: "", subject: "", grade: "", year: "", semester: "", studentCount: 0, color: "#3b82f6",
   });
+  // P16-audit (C2.1/C3.2): surface course-load failures. Without this, a
+  // missing/empty academic_contexts response left the workspace header blank
+  // with no clue that the lookup itself failed. Also try classrooms first
+  // because the primary student-creation flow writes to `classrooms`, not
+  // `academic_contexts`.
+  const [courseLoadError, setCourseLoadError] = useState<string | null>(null);
 
   // Load current course from API
   useEffect(() => {
     async function load() {
+      setCourseLoadError(null);
       try {
-        const res = await kruApi.getAcademicContexts();
-        const items = (res as any)?.data?.items || [];
-        const found = items.find((c: any) => c.id === courseId);
+        const found = courseId ? await loadCourseByIdWithFallback(courseId) : null;
         if (found) {
           const loadedCourse = {
             id: found.id,
             name: found.name,
             subject: found.subject_area,
-            grade: (() => {
-              const gl = found.grade_level;
-              const al = found.academic_level;
-              if (!gl) return "ป.1";
-              if (al === "kindergarten") return `อ.${gl}`;
-              if (al === "primary") return `ป.${gl}`;
-              if (al === "lower_secondary") return `ม.${gl - 6}`;
-              if (al === "upper_secondary") return `ม.${gl - 6}`;
-              return `ป.${gl}`;
-            })(),
+            grade: found.grade_label || "ป.1",
             year: found.academic_year || "2567",
             semester: found.semester || "1",
             studentCount: found.class_size || 0,
             projectId: found.project_id || undefined,
             color: "#3b82f6",
           };
-          console.log("[ID-VALIDATION] workspace course loaded:", { id: loadedCourse.id, projectId: loadedCourse.projectId });
+          console.log("[ID-VALIDATION] workspace course loaded:", { id: loadedCourse.id, projectId: loadedCourse.projectId, source: found.source });
           setCourse(loadedCourse);
+        } else {
+          setCourseLoadError(
+            `ไม่พบห้องเรียน (id: ${courseId}) ในระบบ — อาจถูกลบ หรือสร้างโดยผู้ใช้อื่น`
+          );
         }
-      } catch {
-        // Fail silently
+      } catch (err: any) {
+        console.error("[workspace] Failed to load course header:", err);
+        setCourseLoadError(
+          err?.response?.data?.detail || err?.message || "โหลดข้อมูลห้องเรียนไม่สำเร็จ"
+        );
       }
     }
     load();
@@ -1276,10 +1280,22 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   const [examTemplateError, setExamTemplateError] = useState<string | null>(null);
   const [selectedClassroomId, setSelectedClassroomId] = useState<string>("");
   const [classroomList, setClassroomList] = useState<any[]>([]);
+  // P16-audit (C3.4): surface classroom dropdown load failures so users see
+  // why the dropdown is empty instead of "— ยังไม่มีห้องเรียน —".
+  const [classroomError, setClassroomError] = useState<string | null>(null);
   const [teacherIdState, setTeacherIdState] = useState<string | null>(null);
+  // P14-followup: surface teacher-profile load failures instead of swallowing
+  // them. Without this, a failed /kru/teacher-profile left teacherIdState null
+  // and every score/template handler only said "ไม่พบข้อมูลครู" with no clue
+  // that the profile fetch itself failed (e.g. expired session, 500).
+  const [teacherProfileError, setTeacherProfileError] = useState<string | null>(null);
 
   // ── Exam batch & report card state ──
   const [examBatchList, setExamBatchList] = useState<any[]>([]);
+  // P16-audit (C3.3): surface exam/report load failures so users see why
+  // the lists are empty instead of "ยังไม่มีรายงาน" when the API failed.
+  const [examBatchError, setExamBatchError] = useState<string | null>(null);
+  const [reportCardError, setReportCardError] = useState<string | null>(null);
   const [selectedExamBatchId, setSelectedExamBatchId] = useState<string>("");
   const [scoreTitle, setScoreTitle] = useState<string>("");
   const [assessmentType, setAssessmentType] = useState<string>("");
@@ -1301,14 +1317,32 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     async function loadTeacherAndClassrooms() {
       try {
         const tRes = await postgresApi.post("/kru/teacher-profile");
-        if (tRes.data?.id) setTeacherIdState(tRes.data.id);
-      } catch {}
+        if (tRes.data?.id) {
+          setTeacherIdState(tRes.data.id);
+          setTeacherProfileError(null);
+        } else {
+          setTeacherProfileError("โหลดข้อมูลครูไม่สำเร็จ — โปรไฟล์ครูยังไม่ถูกสร้าง กรุณาเข้าสู่ระบบใหม่หรือสร้างโปรไฟล์ครูก่อน");
+        }
+      } catch (err: any) {
+        console.error("[KRU] Failed to load teacher profile:", err);
+        setTeacherProfileError(
+          err?.response?.data?.detail ||
+          err?.message ||
+          "โหลดข้อมูลครูไม่สำเร็จ — คะแนนสอบ/แบบฟอร์มจะบันทึกไม่ได้จนกว่าจะเข้าสู่ระบบใหม่"
+        );
+      }
       try {
+        setClassroomError(null);
         const cRes = await kruApi.getClassrooms({ academic_year: course.year || undefined });
         const items = (cRes as any)?.data?.items || [];
         setClassroomList(items);
         if (items.length > 0 && !selectedClassroomId) setSelectedClassroomId(items[0].id);
-      } catch {}
+      } catch (err: any) {
+        console.error("[KRU] Failed to load classrooms:", err);
+        setClassroomError(
+          err?.response?.data?.detail || err?.message || "โหลดรายการห้องเรียนไม่สำเร็จ"
+        );
+      }
     }
     loadTeacherAndClassrooms();
   }, [course.year]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1317,14 +1351,24 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   useEffect(() => {
     async function loadExamBatchesAndReports() {
       try {
+        setExamBatchError(null);
         const bRes = await kruApi.getExamBatches(courseId || undefined);
         setExamBatchList((bRes as any)?.data?.items || []);
-      } catch {}
+      } catch (err: any) {
+        setExamBatchError(
+          err?.response?.data?.detail || err?.message || "โหลดชุดข้อสอบไม่สำเร็จ"
+        );
+      }
       try {
         setReportCardLoading(true);
+        setReportCardError(null);
         const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
         setReportCardList((rRes as any)?.data?.items || []);
-      } catch {} finally {
+      } catch (err: any) {
+        setReportCardError(
+          err?.response?.data?.detail || err?.message || "โหลดรายงานคะแนนไม่สำเร็จ"
+        );
+      } finally {
         setReportCardLoading(false);
       }
     }
@@ -1780,7 +1824,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         try {
           const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
           setReportCardList((rRes as any)?.data?.items || []);
-        } catch {}
+        } catch (err: any) {
+          setReportCardError(
+            err?.response?.data?.detail || err?.message || "โหลดรายงานคะแนนไม่สำเร็จ"
+          );
+        }
       }
     } catch (err: any) {
       setScoreUploadError(err?.response?.data?.detail || err.message || "บันทึกคะแนนไม่สำเร็จ");
@@ -1928,7 +1976,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         try {
           const rRes = await kruApi.getReportCards(undefined, undefined, courseId || undefined);
           setReportCardList((rRes as any)?.data?.items || []);
-        } catch {}
+        } catch (err: any) {
+          setReportCardError(
+            err?.response?.data?.detail || err?.message || "โหลดรายงานคะแนนไม่สำเร็จ"
+          );
+        }
       }
       setScorePreviewOpen(false);
       setScoreFile(null);
@@ -2281,6 +2333,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     <div className="min-h-screen bg-background text-foreground transition-colors duration-200">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
 
+        {/* P16-audit (C2.1/C3.2): surface course-load failures at the top so
+            users see why the header is blank instead of guessing. */}
+        {courseLoadError && (
+          <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+            <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+              <p className="font-medium">โหลดข้อมูลห้องเรียนไม่สำเร็จ</p>
+              <p className="text-xs mt-0.5">{courseLoadError}</p>
+            </div>
+          </div>
+        )}
+
         {/* ── Compact Course Header ── */}
         <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white rounded-xl shadow-md px-4 py-3 mb-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -2412,6 +2476,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         )}
 
         {/* ════════════════ TAB 3: อัพโหลดคะแนนสอบ — 3 columns ════════════════ */}
+        {activeMode === "performance" && teacherProfileError && (
+          <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+            <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
+              <p className="font-medium">โหลดข้อมูลครูไม่สำเร็จ</p>
+              <p className="text-xs mt-0.5">{teacherProfileError}</p>
+              <p className="text-xs mt-1 text-amber-700 dark:text-amber-400">
+                คะแนนสอบ/แบบฟอร์มจะบันทึกไม่ได้จนกว่าจะแก้ไข — ลองเข้าสู่ระบบใหม่ หรือสร้างโปรไฟล์ครูก่อน
+              </p>
+            </div>
+          </div>
+        )}
         {activeMode === "performance" && (
           <TabPerformance
             course={course}

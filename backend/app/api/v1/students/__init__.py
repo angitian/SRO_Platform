@@ -116,7 +116,7 @@ async def list_students(
     if classroom:
         q = q.where(Student.classroom == classroom)
 
-    result = await db.execute(q.order_by(Student.created_at.desc()))
+    result = await db.execute(q.order_by(Student.created_at.asc()))
     students = result.scalars().all()
 
     return [
