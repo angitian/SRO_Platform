@@ -659,11 +659,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         setLpTokenOut(data?.token_out ?? null);
         setLpCostThb(data?.cost_thb ?? null);
       } catch {
+        // V2.x: surface the fetch failure so the popup shows the retry banner
+        // instead of the misleading "ยังไม่มีข้อความต้นฉบับที่สกัดไว้" empty state.
+        // handleLpReload resets lpExtractedTextFetchedRef so the user can retry.
         setLpExtractedText(null);
         setLpExtractedFilename(null);
         setLpTokenIn(null);
         setLpTokenOut(null);
         setLpCostThb(null);
+        setLpLoadError(true);
       } finally {
         setLpExtractedTextLoading(false);
       }

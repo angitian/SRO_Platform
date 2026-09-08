@@ -6,7 +6,7 @@ import uuid
 from typing import Dict, Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, func, delete
+from sqlalchemy import select, and_, delete
 
 from app.api.deps import get_current_user, get_database_session
 from app.models.user import User
@@ -58,10 +58,11 @@ async def re_extract_lesson_plan(
     if not lp:
         raise HTTPException(status_code=404, detail="Lesson plan not found")
 
-    # Find the most recent extraction run for this lesson plan
+    # Find the most recent extraction run for this lesson plan.
+    # V2.x: use PostgreSQL JSON accessor (->>), not MySQL's json_extract.
     run_res = await db.execute(
         select(ExtractionRun)
-        .where(func.json_extract(ExtractionRun.settings, "$.lesson_plan_id") == str(lp.id))
+        .where(ExtractionRun.settings.op('->>')('lesson_plan_id') == str(lp.id))
         .order_by(ExtractionRun.created_at.desc())
     )
     latest_run = run_res.scalars().first()
@@ -143,9 +144,10 @@ async def get_lesson_plan_extracted_text(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid lesson_plan_id")
 
+    # V2.x: use PostgreSQL JSON accessor (->>), not MySQL's json_extract.
     run_res = await db.execute(
         select(ExtractionRun)
-        .where(func.json_extract(ExtractionRun.settings, "$.lesson_plan_id") == str(lp_uuid))
+        .where(ExtractionRun.settings.op('->>')('lesson_plan_id') == str(lp_uuid))
         .order_by(ExtractionRun.created_at.desc())
     )
     latest_run = run_res.scalars().first()

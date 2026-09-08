@@ -355,11 +355,10 @@ async def get_academic_contexts(
                 .where(and_(
                     Document.project_id == c.project_id,
                     Document.is_deleted == False,
-                    or_(
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == True,
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == 1,
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == 'true'
-                    )
+                    # V2.x: PostgreSQL JSON accessor (->>) returns text; the
+                    # pipeline stores is_exam as a JSON boolean true, which
+                    # ->> renders as the string 'true'.
+                    Document.doc_metadata.op('->>')('is_exam') == 'true'
                 ))
             )
             total_exam_docs = total_res.scalar() or 0
@@ -369,11 +368,7 @@ async def get_academic_contexts(
                 .where(and_(
                     Document.project_id == c.project_id,
                     Document.is_deleted == False,
-                    or_(
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == True,
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == 1,
-                        func.json_extract(Document.doc_metadata, '$.is_exam') == 'true'
-                    ),
+                    Document.doc_metadata.op('->>')('is_exam') == 'true',
                     Document.processing_status.in_(["completed", "verified"])
                 ))
             )

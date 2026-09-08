@@ -210,6 +210,90 @@ class TestLessonPlans:
         )
         assert sample_lesson_plan.processing_status == "pending"
 
+    async def test_get_extracted_text_returns_document_text(
+        self, kru_client, auth_headers, sample_school_teacher, sample_academic_context, db_session
+    ):
+        """V2.x regression: GET /lesson-plans/{id}/extracted-text must return the
+        document's extracted_text. Previously 500'd because the query used the
+        MySQL-only json_extract() against PostgreSQL."""
+        teacher = sample_school_teacher["teacher"]
+
+        project = Project(
+            name="Extracted Text Project",
+            description="Test",
+            plugin_type=PluginType.KRU,
+            status=ProjectStatus.ACTIVE,
+            owner_id=teacher.user_id,
+            settings={},
+        )
+        db_session.add(project)
+        await db_session.flush()
+
+        document = Document(
+            project_id=project.id,
+            filename="lesson.txt",
+            file_path="/tmp/lesson.txt",
+            file_hash="abc123",
+            file_size=100,
+            processing_status=ProcessingStatus.COMPLETED,
+            content_preview="Preview text",
+            extracted_text="แผนการสอนเต็มรูปแบบ",
+            token_in=100,
+            token_out=20,
+            cost_thb=0.5,
+        )
+        db_session.add(document)
+        await db_session.flush()
+
+        lp = LessonPlan(
+            school_id=sample_school_teacher["school"].id,
+            teacher_id=teacher.id,
+            academic_context_id=sample_academic_context.id,
+            title="Extracted Text Plan",
+            subject_area="mathematics",
+            academic_level="primary",
+            duration_minutes=50,
+            processing_status="completed",
+        )
+        db_session.add(lp)
+        await db_session.flush()
+
+        run = ExtractionRun(
+            document_id=document.id,
+            plugin_type=PluginType.KRU,
+            provider="gemini",
+            model="gemini-2.5-flash-lite",
+            status=ExtractionStatus.COMPLETED,
+            settings={"lesson_plan_id": str(lp.id)},
+        )
+        db_session.add(run)
+        await db_session.commit()
+
+        response = await kru_client.get(
+            f"/api/v1/kru/lesson-plans/{lp.id}/extracted-text",
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["extracted_text"] == "แผนการสอนเต็มรูปแบบ"
+        assert data["filename"] == "lesson.txt"
+        assert data["token_in"] == 100
+        assert data["token_out"] == 20
+
+    async def test_get_extracted_text_no_run_returns_none(
+        self, kru_client, auth_headers, sample_lesson_plan
+    ):
+        """V2.x: a lesson plan with no extraction run returns 200 with null text
+        (not 500), so the popup can show the empty state cleanly."""
+        response = await kru_client.get(
+            f"/api/v1/kru/lesson-plans/{sample_lesson_plan.id}/extracted-text",
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["extracted_text"] is None
+        assert data["filename"] is None
+
     async def test_list_includes_objective_and_assessment_counts(
         self, kru_client, auth_headers, sample_school_teacher, sample_academic_context, db_session
     ):
