@@ -11,7 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.user import User
 from app.models.extraction_run import ExtractionRun, ExtractionStatus, ProviderType, PluginType
 from app.models.document import Document
-from plugins.kru.models import School, Teacher, LessonPlan
+from plugins.kru.models import (
+    School, Teacher, LessonPlan,
+    AcademicContext, AcademicLevel, SubjectArea, Classroom,
+)
+from app.models.project import Project
 from app.utils.encryption import decrypt_api_key
 
 
@@ -249,3 +253,177 @@ async def _mark_extraction_failed(
             await db.commit()
     except Exception:
         pass
+
+
+# ── Classroom ↔ AcademicContext bridge (V2.x) ─────────────────────────────────
+# Classrooms are subject-agnostic structural rooms (UUID PK). Lesson plans and
+# many downstream tables require an `academic_context_id` (NOT NULL FK). When a
+# teacher opens a classroom-backed course card and uploads a lesson plan, we
+# auto-provision an AcademicContext + Project so the existing pipeline works
+# without a schema migration.
+
+def _unified_grade_to_academic(unified: int) -> Tuple[AcademicLevel, int]:
+    """Map a unified classroom grade_level (1-15 picker scale) to
+    (AcademicLevel, academic_contexts.grade_level).
+
+    Mirrors `frontend/lib/course-source.ts` `deriveClassroomGradeLabel`:
+      1-3   → kindergarten, gl = 1-3
+      4-9   → primary,      gl = unified - 3   (ป.2 = 5 → primary/2)
+      10-12 → lower_secondary, gl = unified - 6
+      13-15 → upper_secondary, gl = unified - 6
+    """
+    if unified <= 3:
+        return AcademicLevel.KINDERGARTEN, max(1, unified)
+    if unified <= 9:
+        return AcademicLevel.PRIMARY, unified - 3
+    if unified <= 12:
+        return AcademicLevel.LOWER_SECONDARY, unified - 6
+    return AcademicLevel.UPPER_SECONDARY, unified - 6
+
+
+async def _find_or_create_academic_context_for_classroom(
+    db: AsyncSession,
+    user: User,
+    classroom: "Classroom",
+) -> Tuple["AcademicContext", bool]:
+    """Find or auto-create an AcademicContext (+ Project) bound to a Classroom.
+
+    Matches on (owner_id, name, academic_level, grade_level, semester,
+    academic_year, is_active). Creates a Project mirroring
+    `create_academic_context` in `academic_context.py`.
+
+    Returns (context, created_bool).
+    """
+    school, _ = await _get_or_create_school_teacher(db, user)
+    academic_level, ctx_grade_level = _unified_grade_to_academic(classroom.grade_level or 4)
+
+    existing = (
+        await db.execute(
+            select(AcademicContext).where(
+                and_(
+                    AcademicContext.owner_id == user.id,
+                    AcademicContext.name == classroom.name,
+                    AcademicContext.academic_level == academic_level,
+                    AcademicContext.grade_level == ctx_grade_level,
+                    AcademicContext.semester == classroom.semester,
+                    AcademicContext.academic_year == classroom.academic_year,
+                    AcademicContext.is_active == True,
+                )
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        logger.info(
+            "[CLASSROOM→CTX] reused ctx=%s project=%s for classroom=%s",
+            existing.id, existing.project_id, classroom.id,
+        )
+        return existing, False
+
+    ctx = AcademicContext(
+        school_id=school.id,
+        owner_id=user.id,
+        name=classroom.name,
+        academic_level=academic_level,
+        subject_area=SubjectArea.MATHEMATICS,  # default; classrooms are subject-agnostic
+        grade_level=ctx_grade_level,
+        semester=classroom.semester,
+        academic_year=classroom.academic_year,
+        class_size=classroom.class_size,
+        curriculum_standards=[],
+        language_of_instruction="Thai",
+    )
+    db.add(ctx)
+    await db.flush()
+
+    project = Project(
+        name=f"KRU - {classroom.name}",
+        description=f"Project for classroom {classroom.name}",
+        owner_id=user.id,
+        plugin_type="kru",
+    )
+    db.add(project)
+    await db.flush()
+    ctx.project_id = project.id
+    await db.commit()
+    await db.refresh(ctx)
+
+    logger.info(
+        "[CLASSROOM→CTX] created ctx=%s project=%s for classroom=%s",
+        ctx.id, ctx.project_id, classroom.id,
+    )
+    return ctx, True
+
+
+async def _resolve_classroom_or_context(
+    db: AsyncSession,
+    user: User,
+    academic_context_id: Optional[str],
+    classroom_id: Optional[str] = None,
+) -> "AcademicContext":
+    """Resolve an `academic_context_id` that may actually be a Classroom id,
+    or an explicit `classroom_id`, to a real AcademicContext (find-or-create).
+
+    Used by `extract_kru` and `get_lesson_plans` so classroom-backed course
+    cards can drive the lesson-plan pipeline without a schema change.
+    """
+    # 1. Try as a real AcademicContext first.
+    if academic_context_id:
+        try:
+            ctx_uuid = uuid.UUID(academic_context_id)
+            ctx = (
+                await db.execute(
+                    select(AcademicContext).where(AcademicContext.id == ctx_uuid)
+                )
+            ).scalar_one_or_none()
+            if ctx:
+                return ctx
+        except ValueError:
+            pass  # not a UUID — fall through to classroom lookup
+
+        # 2. Try as a Classroom id (teacher-scoped).
+        try:
+            cls_uuid = uuid.UUID(academic_context_id)
+            classroom = (
+                await db.execute(
+                    select(Classroom).where(
+                        and_(
+                            Classroom.id == cls_uuid,
+                            Classroom.is_active == True,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if classroom:
+                ctx, _ = await _find_or_create_academic_context_for_classroom(
+                    db, user, classroom
+                )
+                return ctx
+        except ValueError:
+            pass
+
+    # 3. Explicit classroom_id.
+    if classroom_id:
+        try:
+            cls_uuid = uuid.UUID(classroom_id)
+            classroom = (
+                await db.execute(
+                    select(Classroom).where(
+                        and_(
+                            Classroom.id == cls_uuid,
+                            Classroom.is_active == True,
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if classroom:
+                ctx, _ = await _find_or_create_academic_context_for_classroom(
+                    db, user, classroom
+                )
+                return ctx
+        except ValueError:
+            pass
+
+    raise HTTPException(
+        status_code=404,
+        detail="Academic context not found and no matching classroom to bind",
+    )

@@ -144,6 +144,7 @@ async def _fetch_objective_and_assessment_counts(
 @router.get("/lesson-plans")
 async def get_lesson_plans(
     academic_context_id: Optional[str] = Query(None),
+    classroom_id: Optional[str] = Query(None),
     processing_status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
@@ -158,9 +159,24 @@ async def get_lesson_plans(
         )
     )
 
-    if academic_context_id:
+    # V2.x: `academic_context_id` may actually be a classroom id (when the
+    # course card is classroom-backed). Resolve to a real AcademicContext,
+    # auto-provisioning one if needed. Explicit `classroom_id` wins.
+    resolved_ctx_id: Optional[str] = None
+    if academic_context_id or classroom_id:
+        from ._shared import _resolve_classroom_or_context
         try:
-            q = q.where(LessonPlan.academic_context_id == uuid.UUID(academic_context_id))
+            ctx = await _resolve_classroom_or_context(
+                db, current_user, academic_context_id, classroom_id
+            )
+            resolved_ctx_id = str(ctx.id)
+        except HTTPException:
+            # If resolution fails, fall back to direct UUID match (legacy).
+            resolved_ctx_id = academic_context_id
+
+    if resolved_ctx_id:
+        try:
+            q = q.where(LessonPlan.academic_context_id == uuid.UUID(resolved_ctx_id))
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid academic_context_id")
 

@@ -93,6 +93,10 @@ interface Course {
   studentCount: number;
   projectId?: string;
   color: string;
+  /** Source table — "classrooms" or "academic_contexts". Classrooms need
+   * find-or-create resolution to an AcademicContext + Project before the
+   * lesson-plan pipeline can run. */
+  source?: "classrooms" | "academic_contexts";
 }
 
 interface LessonPlan {
@@ -593,7 +597,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       // fetcher (the plan list is the source of objective/assessment counts
       // used by the empty-race retry, so it must complete first). The
       // structured fetcher itself uses allSettled internally.
-      const planRes = await kruApi.getLessonPlans(courseId || undefined);
+      const planRes = await kruApi.getLessonPlans(courseAcademicContextId || courseId || undefined, course.source === "classrooms" ? course.id : undefined);
       const plans = (planRes as any)?.data?.items || [];
       const fetchedPlan = plans.find((p: any) => p.id === planId);
       if (fetchedPlan) {
@@ -717,6 +721,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   // `academic_contexts`.
   const [courseLoadError, setCourseLoadError] = useState<string | null>(null);
 
+  // V2.x: when the course card is classroom-backed, we resolve (find-or-create)
+  // an AcademicContext + Project so the lesson-plan pipeline can run. These
+  // hold the resolved ids; null until resolved (or not needed for academic_contexts).
+  const [courseAcademicContextId, setCourseAcademicContextId] = useState<string | null>(null);
+  const [courseProjectId, setCourseProjectId] = useState<string | null>(null);
+
   // Load current course from API
   useEffect(() => {
     async function load() {
@@ -734,9 +744,29 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             studentCount: found.class_size || 0,
             projectId: found.project_id || undefined,
             color: "#3b82f6",
+            source: found.source,
           };
           console.log("[ID-VALIDATION] workspace course loaded:", { id: loadedCourse.id, projectId: loadedCourse.projectId, source: found.source });
           setCourse(loadedCourse);
+
+          // V2.x: classroom-backed cards have no project/context — resolve now.
+          if (found.source === "classrooms") {
+            try {
+              const res = await kruApi.resolveClassroomAcademicContext(found.id);
+              const data = (res as any)?.data || {};
+              setCourseAcademicContextId(data.id || found.id);
+              setCourseProjectId(data.project_id || null);
+              console.log("[ID-VALIDATION] classroom→ctx resolved:", data);
+            } catch (err: any) {
+              console.error("[workspace] resolve classroom academic context failed:", err);
+              setCourseLoadError(
+                err?.response?.data?.detail || err?.message || "ไม่สามารถเตรียมบริบทวิชาเรียนสำหรับห้องเรียนนี้ได้"
+              );
+            }
+          } else {
+            setCourseAcademicContextId(found.id);
+            setCourseProjectId(found.project_id || null);
+          }
         } else {
           setCourseLoadError(
             `ไม่พบห้องเรียน (id: ${courseId}) ในระบบ — อาจถูกลบ หรือสร้างโดยผู้ใช้อื่น`
@@ -891,7 +921,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       setLoadingWorkspace(true);
       try {
         // Fetch lesson plans
-        const lpRes = await kruApi.getLessonPlans(courseId || undefined);
+        const lpRes = await kruApi.getLessonPlans(courseAcademicContextId || courseId || undefined, course.source === "classrooms" ? course.id : undefined);
         const lpItems = (lpRes as any)?.data?.items || [];
         if (!cancelled) {
           setLessonPlansRaw(lpItems);
@@ -968,7 +998,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   const refreshLessonPlans = useCallback(async () => {
     try {
-      const lpRes = await kruApi.getLessonPlans(courseId || undefined);
+      const lpRes = await kruApi.getLessonPlans(courseAcademicContextId || courseId || undefined, course.source === "classrooms" ? course.id : undefined);
       const lpItems = (lpRes as any)?.data?.items || [];
       setLessonPlansRaw(lpItems);
       setLessonPlans(lpItems.map((lp: any) => ({
@@ -1429,13 +1459,17 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
         ? (parseInt(previewGrade.replace(/[^0-9]/g, "")) >= 4 ? "upper_secondary" : "lower_secondary")
         : gradeInfo.academic_level;
 
-      // 1. Use current course ID directly
-      const academicContextId = courseId;
+      // 1. Use resolved academic context id (find-or-create for classrooms,
+      //    direct id for academic_contexts). Fall back to courseId if not yet
+      //    resolved (e.g. race during initial load).
+      const academicContextId = courseAcademicContextId || courseId;
       if (!academicContextId) throw new Error("ไม่พบ course ที่เปิดอยู่");
 
-      // 2. Use the course's dedicated project
-      const projectId = course.projectId;
-      console.log("[ID-VALIDATION] upload lesson plan projectId=", projectId);
+      // 2. Use the resolved project id (classrooms get one via find-or-create;
+      //    academic_contexts already have one). Throw only if neither path
+      //    produced a project id.
+      const projectId = courseProjectId || course.projectId;
+      console.log("[ID-VALIDATION] upload lesson plan projectId=", projectId, "academicContextId=", academicContextId);
       if (!projectId) {
         throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
@@ -1460,9 +1494,12 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       //    No pre_scanned_* / obec_* payload → backend runs the full pipeline
       //    (metadata + objectives + assessments + details) once. OBEC
       //    alignment and title are reviewed/edited in LpHitlPopup.
+      //    V2.x: pass classroom_id so the backend can resolve (find-or-create)
+      //    the AcademicContext for classroom-backed cards.
       const extractRes = await kruApi.extractLessonPlan({
         document_id: documentId,
         academic_context_id: academicContextId,
+        classroom_id: course.source === "classrooms" ? course.id : undefined,
         lesson_title: finalPlanName,
         subject_area: course.subject,
         academic_level: academicLevel,

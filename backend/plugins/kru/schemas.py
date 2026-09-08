@@ -687,6 +687,9 @@ def validate_assessment_item(item: Dict[str, Any]) -> Tuple[bool, List[str]]:
 class ExtractRequest(BaseModel):
     document_id: str
     academic_context_id: str
+    # V2.x: classroom-backed course cards pass their classroom id here; the
+    # backend resolves it to (or auto-provisions) an AcademicContext.
+    classroom_id: Optional[str] = None
     lesson_title: Optional[str] = None
     subject_area: Optional[str] = SubjectArea.MATHEMATICS.value
     academic_level: Optional[str] = AcademicLevel.PRIMARY.value

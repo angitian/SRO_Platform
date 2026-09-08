@@ -402,6 +402,7 @@ export const kruApi = {
   extractLessonPlan: (payload: {
     document_id: string;
     academic_context_id: string;
+    classroom_id?: string;
     lesson_title?: string;
     subject_area?: string;
     academic_level?: string;
@@ -538,11 +539,18 @@ export const kruApi = {
   deleteClassroom: (id: string) =>
     postgresApi.delete(`kru/classrooms/${id}`),
 
+  // V2.x: find-or-create AcademicContext (+ Project) bound to a Classroom.
+  // Used by the workspace when a classroom-backed course card is opened so
+  // lesson-plan upload (which requires academic_context_id + project) works.
+  resolveClassroomAcademicContext: (classroomId: string) =>
+    postgresApi.post(`kru/classrooms/${classroomId}/academic-context`),
+
   // ── Lesson plans ──
-  getLessonPlans: (academicContextId?: string) =>
+  getLessonPlans: (academicContextId?: string, classroomId?: string) =>
     postgresApi.get('kru/lesson-plans', {
       params: {
         ...(academicContextId ? { academic_context_id: academicContextId } : {}),
+        ...(classroomId ? { classroom_id: classroomId } : {}),
         _t: Date.now(),
       },
       headers: { 'X-Cache': 'false' },

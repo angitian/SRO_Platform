@@ -16,7 +16,11 @@ from plugins.kru.models import Classroom, Student, Teacher
 from plugins.kru.schemas import ClassroomCreate, ClassroomUpdate, BulkStudentCreate, StudentUpdate
 from app.api.dependencies.rbac import _inject_user_context
 
-from ._shared import _get_or_create_school_teacher, _get_or_create_teacher
+from ._shared import (
+    _get_or_create_school_teacher,
+    _get_or_create_teacher,
+    _find_or_create_academic_context_for_classroom,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -225,6 +229,53 @@ async def delete_classroom(
     classroom.is_active = False
     classroom.updated_at = datetime.now(timezone.utc)
     await db.commit()
+
+
+@router.post("/classrooms/{classroom_id}/academic-context")
+async def resolve_classroom_academic_context(
+    classroom_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+) -> Dict[str, Any]:
+    """Find-or-create an AcademicContext (+ Project) bound to a Classroom.
+
+    Used by the workspace when a classroom-backed course card is opened so
+    that lesson-plan upload (which requires `academic_context_id` + a project)
+    works without a schema migration.
+    """
+    try:
+        cid = uuid.UUID(classroom_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid classroom_id")
+
+    teacher = (
+        await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
+    ).scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher profile not found")
+
+    classroom = (
+        await db.execute(
+            select(Classroom).where(
+                and_(
+                    Classroom.id == cid,
+                    Classroom.teacher_id == teacher.id,
+                    Classroom.is_active == True,
+                )
+            )
+        )
+    ).scalar_one_or_none()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+
+    ctx, created = await _find_or_create_academic_context_for_classroom(
+        db, current_user, classroom
+    )
+    return {
+        "id": str(ctx.id),
+        "project_id": str(ctx.project_id) if ctx.project_id else None,
+        "created": created,
+    }
 
 
 # ── Student endpoints ─────────────────────────────────────────────────────────

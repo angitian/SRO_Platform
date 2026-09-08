@@ -40,6 +40,9 @@ interface Course {
   scores: number;
   projectId?: string;
   color: string;
+  /** Source table — "classrooms" or "academic_contexts". Drives which CRUD
+   * endpoint the card routes to (deleteClassroom vs deleteAcademicContext). */
+  source?: "classrooms" | "academic_contexts";
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -52,10 +55,25 @@ const gradeLabel = (gl: number | null, al: string | null): string => {
   return `ป.${gl}`;
 };
 
+// V2.x: inverse of `course-source.ts` `deriveClassroomGradeLabel` — converts a
+// Thai grade label (อ.1-3, ป.1-6, ม.1-6) back to the unified classroom grade_level
+// (1-15) used by `classrooms.grade_level`. Used when editing a classroom card.
+const gradeLabelToUnified = (label: string): number => {
+  const m = label.match(/^([อปม])\.(\d+)$/);
+  if (!m || m[1] === undefined || m[2] === undefined) return 4;
+  const tier = m[1];
+  const n = parseInt(m[2], 10);
+  if (tier === "อ") return Math.min(3, Math.max(1, n));
+  if (tier === "ป") return Math.min(9, Math.max(4, n + 3));
+  return Math.min(15, Math.max(10, n + 9));
+};
+
 // P16-audit (C2.4): Map a UnifiedCourse (from classrooms or academic_contexts)
 // to the Course shape used by this page. Counts (plans/exams/scores) are only
 // present in academic_contexts — classrooms items will show 0, which is
 // accurate since those counts come from a different table.
+// V2.x: classroom cards use real `student_count` (backend aggregate) instead
+// of `class_size` (capacity), per "แสดงจำนวนจริงเท่านั้น".
 const COURSE_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4"];
 function mapUnifiedCourse(item: UnifiedCourse, idx: number): Course {
   const raw = item.raw || {};
@@ -66,7 +84,7 @@ function mapUnifiedCourse(item: UnifiedCourse, idx: number): Course {
     grade: item.grade_label || gradeLabel(item.grade_level, item.academic_level || null),
     year: item.academic_year || THIS_YEAR_BE,
     semester: item.semester || "1",
-    studentCount: item.class_size || 0,
+    studentCount: item.student_count ?? item.class_size ?? 0,
     plans: raw.lesson_plans_count || 0,
     verifiedPlans: raw.verified_lesson_plans_count || 0,
     exams: raw.assessments_count || 0,
@@ -74,6 +92,7 @@ function mapUnifiedCourse(item: UnifiedCourse, idx: number): Course {
     scores: raw.student_performances_count || 0,
     projectId: item.project_id,
     color: COURSE_COLORS[idx % COURSE_COLORS.length] ?? "#3b82f6",
+    source: item.source,
   };
 }
 
@@ -108,7 +127,16 @@ export default function CourseLibraryPage() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({
+  const [editForm, setEditForm] = useState<{
+    id: string;
+    name: string;
+    subject: string;
+    grade: string;
+    year: string;
+    semester: string;
+    studentCount: number;
+    source?: "classrooms" | "academic_contexts";
+  }>({
     id: "",
     name: "",
     subject: "mathematics",
@@ -191,6 +219,7 @@ export default function CourseLibraryPage() {
       year: course.year,
       semester: course.semester,
       studentCount: course.studentCount,
+      source: course.source,
     });
     setEditError(null);
     setShowEditModal(true);
@@ -205,15 +234,28 @@ export default function CourseLibraryPage() {
     setEditing(true);
     try {
       const gradeInfo = GRADE_MAP[editForm.grade] ?? { academic_level: "lower_secondary", grade_level: 7 };
-      await kruApi.updateAcademicContext(editForm.id, {
-        name: editForm.name,
-        academic_level: gradeInfo.academic_level,
-        subject_area: editForm.subject,
-        grade_level: gradeInfo.grade_level,
-        semester: editForm.semester,
-        academic_year: editForm.year,
-        class_size: editForm.studentCount,
-      });
+      // V2.x: route to the correct table endpoint by source. Classrooms use
+      // the unified grade scale (1-15) and are subject-agnostic.
+      if (editForm.source === "classrooms") {
+        const unifiedLevel = gradeLabelToUnified(editForm.grade);
+        await kruApi.updateClassroom(editForm.id, {
+          name: editForm.name,
+          grade_level: unifiedLevel,
+          semester: editForm.semester,
+          academic_year: editForm.year,
+          class_size: editForm.studentCount,
+        });
+      } else {
+        await kruApi.updateAcademicContext(editForm.id, {
+          name: editForm.name,
+          academic_level: gradeInfo.academic_level,
+          subject_area: editForm.subject,
+          grade_level: gradeInfo.grade_level,
+          semester: editForm.semester,
+          academic_year: editForm.year,
+          class_size: editForm.studentCount,
+        });
+      }
       // Refetch — classrooms first, academic_contexts fallback
       const items = await loadCoursesWithFallback();
       const mapped: Course[] = items.map((item, idx) => mapUnifiedCourse(item, idx));
@@ -235,7 +277,13 @@ export default function CourseLibraryPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await kruApi.deleteAcademicContext(deleteTarget.id);
+      // V2.x: route to the correct table endpoint by source. Classroom cards
+      // were previously calling deleteAcademicContext(classroom_id) → 404.
+      if (deleteTarget.source === "classrooms") {
+        await kruApi.deleteClassroom(deleteTarget.id);
+      } else {
+        await kruApi.deleteAcademicContext(deleteTarget.id);
+      }
       setCourses((prev) => prev.filter((c) => c.id !== deleteTarget.id));
       setShowDeleteConfirm(false);
       setDeleteTarget(null);
@@ -326,7 +374,7 @@ export default function CourseLibraryPage() {
                           className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0 shadow-sm border border-black/5"
                           style={{ backgroundColor: `${course.color}25` }}
                         >
-                          {SUBJECT_ICON[course.subject] || "📚"}
+                          {course.source === "classrooms" ? "🏫" : (SUBJECT_ICON[course.subject] || "📚")}
                         </div>
                         <div className="min-w-0 flex-1">
                           <h3 className="font-bold text-slate-800 group-hover:text-blue-600 transition-colors text-base leading-tight" title={course.name}>
@@ -357,7 +405,8 @@ export default function CourseLibraryPage() {
                     {/* Second Row: Subject Info and Status Badge */}
                     <div className="flex items-center justify-between gap-2 mt-3 flex-wrap">
                       <p className="text-xs text-slate-700 font-semibold">
-                        {SUBJECT_TH[course.subject]} · {course.grade}
+                        {/* V2.x: classroom cards are subject-agnostic — show "ห้องเรียน" instead of a subject. */}
+                        {course.source === "classrooms" ? "ห้องเรียน" : (SUBJECT_TH[course.subject] || course.subject)} · {course.grade}
                       </p>
                       
                       <Badge className={`text-xs font-semibold px-2 py-0.5 rounded-full border flex items-center gap-1 shadow-sm ${status.bg} ${status.color}`}>
@@ -582,18 +631,28 @@ export default function CourseLibraryPage() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-medium text-muted-foreground mb-1 block">กลุ่มสาระ</label>
-                    <select
-                      value={editForm.subject}
-                      onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
-                      className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400"
-                    >
-                      {Object.entries(SUBJECT_TH).map(([key, value]) => (
-                        <option key={key} value={key}>{value}</option>
-                      ))}
-                    </select>
-                  </div>
+                  {/* V2.x: classrooms are subject-agnostic — hide subject select for classroom cards. */}
+                  {editForm.source === "classrooms" ? (
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground mb-1 block">ประเภท</label>
+                      <div className="w-full border border-input bg-muted/40 text-muted-foreground rounded-lg px-3 py-2 text-sm">
+                        ห้องเรียน (ไม่ผูกสาระ)
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground mb-1 block">กลุ่มสาระ</label>
+                      <select
+                        value={editForm.subject}
+                        onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
+                        className="w-full border border-input bg-background text-foreground rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-400"
+                      >
+                        {Object.entries(SUBJECT_TH).map(([key, value]) => (
+                          <option key={key} value={key}>{value}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label className="text-xs font-medium text-muted-foreground mb-1 block">ชั้น</label>
                     <select

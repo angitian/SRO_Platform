@@ -88,6 +88,10 @@ export function useWorkspaceData(courseId: string | null) {
   const [lessonPlansError, setLessonPlansError] = useState<string | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
 
+  // V2.x: when the course card is classroom-backed, we resolve (find-or-create)
+  // an AcademicContext so lesson-plan fetches/upload work without a schema change.
+  const [courseAcademicContextId, setCourseAcademicContextId] = useState<string | null>(null);
+
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const isPollingRef = useRef(false);
 
@@ -114,7 +118,9 @@ export function useWorkspaceData(courseId: string | null) {
     if (!courseId) return;
     setLessonPlansError(null);
     try {
-      const lpRes = await kruApi.getLessonPlans(courseId);
+      // V2.x: prefer the resolved academic context id (find-or-create for
+      // classrooms); fall back to courseId for academic_contexts.
+      const lpRes = await kruApi.getLessonPlans(courseAcademicContextId || courseId);
       const lpItems = (lpRes as any)?.data?.items || [];
       setLessonPlansRaw(lpItems);
       setLessonPlans(lpItems.map((lp: any) => ({
@@ -129,7 +135,7 @@ export function useWorkspaceData(courseId: string | null) {
         err?.response?.data?.detail || err?.message || "โหลดแผนการสอนไม่สำเร็จ"
       );
     }
-  }, [courseId]);
+  }, [courseId, courseAcademicContextId]);
 
   const refreshDocuments = useCallback(async () => {
     if (!course.projectId) return;
@@ -245,6 +251,21 @@ export function useWorkspaceData(courseId: string | null) {
             projectId: found.project_id || undefined,
             color: "#3b82f6",
           });
+          // V2.x: classroom-backed cards need find-or-create resolution to
+          // an AcademicContext so lesson-plan fetches/upload work.
+          if (found.source === "classrooms") {
+            try {
+              const res = await kruApi.resolveClassroomAcademicContext(found.id);
+              setCourseAcademicContextId((res as any)?.data?.id || found.id);
+            } catch (err: any) {
+              console.error("[useWorkspaceData] resolve classroom academic context failed:", err);
+              setCourseLoadError(
+                err?.response?.data?.detail || err?.message || "ไม่สามารถเตรียมบริบทวิชาเรียนสำหรับห้องเรียนนี้ได้"
+              );
+            }
+          } else {
+            setCourseAcademicContextId(found.id);
+          }
         } else {
           setCourseLoadError(
             `ไม่พบห้องเรียน (id: ${courseId}) — อาจถูกลบ หรือสร้างโดยผู้ใช้อื่น`

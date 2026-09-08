@@ -21,6 +21,7 @@ from plugins.kru.schemas import ExtractRequest
 from ._shared import (
     _get_or_create_school_teacher,
     _resolve_extraction_run_config,
+    _resolve_classroom_or_context,
 )
 from ._extraction_pipeline import _run_kru_background
 from ._extraction_endpoints import router as _scan_router
@@ -186,17 +187,12 @@ async def extract_kru(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    try:
-        ctx_uuid = uuid.UUID(request.academic_context_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid academic_context_id format")
-
-    ctx_res = await db.execute(
-        select(AcademicContext).where(AcademicContext.id == ctx_uuid)
+    # V2.x: `academic_context_id` may actually be a classroom id (when the
+    # course card is classroom-backed). Resolve to a real AcademicContext,
+    # auto-provisioning one if needed. Explicit `classroom_id` wins.
+    ctx = await _resolve_classroom_or_context(
+        db, current_user, request.academic_context_id, request.classroom_id
     )
-    ctx = ctx_res.scalar_one_or_none()
-    if not ctx:
-        raise HTTPException(status_code=404, detail="Academic context not found")
 
     try:
         school, teacher = await _get_or_create_school_teacher(db, current_user)
