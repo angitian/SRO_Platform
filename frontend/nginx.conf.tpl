@@ -16,6 +16,10 @@ http {
         keepalive 64;
     }
 
+    # V2.x: allow lesson-plan / exam PDF uploads larger than the default 1MB.
+    # Applies globally to /api/ proxy and frontend routes.
+    client_max_body_size 20m;
+
     # Rate limiting
     limit_req_zone $binary_remote_addr zone=api_limit:10m rate=10r/s;
     limit_req_zone $binary_remote_addr zone=ai_limit:10m rate=2r/s;

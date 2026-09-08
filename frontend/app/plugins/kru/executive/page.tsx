@@ -105,7 +105,7 @@ export default function ExecutiveDashboardPage() {
         }
         if (newStats.totalStudents === 0) {
           newStats.totalStudents = items.reduce(
-            (sum: number, c: any) => sum + (c.class_size || 0), 0
+            (sum: number, c: any) => sum + (c.student_count ?? c.class_size ?? 0), 0
           );
         }
       }

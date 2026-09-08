@@ -247,7 +247,7 @@ export function useWorkspaceData(courseId: string | null) {
             grade: found.grade_label || "ป.1",
             year: found.academic_year || "2567",
             semester: found.semester || "1",
-            studentCount: found.class_size || 0,
+            studentCount: found.student_count ?? found.class_size ?? 0,
             projectId: found.project_id || undefined,
             color: "#3b82f6",
           });

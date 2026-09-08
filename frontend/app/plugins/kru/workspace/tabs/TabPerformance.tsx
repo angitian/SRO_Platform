@@ -339,7 +339,7 @@ export function TabPerformance(props: TabPerformanceProps) {
                 <option value="">-- เลือกห้องเรียน --</option>
                 {classroomList.map((cls) => (
                   <option key={cls.id} value={cls.id}>
-                    {cls.name} ({cls.class_size || 0} คน)
+                    {cls.name} ({cls.student_count ?? cls.class_size ?? 0} คน)
                   </option>
                 ))}
               </select>
@@ -594,7 +594,7 @@ export function TabPerformance(props: TabPerformanceProps) {
                     const md = grp.medium || { count: 0, pct: 0 };
                     const lo = grp.low || { count: 0, pct: 0 };
                     const cls = classroomList.find((c) => c.id === rc.classroom_id);
-                    const size = cls?.class_size || 0;
+                    const size = cls?.student_count ?? cls?.class_size ?? 0;
                     const incomplete = size > 0 && (rc.saved_count || 0) < size;
                     const dateStr = rc.exam_date
                       ? new Date(rc.exam_date).toLocaleDateString("th-TH", { day: "2-digit", month: "short", year: "numeric" })

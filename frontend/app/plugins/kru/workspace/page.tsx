@@ -741,7 +741,7 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
             grade: found.grade_label || "ป.1",
             year: found.academic_year || "2567",
             semester: found.semester || "1",
-            studentCount: found.class_size || 0,
+            studentCount: found.student_count ?? found.class_size ?? 0,
             projectId: found.project_id || undefined,
             color: "#3b82f6",
             source: found.source,
@@ -1517,7 +1517,15 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       // Auto-clear success message after 3 seconds
       setTimeout(() => setUploadSuccess(null), 3000);
     } catch (err: any) {
-      setUploadError(err?.response?.data?.detail || err.message || "เกิดข้อผิดพลาด");
+      // V2.x: translate axios timeout into a friendly Thai message instead of
+      // the raw "timeout of 15000ms exceeded" string.
+      const isTimeout = err?.code === "ECONNABORTED" || /timeout/i.test(String(err?.message || ""));
+      setUploadError(
+        err?.response?.data?.detail
+        || (isTimeout ? "การอัพโหลดใช้เวลานานเกินไป — ลองอีกครั้ง หรือตรวจไฟล์ขนาดใหญ่เกินไป" : null)
+        || err?.message
+        || "เกิดข้อผิดพลาด"
+      );
     } finally {
       setUploading(false);
     }

@@ -201,7 +201,7 @@ export default function StudentClassroomPickerPage() {
             : (item.grade ? item.grade : "ม.1"),
           year: item.academic_year || THIS_YEAR_BE,
           semester: item.semester || "1",
-          studentCount: item.class_size || 0,
+          studentCount: item.student_count ?? item.class_size ?? 0,
           color: colors[idx % colors.length] || "#3b82f6",
           source: itemSource,
         }));
@@ -477,7 +477,7 @@ export default function StudentClassroomPickerPage() {
         grade: LEVEL_TO_GRADE[item.grade_level] || "ม.1",
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
-        studentCount: item.class_size || 0,
+        studentCount: item.student_count ?? item.class_size ?? 0,
         color: colors[idx % colors.length],
         source: "classroom" as const,
       }));
@@ -549,7 +549,7 @@ export default function StudentClassroomPickerPage() {
         grade: LEVEL_TO_GRADE[item.grade_level] || "ม.1",
         year: item.academic_year || THIS_YEAR_BE,
         semester: item.semester || "1",
-        studentCount: item.class_size || 0,
+        studentCount: item.student_count ?? item.class_size ?? 0,
         color: colors[idx % colors.length] || "#3b82f6",
         source: "classroom" as const,
       }));

@@ -421,11 +421,20 @@ export const kruApi = {
     unit_number?: number;
     lesson_number?: number;
   }) =>
-    postgresApi.post('kru/extract', payload),
+    postgresApi.post('kru/extract', payload, {
+      // V2.x: extraction request goes through the proxy chain and can exceed
+      // the default 15s postgresApi timeout for large documents. Match the
+      // generous timeout used by other AI-heavy endpoints (generateAINarrative
+      // uses 90s; we use 120s to be safe for big lesson-plan PDFs).
+      timeout: 120000,
+    }),
 
   // ── Document upload ──
   uploadDocument: (formData: FormData) =>
     postgresApi.post('documents/upload', formData, {
+      // V2.x: file transfer through browser → nginx → Next.js → backend can
+      // exceed the default 15s timeout for larger lesson-plan/exam PDFs.
+      timeout: 120000,
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
 

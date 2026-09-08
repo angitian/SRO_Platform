@@ -138,7 +138,7 @@ function StudentsStandalonePageContent() {
               : "ม.1",
             year: found.academic_year || THIS_YEAR_BE,
             semester: found.semester || "1",
-            studentCount: found.class_size || 0,
+            studentCount: found.student_count ?? found.class_size ?? 0,
             color: "#3b82f6",
           });
         } else {
