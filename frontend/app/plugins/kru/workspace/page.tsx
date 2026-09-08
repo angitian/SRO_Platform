@@ -735,8 +735,21 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
   useEffect(() => {
     async function load() {
       setCourseLoadError(null);
+      // No course selected (e.g. user landed on /workspace with no ?course=
+      // param, or a pending-task link had no resolvable id). Show a clear
+      // "please pick a course" message instead of the misleading
+      // "ไม่พบห้องเรียน (id: )" error which implies the course was deleted.
+      if (!courseId) {
+        setCourse({
+          id: "", name: "", subject: "", grade: "", year: "", semester: "", studentCount: 0, color: "#3b82f6",
+        });
+        setCourseAcademicContextId(null);
+        setCourseProjectId(null);
+        setCourseLoadError("ยังไม่ได้เลือกวิชาเรียน — กรุณาเลือกวิชาจากหน้าจัดการวิชา");
+        return;
+      }
       try {
-        const found = courseId ? await loadCourseByIdWithFallback(courseId) : null;
+        const found = await loadCourseByIdWithFallback(courseId);
         if (found) {
           const loadedCourse = {
             id: found.id,
@@ -2388,8 +2401,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
           <div className="mb-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-3 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
             <div className="flex-1 text-sm text-amber-800 dark:text-amber-300">
-              <p className="font-medium">โหลดข้อมูลห้องเรียนไม่สำเร็จ</p>
+              <p className="font-medium">
+                {courseId ? "โหลดข้อมูลห้องเรียนไม่สำเร็จ" : "ยังไม่ได้เลือกวิชาเรียน"}
+              </p>
               <p className="text-xs mt-0.5">{courseLoadError}</p>
+              {!courseId && (
+                <a
+                  href="/plugins/kru/courses"
+                  className="inline-block mt-2 text-xs font-medium px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors"
+                >
+                  ไปยังหน้าจัดการวิชา
+                </a>
+              )}
             </div>
           </div>
         )}

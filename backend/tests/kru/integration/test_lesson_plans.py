@@ -394,3 +394,63 @@ class TestLessonPlans:
         assert full_item["assessment_count"] == 2  # exam-source excluded
         assert empty_item["objective_count"] == 0
         assert empty_item["assessment_count"] == 0
+
+    async def test_list_lesson_plan_serializes_academic_context_id(
+        self, kru_client, auth_headers, sample_lesson_plan, sample_academic_context
+    ):
+        """V2.x regression: GET /lesson-plans must serialize academic_context_id
+        as a real UUID string (not the Python repr "None"). PendingTasks builds
+        `?course=<academic_context_id>` links from this field; a truthy "None"
+        string would produce a broken `?course=None` workspace link."""
+        response = await kru_client.get("/api/v1/kru/lesson-plans", headers=auth_headers)
+        assert response.status_code == 200
+        items = response.json()["items"]
+        item = next(i for i in items if i["id"] == str(sample_lesson_plan.id))
+        assert item["academic_context_id"] == str(sample_academic_context.id)
+        # Guard against the Python repr "None" leaking into the API response.
+        assert item["academic_context_id"] != "None"
+
+    async def test_assessment_items_include_academic_context_id(
+        self, kru_client, auth_headers, sample_school_teacher, sample_academic_context, db_session
+    ):
+        """V2.x regression: GET /assessment-items must include
+        academic_context_id (resolved via the parent LessonPlan) so PendingTasks
+        can build a working `?course=` workspace link for pending exam items.
+        AssessmentItem has no academic_context_id column of its own."""
+        teacher = sample_school_teacher["teacher"]
+
+        lp = LessonPlan(
+            school_id=sample_school_teacher["school"].id,
+            teacher_id=teacher.id,
+            academic_context_id=sample_academic_context.id,
+            title="Plan With Exam Items",
+            subject_area="mathematics",
+            academic_level="primary",
+            duration_minutes=50,
+            processing_status="completed",
+        )
+        db_session.add(lp)
+        await db_session.flush()
+
+        item = AssessmentItem(
+            lesson_plan_id=lp.id,
+            teacher_id=teacher.id,
+            title="Exam Question 1",
+            description="An exam item",
+            assessment_type=AssessmentType.SUMMATIVE,
+            max_points=5.0,
+            position_in_lesson=1,
+            source_type="exam",
+        )
+        db_session.add(item)
+        await db_session.commit()
+
+        response = await kru_client.get("/api/v1/kru/assessment-items", headers=auth_headers)
+        assert response.status_code == 200
+        data = response.json()
+        items = data["items"] if isinstance(data, dict) and "items" in data else data
+        matched = next((i for i in items if i["id"] == str(item.id)), None)
+        assert matched is not None
+        assert matched["academic_context_id"] == str(sample_academic_context.id)
+        # Guard against the Python repr "None" leaking into the API response.
+        assert matched["academic_context_id"] != "None"

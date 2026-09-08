@@ -357,6 +357,12 @@ async def get_assessment_items(
         {
             "id": str(a.id),
             "lesson_plan_id": str(a.lesson_plan_id) if a.lesson_plan_id else None,
+            # academic_context_id is not a column on AssessmentItem; it lives
+            # on the parent LessonPlan. We batch-resolve it below so consumers
+            # (e.g. PendingTasks workspace links) can navigate to the course
+            # without an extra round-trip. None when the item has no lesson
+            # plan or the lesson plan has no academic_context_id.
+            "academic_context_id": None,
             "learning_objective_id": str(a.learning_objective_id) if a.learning_objective_id else None,
             "title": a.title,
             "description": a.description,
@@ -397,6 +403,30 @@ async def get_assessment_items(
         }
         for a in items_db
     ]
+
+    # Batch-resolve academic_context_id for each item via its LessonPlan.
+    # AssessmentItem has no academic_context_id column; the course context
+    # lives on LessonPlan. Without this, PendingTasks cannot build a working
+    # `?course=` link for pending exam items.
+    lp_ids_for_ctx = {
+        uuid.UUID(it["lesson_plan_id"])
+        for it in items
+        if it.get("lesson_plan_id")
+    }
+    if lp_ids_for_ctx:
+        ctx_res = await db.execute(
+            select(LessonPlan.id, LessonPlan.academic_context_id).where(
+                LessonPlan.id.in_(lp_ids_for_ctx)
+            )
+        )
+        ctx_map: Dict[str, Optional[str]] = {
+            str(lp_id): (str(ac_ctx) if ac_ctx else None)
+            for lp_id, ac_ctx in ctx_res.all()
+        }
+        for it in items:
+            lp_id = it.get("lesson_plan_id")
+            if lp_id and lp_id in ctx_map:
+                it["academic_context_id"] = ctx_map[lp_id]
 
     # P13-followup: backfill images for legacy items extracted before this
     # change. Walk the most recent ExamBatch for the document and merge

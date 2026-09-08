@@ -216,7 +216,7 @@ async def get_lesson_plans(
             "processing_status": p.processing_status,
             "extraction_confidence": p.extraction_confidence,
             "sro_extracted_at": p.sro_extracted_at.isoformat() if p.sro_extracted_at else None,
-            "academic_context_id": str(p.academic_context_id),
+            "academic_context_id": str(p.academic_context_id) if p.academic_context_id else None,
             "unit_number": p.unit_number,
             "unit_title": p.unit_title,
             "lesson_number": p.lesson_number,

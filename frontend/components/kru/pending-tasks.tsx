@@ -44,18 +44,27 @@ export function PendingTasks({ maxItems = 8 }: PendingTasksProps) {
       const collected: PendingItem[] = [];
 
       // 1. Pending lesson plans (status = pending or needs_review)
+      // Skip plans with no resolvable academic_context_id — otherwise the link
+      // becomes `?course=` (empty) and the workspace shows a misleading
+      // "ไม่พบห้องเรียน (id: )" error. Backend serializes null as the string
+      // "None", so guard against both empty string and "None".
       try {
         const lpRes = await kruApi.getLessonPlans();
         const lpItems = (lpRes as any)?.data?.items || (lpRes as any)?.data || [];
         for (const lp of lpItems) {
           const status = (lp.status || "").toLowerCase();
-          if (status === "pending" || status === "needs_review" || status === "processing" || status === "uploaded") {
+          const ctxId = lp.academic_context_id;
+          const hasCtx = ctxId && ctxId !== "None" && ctxId !== "null";
+          if (
+            (status === "pending" || status === "needs_review" || status === "processing" || status === "uploaded") &&
+            hasCtx
+          ) {
             collected.push({
               id: lp.id,
               type: "lesson-plan",
               label: lp.title || `แผนการสอน ${lp.lesson_number || ""}`.trim() || "แผนการสอน (ไม่มีชื่อ)",
               context: lp.academic_context_name || lp.subject_area || "—",
-              href: `/plugins/kru/workspace?course=${lp.academic_context_id || ""}&tab=lesson-plan`,
+              href: `/plugins/kru/workspace?course=${ctxId}&tab=lesson-plan`,
               status,
               priority: status === "processing" ? "medium" : "high",
             });
@@ -66,13 +75,18 @@ export function PendingTasks({ maxItems = 8 }: PendingTasksProps) {
       }
 
       // 2. Pending assessment items / exams (status = pending or needs_review)
+      // Skip items with no academic_context_id — otherwise the link becomes
+      // `?course=` (empty) and the workspace shows a misleading
+      // "ไม่พบห้องเรียน (id: )" error.
       try {
         const assessRes = await kruApi.getAssessmentItems();
         const assessItems = (assessRes as any)?.data?.items || (assessRes as any)?.data || [];
         const seenBatch = new Set<string>();
         for (const a of assessItems) {
           const status = (a.status || a.review_status || "").toLowerCase();
-          if (status === "pending" || status === "needs_review") {
+          const ctxId = a.academic_context_id;
+          const hasCtx = ctxId && ctxId !== "None" && ctxId !== "null";
+          if ((status === "pending" || status === "needs_review") && hasCtx) {
             const batchKey = a.batch_id || a.id;
             if (seenBatch.has(batchKey)) continue;
             seenBatch.add(batchKey);
@@ -81,7 +95,7 @@ export function PendingTasks({ maxItems = 8 }: PendingTasksProps) {
               type: "exam",
               label: a.title || `ข้อสอบ ${a.item_number || ""}`.trim() || "ข้อสอบ (ไม่มีชื่อ)",
               context: a.academic_context_name || "—",
-              href: `/plugins/kru/workspace?course=${a.academic_context_id || ""}&tab=assessment`,
+              href: `/plugins/kru/workspace?course=${ctxId}&tab=assessment`,
               status,
               priority: "high",
             });
@@ -118,18 +132,37 @@ export function PendingTasks({ maxItems = 8 }: PendingTasksProps) {
       }
 
       // 4. Pending consent confirmations (documents without consent decision)
+      // TeacherConsent rows are audit-trail records (CONSENT_FOR_MODEL_TRAINING,
+      // etc.) and the /teacher-consents endpoint returns no academic_context_id
+      // or course_name. A consent with no classroom_token and no
+      // academic_context_id cannot resolve to a workspace course — emitting a
+      // link here would produce `?course=` (empty) and the workspace would show
+      // a misleading "ไม่พบห้องเรียน (id: )" error. Skip such rows; global
+      // consents are not classroom-scoped work items.
       try {
         const consentRes = await postgresApi.get("/teacher-consents", {
           params: { status: "pending" },
         });
         const consentItems = (consentRes as any)?.data?.items || (consentRes as any)?.data || [];
         for (const c of consentItems) {
+          const ctxId = c.academic_context_id;
+          const token = c.classroom_token;
+          // Prefer academic_context_id; fall back to classroom_token only when
+          // it looks like a UUID (classroom ids are UUIDs). Empty/non-UUID
+          // tokens cannot be used as ?course=.
+          const courseRef =
+            ctxId && ctxId !== "None" && ctxId !== "null"
+              ? ctxId
+              : token && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)
+                ? token
+                : null;
+          if (!courseRef) continue;
           collected.push({
             id: c.id,
             type: "consent",
             label: `ยืนยัน PDPA consent: ${c.document_title || c.dataset_name || "เอกสาร"}`,
             context: c.course_name || "—",
-            href: `/plugins/kru/workspace?course=${c.academic_context_id || ""}`,
+            href: `/plugins/kru/workspace?course=${courseRef}`,
             status: "pending",
             priority: "low",
           });
