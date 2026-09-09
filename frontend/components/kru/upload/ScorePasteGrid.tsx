@@ -22,6 +22,9 @@ export interface GridClassroom {
   id: string;
   name: string;
   class_size?: number;
+  /** Actual student count from the DB (P16-audit). Falls back to
+   *  class_size when the backend doesn't return it. */
+  student_count?: number;
 }
 
 export interface GridExamBatch {
@@ -722,7 +725,7 @@ export function ScorePasteGrid({
             <option value="">-- เลือกห้องเรียน --</option>
             {classroomList.map((cls) => (
               <option key={cls.id} value={cls.id}>
-                {cls.name} ({cls.class_size || 0} คน)
+                {cls.name} ({cls.student_count ?? cls.class_size ?? 0} คน)
               </option>
             ))}
           </select>

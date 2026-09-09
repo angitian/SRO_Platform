@@ -11,6 +11,9 @@ export interface ClassroomInfo {
   semester?: string | null;
   academic_year?: string | null;
   class_size?: number | null;
+  /** Actual student count from the DB (P16-audit). Falls back to
+   *  class_size when the backend doesn't return it. */
+  student_count?: number | null;
 }
 
 interface ClassroomPickerModalProps {
@@ -100,7 +103,7 @@ export function ClassroomPickerModal({
               <option value="">-- เลือกห้องเรียน --</option>
               {filtered.map((cls) => (
                 <option key={cls.id} value={cls.id}>
-                  {cls.name} ({cls.class_size || 0} คน)
+                  {cls.name} ({cls.student_count ?? cls.class_size ?? 0} คน)
                   {cls.academic_year ? ` · ${cls.academic_year}` : ""}
                 </option>
               ))}

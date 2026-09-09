@@ -31,7 +31,7 @@ export function OverviewDashboard({ courseId = "", filter, onNavigate }: Overvie
         if (cancelled) return;
         const clsItems = clsRes.status === "fulfilled" ? ((clsRes.value as any)?.data?.items || []) : [];
         const classrooms = clsItems.length;
-        const studentsFromClassrooms = clsItems.reduce((sum: number, c: any) => sum + (c.class_size || 0), 0);
+        const studentsFromClassrooms = clsItems.reduce((sum: number, c: any) => sum + (c.student_count ?? c.class_size ?? 0), 0);
         const studentItems = studentRes.status === "fulfilled" ? ((studentRes.value as any)?.data?.items || []) : [];
         const uniqueStudents = new Set(studentItems.map((p: any) => p.student_id)).size;
         const lessonPlans = lpRes.status === "fulfilled" ? ((lpRes.value as any)?.data?.total ?? (lpRes.value as any)?.data?.items?.length ?? 0) : 0;
