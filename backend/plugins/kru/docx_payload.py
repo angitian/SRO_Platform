@@ -63,6 +63,49 @@ INSTRUCTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# P15: header lines that are clearly exam metadata, not a question stem.
+# Used by ``_looks_like_question_stem`` to avoid promoting school names,
+# subject lines, candidate-info lines, and instruction lines into Q1.
+_HEADER_META_RE = re.compile(
+    r"(school|college|university|สถาบัน|โรงเรียน|มหาวิทยาลัย|"
+    r"subject|วิชา|examination|แบบทดสอบ|ชุดข้อสอบ|"
+    r"name\s*:|class\s*:|no\.?\s*:|ชื่อ\s*:|ชั้น\s*:|เลขที่\s*:|"
+    r"score\s*:|คะแนน\s*:|time\s*:|เวลา\s*:|date\s*:|วันที่\s*:|"
+    r"semester\s*:|ภาคเรียน\s*:|year\s*:|ปีการศึกษา\s*:|"
+    r"teacher\s*:|ผู้สอน\s*:|instructor\s*:)\s*",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_question_stem(text: str) -> bool:
+    """Heuristic: does this header line look like an unnumbered question stem?
+
+    Used by the P15 unnumbered-first-question recovery in
+    ``parse_exam_structure``. Returns True only when the line ends with a
+    question mark (``?``) AND is not clearly exam metadata (school name,
+    subject line, candidate info, or an instruction line).
+
+    Conservative by design — fill-blank markers alone (``…``) are NOT
+    accepted because they also appear in student-info lines such as
+    "Name…Class…Number…". When uncertain, returns False so genuine headers
+    are preserved.
+    """
+    if not text:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    # Require a question mark — this is the strong signal that a line is a
+    # question stem, not a title/instruction/student-info line.
+    if "?" not in stripped:
+        return False
+    # Must not be clearly metadata
+    if _HEADER_META_RE.search(stripped):
+        return False
+    if INSTRUCTION_RE.search(stripped):
+        return False
+    return True
+
 # Lesson-plan section patterns (mirror SectionType in _lesson_plan_models.py)
 LESSON_PLAN_SECTION_PATTERNS: Dict[str, List[re.Pattern]] = {
     "objectives": [re.compile(p, re.IGNORECASE) for p in (
@@ -312,6 +355,50 @@ def parse_exam_structure(raw_html: str) -> Dict[str, Any]:
             else:
                 if img_src and not text and not header_texts:
                     # leading logo before any text → skip
+                    continue
+                # P15: unnumbered-first-question recovery. When the first
+                # question in the document has no numeric prefix (e.g. copied
+                # text missing the "1." leading dot), the deterministic parser
+                # would otherwise swallow the question stem into ``title`` and
+                # its options into ``instructions``. Detect this by checking
+                # whether the current line is a letter-prefixed option (a./b./
+                # c./d.) AND the last collected header line looks like a
+                # question stem (contains "?" or fill-blank markers). If so,
+                # promote the last header line into Q1 and start the option
+                # list with the current line. Genuine instruction lines such
+                # as "A : Choose the correct answer" are NOT promoted because
+                # the preceding header line (e.g. a school name) does not look
+                # like a question stem.
+                l_match_hdr = LETTER_PREFIX_RE.match(text)
+                if (
+                    l_match_hdr
+                    and header_texts
+                    and _looks_like_question_stem(header_texts[-1])
+                ):
+                    is_header_phase = False
+                    q_stem = header_texts.pop()
+                    if header_texts:
+                        title = header_texts[0]
+                        instr_lines = [t for t in header_texts[1:] if t]
+                        if instr_lines:
+                            instructions = " ".join(instr_lines)
+                    _ensure_part()
+                    # Split inline options on the same line (e.g.
+                    # "a. ostrich\tb. lions\tc. tiger\td. cheetah") so Q1's
+                    # options are consistent with the rest of the exam.
+                    inline_opts = _split_inline_options(text)
+                    if len(inline_opts) > 1:
+                        opts = [p for p in inline_opts if p.strip()]
+                    else:
+                        opts = [text]
+                    current_question = {
+                        "no": global_q, "part_q_no": part_q, "global_q": global_q,
+                        "question": q_stem, "has_image": bool(img_src),
+                        "image_base64": img_src, "images": [img_src] if img_src else [],
+                        "options": opts,
+                    }
+                    global_q += 1
+                    part_q += 1
                     continue
                 if text:
                     header_texts.append(text)

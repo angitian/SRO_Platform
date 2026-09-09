@@ -305,9 +305,22 @@ export const ExamUploadPanel: React.FC<ExamUploadPanelProps> = ({
 
       {wave2Result && !wave2Loading && wave2Result.exam_items !== undefined && (
         <div className="space-y-3 mb-3">
-          <div className="text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
-            ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ — ตรวจทาน/แก้ไขได้ตามกล่องด้านล่างก่อนบันทึก
-          </div>
+          {wave2Result.count_mismatch ? (
+            <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-lg px-3 py-2">
+              ⚠️ ตรวจพบ {wave2Result.declared_total_items ?? "?"} ข้อในเอกสาร
+              {" "}แต่สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ —
+              อาจมีข้อที่หายหรือเลขข้อซ้ำ กรุณาตรวจสอบรายข้อด้านล่างก่อนยืนยัน
+              {wave2Result.count_source === "regex" && (
+                <span className="block mt-1 text-amber-700 dark:text-amber-400">
+                  (ตรวจจากเลขข้อในเอกสาร — ไม่พบจำนวนที่ระบุในหัวข้อสอบ)
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+              ✅ Wave 2 สำเร็จ: สกัดได้ {wave2Result.exam_items?.length ?? 0} ข้อ — ตรวจทาน/แก้ไขได้ตามกล่องด้านล่างก่อนบันทึก
+            </div>
+          )}
 
           {editedItemsError && (
             <div className="text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg px-3 py-2">

@@ -655,10 +655,25 @@ async def scan_assessment_wave2(
         declared_total_items = _extract_declared_total_items(full_text_for_meta)
         total_score = _extract_total_score(full_text_for_meta)
         duration_minutes = _extract_duration_regex(full_text_for_meta)
+        # P15: when the exam header has no explicit "จำนวน N ข้อ" line, fall
+        # back to counting question-number patterns (1. 2. 3. / ข้อ 1 / Question
+        # 1) in the text. This catches cases where the parser misses a question
+        # (e.g. an unnumbered first question that the P15 parser fix did not
+        # recover) — the regex count will be higher than the actual extracted
+        # count, flagging a mismatch for HITL review. ``count_source`` records
+        # where the expected count came from so the frontend can show the
+        # right message ("ตามที่ระบุในหัวข้อสอบ" vs "ตามจำนวนเลขข้อในเอกสาร").
+        count_source = "header" if declared_total_items is not None else None
+        if declared_total_items is None:
+            regex_expected = _count_exam_questions(full_text_for_meta)
+            if regex_expected > 0:
+                declared_total_items = regex_expected
+                count_source = "regex"
         declared_meta = {
             "declared_total_items": declared_total_items,
             "total_score": total_score,
             "duration_minutes": duration_minutes,
+            "count_source": count_source,
         }
         if structured_json and isinstance(structured_json, dict):
             structured_json = dict(structured_json)  # shallow copy before mutating
@@ -697,6 +712,8 @@ async def scan_assessment_wave2(
                         doc_row.doc_metadata["duration_minutes"] = duration_minutes
                     if declared_total_items is not None:
                         doc_row.doc_metadata["declared_total_items"] = declared_total_items
+                    if count_source is not None:
+                        doc_row.doc_metadata["count_source"] = count_source
                     # Persist a compact parts summary so the exam table can
                     # show section headings (Part N : instruction) without
                     # joining ExamBatch.structured_json on every list call.
@@ -924,6 +941,7 @@ async def scan_assessment_wave2(
             "document_id": document_id,  # P9: frontend reuses this to avoid duplicate uploads
             # P14: declared metadata from the exam header (cross-check signal)
             "declared_total_items": declared_total_items,
+            "count_source": count_source,  # P15: "header" | "regex" | None
             "total_score": total_score,
             "duration_minutes": duration_minutes,
             # P14: review flags — true when declared count ≠ actual, when

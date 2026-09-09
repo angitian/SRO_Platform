@@ -288,6 +288,123 @@ class TestP14ParserFixes:
         assert len(q5["options"]) == 4
 
 
+class TestP15UnnumberedFirstQuestion:
+    """Tests for the P15 parser fix: recover an unnumbered first question
+    that the deterministic parser would otherwise swallow into title/
+    instructions. Reproduces the T.1 Final P.5 Conver.docx defect where a
+    20-question exam was extracted as 19 because Q1 had no "1." prefix."""
+
+    def test_unnumbered_first_question_with_options_becomes_q1(self):
+        """First line is a question stem with '?' (no number prefix), followed
+        by a./b./c./d. options, then '2.' through 'N.' — the unnumbered stem
+        must become Q1, not title/instructions."""
+        # Reproduce T.1 Final P.5 Conver structure: Q1 has no number, Q2-Q5
+        # are numbered. Options for Q1 are on a single tab-separated line.
+        html = (
+            '<p>What is the fastest animal in the world?</p>'
+            '<p>a. ostrich\t\tb. lions\t\tc. tiger\t\t\td. cheetah</p>'
+            '<p>2. What is the highest mountain in the world?</p>'
+            '<p>a. Everest</p><p>b. Alph</p><p>c. Inthanon</p><p>d. Fuji</p>'
+            '<p>3. What is the highest mountain in Thailand?</p>'
+            '<p>a. Chiang Dao</p><p>b. Phu Chee Fah</p>'
+            '<p>c. Inthanon</p><p>d. Pha Hom Pok</p>'
+        )
+        structured = parse_exam_structure(html)
+        qs = structured["questions"]
+        assert len(qs) == 3, f"expected 3 questions, got {len(qs)}"
+        # Q1 is the unnumbered stem
+        assert qs[0]["part_q_no"] == 1
+        assert "fastest animal" in qs[0]["question"]
+        assert len(qs[0]["options"]) == 4
+        assert "ostrich" in qs[0]["options"][0]
+        # Q2/Q3 are the numbered questions
+        assert qs[1]["part_q_no"] == 2
+        assert "highest mountain in the world" in qs[1]["question"]
+        assert qs[2]["part_q_no"] == 3
+
+    def test_unnumbered_first_question_preserves_real_title(self):
+        """When there is a real title before the unnumbered Q1, the title
+        must be preserved and only the question-like line promoted."""
+        html = (
+            '<p>Sridonchai Municipal School</p>'
+            '<p>Final Exam P.5</p>'
+            '<p>What is the fastest animal in the world?</p>'
+            '<p>a. ostrich</p><p>b. lions</p>'
+            '<p>c. tiger</p><p>d. cheetah</p>'
+            '<p>2. What is the highest mountain?</p>'
+            '<p>a. Everest</p><p>b. K2</p><p>c. Fuji</p><p>d. Alp</p>'
+        )
+        structured = parse_exam_structure(html)
+        # Title preserved
+        assert "Sridonchai" in structured["title"]
+        # Instructions contain the "Final Exam P.5" line
+        assert "Final Exam" in (structured["instructions"] or "")
+        # Q1 is the unnumbered question
+        qs = structured["questions"]
+        assert len(qs) == 2
+        assert "fastest animal" in qs[0]["question"]
+        assert len(qs[0]["options"]) == 4
+
+    def test_school_name_header_not_promoted_to_question(self):
+        """Regression guard: a school name + "A : Choose the correct answer"
+        instruction (T.2 Mid P.3 structure) must NOT be promoted to a
+        question — the school name has no '?' and the instruction line is
+        recognized as an instruction, not an option for a question."""
+        html = (
+            '<p>Sridonchai Municipal School</p>'
+            '<p>Subject : English    Exam – Pratom 3</p>'
+            '<p>Name……………Class……………Number…………</p>'
+            '<p>A : Choose the correct answer</p>'
+            '<p>1. When does she walk the dog?</p>'
+            '<p>a. in the park</p><p>b. after school</p>'
+            '<p>c. before school</p><p>d. at night</p>'
+        )
+        structured = parse_exam_structure(html)
+        # Title is the school name, NOT a question stem
+        assert "Sridonchai" in structured["title"]
+        # The "Name…Class…Number…" line must NOT become a question
+        qs = structured["questions"]
+        # Only the numbered question should be extracted
+        for q in qs:
+            assert "Name" not in q["question"], (
+                "student-info line was wrongly promoted to a question"
+            )
+
+    def test_fill_blank_header_not_promoted(self):
+        """A fill-blank student-info line (no '?') must NOT be promoted to
+        a question even when followed by a letter-prefixed line. P15 only
+        accepts '?' as the question-stem signal, not fill-blank markers."""
+        html = (
+            '<p>Name……………Class……………Number…………</p>'
+            '<p>A : Choose the correct answer</p>'
+            '<p>1. What is your name?</p>'
+            '<p>a. Tom</p><p>b. Bob</p><p>c. Jim</p><p>d. Sam</p>'
+        )
+        structured = parse_exam_structure(html)
+        qs = structured["questions"]
+        # Only the numbered question
+        assert all("Name" not in q["question"] for q in qs), (
+            "fill-blank student-info line was wrongly promoted"
+        )
+
+    def test_unnumbered_question_without_options_stays_header(self):
+        """A question-like line with '?' but NOT followed by option lines
+        should remain in the header (no option evidence → uncertain)."""
+        html = (
+            '<p>What is this exam about?</p>'
+            '<p>1. What is the capital of Thailand?</p>'
+            '<p>a. Bangkok</p><p>b. Chiang Mai</p>'
+            '<p>c. Phuket</p><p>d. Pattaya</p>'
+        )
+        structured = parse_exam_structure(html)
+        # The unnumbered '?' line stays as title/instructions, NOT a question
+        qs = structured["questions"]
+        for q in qs:
+            assert "What is this exam about" not in q["question"], (
+                "unnumbered line without option evidence was wrongly promoted"
+            )
+
+
 # ── lesson-plan mode ────────────────────────────────────────────────────────
 
 class TestLessonPlanPayload:
