@@ -773,6 +773,16 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
               const data = (res as any)?.data || {};
               setCourseAcademicContextId(data.id || found.id);
               setCourseProjectId(data.project_id || null);
+              // Root fix: also stamp project_id onto `course` so every consumer
+              // that reads `course.projectId` (refreshDocuments effect,
+              // handleExamUpload, etc.) sees the resolved value. Without this,
+              // classroom-backed cards have course.projectId === undefined
+              // forever (normalizeClassroom never sets it), causing
+              // "ไม่พบ project ของการ์ดวิชา" on exam upload and silently skipped
+              // document loads.
+              if (data.project_id) {
+                setCourse((prev) => ({ ...prev, projectId: data.project_id }));
+              }
               console.log("[ID-VALIDATION] classroom→ctx resolved:", data);
             } catch (err: any) {
               console.error("[workspace] resolve classroom academic context failed:", err);
@@ -1088,14 +1098,18 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 
   const refreshDocuments = useCallback(async () => {
     try {
-      console.log("[ID-VALIDATION] refreshDocuments projectId=", course.projectId);
-      if (!course.projectId) {
+      // V2.x: prefer courseProjectId (set after classroom resolve) so
+      // classroom-backed cards load documents before course.projectId is
+      // stamped. Falls back to course.projectId for academic_contexts cards.
+      const projectId = courseProjectId || course.projectId;
+      console.log("[ID-VALIDATION] refreshDocuments projectId=", projectId, "courseProjectId=", courseProjectId, "course.projectId=", course.projectId);
+      if (!projectId) {
         console.log("[ID-VALIDATION] refreshDocuments skipped: projectId not loaded yet");
         return;
       }
-      const docRes = await kruApi.getDocuments(course.projectId, 100);
+      const docRes = await kruApi.getDocuments(projectId, 100);
       const docItems = (docRes as any)?.data?.documents || [];
-      console.log("[ID-VALIDATION] documents fetched count=", docItems.length, "projectId=", course.projectId);
+      console.log("[ID-VALIDATION] documents fetched count=", docItems.length, "projectId=", projectId);
       const initialDocs = docItems.map((doc: any) => ({
         id: doc.id,
         filename: doc.filename || doc.original_filename || "ไม่มีชื่อ",
@@ -1176,15 +1190,16 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       console.error("[KRU] refreshDocuments failed:", err);
       if (err?.message === "session_expired") return;
     }
-  }, [course.projectId, fetchActualItemCount]);
+  }, [course.projectId, courseProjectId, fetchActualItemCount]);
 
-  // Call refreshDocuments when course.projectId is loaded
+  // Call refreshDocuments when course.projectId (academic_contexts cards)
+  // OR courseProjectId (classroom-backed cards, set after resolve) is loaded.
   useEffect(() => {
-    if (course.projectId) {
-      console.log("[ID-VALIDATION] course.projectId loaded, triggering refreshDocuments");
+    if (course.projectId || courseProjectId) {
+      console.log("[ID-VALIDATION] projectId loaded, triggering refreshDocuments", { courseProjectId: course.projectId, resolvedProjectId: courseProjectId });
       refreshDocuments();
     }
-  }, [course.projectId, refreshDocuments]);
+  }, [course.projectId, courseProjectId, refreshDocuments]);
 
   // P9: toggle dataset consent for a document (PDPA opt-in/revoke).
   // Optimistic update — rollback on error. Backend logs to teacher_consents.
@@ -1683,8 +1698,11 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
     setExamUploadError(null);
     setExamUploadSuccess(null);
     try {
-      const projectId = course.projectId;
-      console.log("[ID-VALIDATION] upload exam projectId=", projectId);
+      // V2.x: classroom-backed cards have project_id only after resolve
+      // (stored in courseProjectId). Prefer it; fall back to course.projectId
+      // (set by academic_contexts-backed cards or after Step 1 stamp).
+      const projectId = courseProjectId || course.projectId;
+      console.log("[ID-VALIDATION] upload exam projectId=", projectId, "courseProjectId=", courseProjectId, "course.projectId=", course.projectId);
       if (!projectId) {
         throw new Error("ไม่พบ project ของการ์ดวิชา กรุณาลองสร้างการ์ดวิชาใหม่");
       }
