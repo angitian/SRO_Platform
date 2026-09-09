@@ -376,6 +376,123 @@ class TestScoresJsonUpload:
             "AcademicContext/project"
         )
 
+    async def test_list_exam_batches_enriches_obec_indicators(
+        self, kru_client, auth_headers, sample_school_teacher, db_session
+    ):
+        """Regression (P16-audit data-browser): ``obec_indicators`` on each
+        item must be returned as a list (raw strings preserved when the OBEC
+        catalog is unavailable, enriched objects when it is). Before the
+        enrichment fix the frontend rendered a bare ``1`` chip with no label,
+        which teachers could not interpret. This test guards the response
+        shape so the enrichment code path never crashes the endpoint even
+        when the OBEC SQLite DB is absent (e.g. CI)."""
+        from app.models.document import Document, ProcessingStatus
+        from app.models.project import Project, PluginType, ProjectStatus
+        from plugins.kru.models import AcademicContext, LessonPlan
+
+        school = sample_school_teacher["school"]
+        teacher = sample_school_teacher["teacher"]
+
+        project = Project(
+            name="OBEC Enrich Project",
+            description="Test",
+            plugin_type=PluginType.KRU,
+            status=ProjectStatus.ACTIVE,
+            owner_id=teacher.user_id,
+            settings={},
+        )
+        db_session.add(project)
+        await db_session.flush()
+
+        document = Document(
+            project_id=project.id,
+            filename="obec_exam.docx",
+            file_path="/tmp/obec_exam.docx",
+            file_hash="hash-obec-1",
+            file_size=200,
+            processing_status=ProcessingStatus.UPLOADED,
+        )
+        db_session.add(document)
+        await db_session.flush()
+
+        ctx = AcademicContext(
+            school_id=school.id,
+            owner_id=teacher.user_id,
+            name="ป2/1",
+            academic_level="primary",
+            subject_area="english",
+            grade_level=2,
+            semester="1",
+            academic_year="2569",
+            class_size=30,
+            project_id=project.id,
+        )
+        db_session.add(ctx)
+        await db_session.flush()
+
+        # LessonPlan carrying OBEC indicator group ids — the source the
+        # enrichment uses to resolve raw indicator numbers.
+        plan = LessonPlan(
+            school_id=school.id,
+            teacher_id=teacher.id,
+            academic_context_id=ctx.id,
+            title="Plan OBEC",
+            subject_area="english",
+            academic_level="primary",
+            grade_level=2,
+            duration_minutes=50,
+            obec_indicator_ids=["ป2_Eng_ต1.2_G01"],
+        )
+        db_session.add(plan)
+        await db_session.flush()
+
+        batch = ExamBatch(
+            source_filename="obec_exam.docx",
+            document_id=document.id,
+            lesson_plan_id=plan.id,
+            teacher_id=teacher.user_id,
+            total_items_extracted=1,
+            status="completed",
+        )
+        db_session.add(batch)
+        await db_session.flush()
+        db_session.add(AssessmentItem(
+            extraction_batch_id=batch.id,
+            teacher_id=teacher.id,
+            title="Q1",
+            question_text="?",
+            assessment_type=AssessmentType.SUMMATIVE,
+            question_type="short_answer",
+            max_points=1.0,
+            question_no=1,
+            difficulty_level=1,
+            is_active=True,
+            obec_indicators=["1"],
+        ))
+        await db_session.commit()
+
+        resp = await kru_client.get(
+            f"/api/v1/kru/scores/exam-batches?course_id={ctx.id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        items = resp.json().get("items", [])
+        found = next((b for b in items if b["id"] == str(batch.id)), None)
+        assert found is not None
+        assert found["items"], "batch should have at least one item"
+        inds = found["items"][0].get("obec_indicators")
+        assert isinstance(inds, list), (
+            f"obec_indicators must be a list, got {type(inds).__name__}"
+        )
+        assert len(inds) == 1
+        # When the OBEC catalog resolves the group id, the entry is an object
+        # with a description; otherwise the raw "1" string is preserved.
+        first = inds[0]
+        if isinstance(first, dict):
+            assert "description" in first, "enriched indicator must carry description"
+        else:
+            assert str(first) == "1", f"raw fallback must preserve '1', got {first!r}"
+
     async def test_list_report_cards_exposes_full_stats_and_grouping(
         self, kru_client, auth_headers, sample_school_teacher, db_session
     ):

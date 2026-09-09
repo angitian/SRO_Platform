@@ -166,6 +166,60 @@ async def list_exam_batches(
             return str(val.value)
         return str(val)
 
+    # ── OBEC indicator enrichment ──────────────────────────────────────────
+    # AssessmentItem.obec_indicators stores raw indicator numbers (e.g. ["1"])
+    # which mean nothing to a teacher viewing the data-browser. Resolve them
+    # to {number, standard_code, grade, description} via the linked
+    # LessonPlan.obec_indicator_ids (group ids) + the local OBEC SQLite
+    # catalog. Falls back to the raw value when resolution is impossible so
+    # we never drop information. Lazy import + try/except keeps the endpoint
+    # working even when the OBEC DB file is absent (e.g. some test envs).
+    indicator_lookup: Dict[str, Dict[str, Any]] = {}
+    plan_ids = [b.lesson_plan_id for b in valid_batches if b.lesson_plan_id]
+    if plan_ids:
+        try:
+            lp_res = await db.execute(
+                select(LessonPlan.id, LessonPlan.obec_indicator_ids).where(
+                    LessonPlan.id.in_(plan_ids)
+                )
+            )
+            group_ids: List[str] = []
+            for _pid, ids_json in lp_res.all():
+                if isinstance(ids_json, list):
+                    group_ids.extend(str(x) for x in ids_json if x)
+            if group_ids:
+                from plugins.kru.obec_db import get_indicator_by_group_ids
+                rows = get_indicator_by_group_ids(group_ids)
+                for r in rows:
+                    num = r.get("indicator_number")
+                    if num is None:
+                        continue
+                    indicator_lookup[str(num)] = {
+                        "number": str(num),
+                        "standard_code": r.get("standard_code"),
+                        "grade": r.get("grade_level"),
+                        "description": r.get("indicator_description"),
+                    }
+        except Exception as e:
+            logger.warning("list_exam_batches: OBEC enrichment failed: %s", e)
+
+    def _enrich_indicators(raw: Any) -> List[Any]:
+        if not raw or not isinstance(raw, list):
+            return []
+        out: List[Any] = []
+        for v in raw:
+            key = str(v) if not isinstance(v, dict) else str(
+                v.get("number") or v.get("indicator_number") or ""
+            )
+            resolved = indicator_lookup.get(key)
+            if resolved:
+                out.append(resolved)
+            elif isinstance(v, dict):
+                out.append(v)
+            else:
+                out.append(str(v))
+        return out
+
     items = []
     for b in valid_batches:
         ai_result = await db.execute(
@@ -194,7 +248,7 @@ async def list_exam_batches(
                     "question_body": a.question_body,
                     "max_points": float(a.max_points or 1.0),
                     "bloom_level": a.bloom_level,
-                    "obec_indicators": a.obec_indicators if a.obec_indicators else [],
+                    "obec_indicators": _enrich_indicators(a.obec_indicators),
                 }
                 for idx, a in enumerate(ai_list)
             ],

@@ -211,12 +211,38 @@ export function DataAssessmentItems({ courseId, filter }: DataAssessmentItemsPro
                         {item.question_text || item.title || item.question_body || "-"}
                       </p>
                       {Array.isArray(item.obec_indicators) && item.obec_indicators.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {item.obec_indicators.map((ind: any, i: number) => (
-                            <span key={i} className="text-xxs bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded-full">
-                              {typeof ind === "string" ? ind : (ind?.code || ind?.indicator_id || JSON.stringify(ind))}
-                            </span>
-                          ))}
+                        <div className="mt-2 flex flex-wrap gap-1.5 items-center">
+                          <span className="text-xxs text-muted-foreground font-semibold">ตัวชี้วัด:</span>
+                          {item.obec_indicators.map((ind: any, i: number) => {
+                            // Enriched object from backend: {number, standard_code, grade, description}
+                            if (ind && typeof ind === "object" && !Array.isArray(ind)) {
+                              const num = ind.number || ind.indicator_number || "";
+                              const std = ind.standard_code || "";
+                              const grade = ind.grade || "";
+                              const desc = ind.description || ind.indicator_description || "";
+                              const label = [std, grade && `${grade}/${num}`].filter(Boolean).join(" ") || num || "ตัวชี้วัด";
+                              const title = desc ? `${std} ${grade}/${num}: ${desc}` : label;
+                              return (
+                                <span
+                                  key={i}
+                                  title={title}
+                                  className="text-xxs bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 cursor-help"
+                                >
+                                  {label}
+                                </span>
+                              );
+                            }
+                            // Fallback: raw string (e.g. legacy ["1"]) — at least label it
+                            return (
+                              <span
+                                key={i}
+                                title="ตัวชี้วัด OBEC (ยังไม่ได้เชื่อมแผนการสอน)"
+                                className="text-xxs bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800 cursor-help"
+                              >
+                                ตัวชี้วัด {String(ind)}
+                              </span>
+                            );
+                          })}
                         </div>
                       )}
                     </div>

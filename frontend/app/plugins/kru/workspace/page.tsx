@@ -1204,7 +1204,10 @@ function WorkspacePageContent({ courseId, initialDocumentId }: { courseId: strin
   // P16-audit (data-browser deep-link): when the user clicks "เปิดในหน้างาน"
   // on an exam batch in the analytics data-browser, they land here with
   // ?document=<docId>. Auto-open the ExamDetailModal for that document once
-  // documents are loaded. Ref-guarded so it only fires once per document id.
+  // documents are loaded, AND fetch the real assessment items from the DB so
+  // the modal shows the questions immediately (instead of the empty
+  // "ยังไม่มีข้อมูลรายข้อสอบ" state). Mirrors the "ตรวจสอบรายข้อ" button in
+  // TabAssessment. Ref-guarded so it only fires once per document id.
   const autoOpenedDocRef = useRef<string | null>(null);
   useEffect(() => {
     if (!initialDocumentId || autoOpenedDocRef.current === initialDocumentId) return;
@@ -1215,12 +1218,13 @@ function WorkspacePageContent({ courseId, initialDocumentId }: { courseId: strin
     // Switch to the assessment tab so the modal context makes sense.
     setActiveMode("assessment");
     setExamDetailId(doc.id);
-    // Minimal seed data — the ExamDetailModal's own effects will fetch the
-    // full assessment items from the DB (same as the "ตรวจสอบรายข้อ" button).
     const draftData = (() => {
       try { return JSON.parse(localStorage.getItem(`examScan_${doc.id}`) || "null"); }
       catch { return null; }
     })();
+    const planId = doc.linkedPlanId || undefined;
+    // Seed metadata first so the modal header renders instantly, then fetch
+    // the real items async and merge them in.
     setExamDetailData({
       examName: getExamTitle(doc, draftData?.exam_title || draftData?.examName) || doc.filename,
       examType: doc.examType || draftData?.examType || "",
@@ -1232,6 +1236,53 @@ function WorkspacePageContent({ courseId, initialDocumentId }: { courseId: strin
       linkedPlanId: doc.linkedPlanId || null,
       ...(draftData || {}),
     });
+    // Fetch real assessment items from the DB (same mapping as TabAssessment's
+    // "ตรวจสอบรายข้อ" button) so the modal body isn't empty.
+    (async () => {
+      try {
+        const assRes = await kruApi.getAssessmentItems(planId, doc.id);
+        const dbItems = (assRes as any)?.data?.items || [];
+        const dbObecCoverage = (assRes as any)?.data?.obec_coverage || null;
+        if (dbItems.length > 0) {
+          setExamDetailData((prev: any) => ({
+            ...(prev || {}),
+            linkedPlanId: planId || prev?.linkedPlanId || null,
+            wave2Result: { obec_coverage: dbObecCoverage || prev?.wave2Result?.obec_coverage || null },
+            exam_items: dbItems.map((it: any) => ({
+              title: it.title,
+              question_text: it.question_text,
+              question_type: it.question_type,
+              options: it.options || {},
+              choices: it.choices || it.options || {},
+              correct_answer: it.correct_answer,
+              assessment_type: it.assessment_type,
+              max_points: it.max_points,
+              difficulty_level: it.difficulty_level,
+              cognitive_demand: it.cognitive_demand,
+              bloom_level: it.bloom_level || it.cognitive_demand,
+              assessed_skills: it.assessed_skills || [],
+              language_skills: it.assessed_skills || [],
+              curriculum_standards: it.curriculum_standards || [],
+              obec_indicators: it.curriculum_standards || [],
+              suggested_indicators: it.curriculum_standards || [],
+              images: it.images || [],
+              parent_image_url: it.parent_image_url || null,
+              part_no: it.part_no ?? null,
+              part_title: it.part_title ?? null,
+              part_instruction: it.part_instruction ?? null,
+            })),
+            total_items: dbItems.length,
+          }));
+          setWave2Result({ exam_items: [], obec_coverage: dbObecCoverage || null });
+        } else if (draftData?.exam_items?.length > 0 || draftData?.wave2Result?.exam_items?.length > 0) {
+          // DB empty — fall back to localStorage draft if it has items.
+          setExamDetailData((prev: any) => ({ ...(prev || {}), ...draftData }));
+          setWave2Result(draftData?.wave2Result || null);
+        }
+      } catch (err: any) {
+        console.warn("[KRU] deep-link: failed to fetch assessment items:", err);
+      }
+    })();
   }, [initialDocumentId, documents]);
 
   // P9: toggle dataset consent for a document (PDPA opt-in/revoke).
