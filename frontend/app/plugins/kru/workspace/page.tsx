@@ -146,7 +146,7 @@ interface UploadedFile {
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 // ── Main Component ───────────────────────────────────────────────────────────
-function WorkspacePageContent({ courseId }: { courseId: string | null }) {
+function WorkspacePageContent({ courseId, initialDocumentId }: { courseId: string | null; initialDocumentId?: string | null }) {
   const router = useRouter();
 
   const [activeMode, setActiveMode] = useState<"assessment" | "answer_key" | "performance" | "upload_lesson" | "analytics">("upload_lesson");
@@ -1200,6 +1200,39 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
       refreshDocuments();
     }
   }, [course.projectId, courseProjectId, refreshDocuments]);
+
+  // P16-audit (data-browser deep-link): when the user clicks "เปิดในหน้างาน"
+  // on an exam batch in the analytics data-browser, they land here with
+  // ?document=<docId>. Auto-open the ExamDetailModal for that document once
+  // documents are loaded. Ref-guarded so it only fires once per document id.
+  const autoOpenedDocRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialDocumentId || autoOpenedDocRef.current === initialDocumentId) return;
+    if (documents.length === 0) return; // still loading
+    const doc = documents.find((d) => d.id === initialDocumentId);
+    if (!doc) return; // not in this course's project
+    autoOpenedDocRef.current = initialDocumentId;
+    // Switch to the assessment tab so the modal context makes sense.
+    setActiveMode("assessment");
+    setExamDetailId(doc.id);
+    // Minimal seed data — the ExamDetailModal's own effects will fetch the
+    // full assessment items from the DB (same as the "ตรวจสอบรายข้อ" button).
+    const draftData = (() => {
+      try { return JSON.parse(localStorage.getItem(`examScan_${doc.id}`) || "null"); }
+      catch { return null; }
+    })();
+    setExamDetailData({
+      examName: getExamTitle(doc, draftData?.exam_title || draftData?.examName) || doc.filename,
+      examType: doc.examType || draftData?.examType || "",
+      subject_area: doc.subject_area || draftData?.subject_area || "",
+      grade_label: doc.grade_label || draftData?.grade_label || "",
+      exam_title: doc.exam_title || draftData?.exam_title || "",
+      academic_year: doc.academic_year || draftData?.academic_year || "",
+      semester: doc.semester || draftData?.semester || "",
+      linkedPlanId: doc.linkedPlanId || null,
+      ...(draftData || {}),
+    });
+  }, [initialDocumentId, documents]);
 
   // P9: toggle dataset consent for a document (PDPA opt-in/revoke).
   // Optimistic update — rollback on error. Backend logs to teacher_consents.
@@ -2833,7 +2866,8 @@ function WorkspacePageContent({ courseId }: { courseId: string | null }) {
 function WorkspacePage() {
   const searchParams = useSearchParams();
   const courseId = searchParams.get("course");
-  return <WorkspacePageContent courseId={courseId} />;
+  const documentId = searchParams.get("document");
+  return <WorkspacePageContent courseId={courseId} initialDocumentId={documentId} />;
 }
 
 export default function Page() {

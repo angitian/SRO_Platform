@@ -33,10 +33,10 @@ function isValidTab(t: string | null): t is AnalyticsTab {
   return VALID_TABS.includes(t as AnalyticsTab);
 }
 
-function AnalyticsPageContent({ courseId, activeTab, activeSub }: { courseId: string; activeTab: AnalyticsTab; activeSub?: string }) {
+function AnalyticsPageContent({ courseId, activeTab, activeSub, initialClassroomId }: { courseId: string; activeTab: AnalyticsTab; activeSub?: string; initialClassroomId?: string }) {
   return (
     <div className="p-0">
-      <AnalyticsDashboard courseId={courseId} activeTab={activeTab} activeSub={activeSub} />
+      <AnalyticsDashboard courseId={courseId} activeTab={activeTab} activeSub={activeSub} initialClassroomId={initialClassroomId} />
     </div>
   );
 }
@@ -46,6 +46,7 @@ function AnalyticsPage() {
   const courseId = searchParams.get("courseId") ?? "";
   const rawTab = searchParams.get("tab");
   const rawSub = searchParams.get("sub");
+  const initialClassroomId = searchParams.get("classroom") ?? undefined;
 
   let activeTab: AnalyticsTab = "overview";
   let activeSub: string | undefined;
@@ -63,7 +64,7 @@ function AnalyticsPage() {
     activeSub = rawSub ?? LEGACY_SUB_MAP[rawTab];
   }
 
-  return <AnalyticsPageContent courseId={courseId} activeTab={activeTab} activeSub={activeSub} />;
+  return <AnalyticsPageContent courseId={courseId} activeTab={activeTab} activeSub={activeSub} initialClassroomId={initialClassroomId} />;
 }
 
 export default function Page() {

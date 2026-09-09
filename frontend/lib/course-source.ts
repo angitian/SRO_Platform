@@ -171,7 +171,7 @@ function normalizeAcademicContext(c: any): UnifiedCourse {
  * (1-6→ป.1-ป.6) for both sources, which made a ป.2 classroom (grade_level=5)
  * render as "ป.5" on the dashboard.
  */
-function deriveClassroomGradeLabel(level: number | null | undefined): string {
+export function deriveClassroomGradeLabel(level: number | null | undefined): string {
   if (!level) return "";
   if (level >= 1 && level <= 3) return `อ.${level}`;
   if (level >= 4 && level <= 9) return `ป.${level - 3}`;

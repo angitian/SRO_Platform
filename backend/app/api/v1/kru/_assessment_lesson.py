@@ -243,6 +243,10 @@ async def get_lesson_plans(
             # P12c: active objective/assessment counts for data-presence gating.
             "objective_count": counts["objectives"],
             "assessment_count": counts["assessments"],
+            # P16-audit (data-browser): expose structured `sections` so the
+            # read-only lesson-plan modal in analytics can render the extracted
+            # teaching/learning content without a separate fetch.
+            "sections": p.sections,
         })
 
     return {"items": items, "total": total, "page": page, "size": size}

@@ -95,11 +95,31 @@ async def list_exam_batches(
     if course_id:
         try:
             ctx_uuid = UUID(course_id)
-            # Look up the AcademicContext's project_id for Document-based matching
-            ctx_res = await db.execute(
-                select(AcademicContext.project_id).where(AcademicContext.id == ctx_uuid)
-            )
-            ctx_project_id = ctx_res.scalar()
+            # P16-audit (data-browser): `course_id` from the analytics dashboard
+            # may be a Classroom id (the student-creation flow writes to
+            # `classrooms`, and the course picker surfaces classroom ids).
+            # Resolve it to a real AcademicContext first — same pattern as
+            # `get_lesson_plans` in `_assessment_lesson.py`. Without this,
+            # `AcademicContext.id == ctx_uuid` returns no row, so
+            # `ctx_project_id` is None and the Document.project_id filter
+            # never matches → the assessment-items tab shows empty even when
+            # batches exist.
+            from ._shared import _resolve_classroom_or_context
+            try:
+                ctx = await _resolve_classroom_or_context(
+                    db, current_user, course_id, None
+                )
+                ctx_uuid = ctx.id
+                ctx_project_id = ctx.project_id
+            except HTTPException:
+                # Resolution failed (e.g. unknown id) — fall back to direct
+                # AcademicContext lookup so legacy callers still work.
+                ctx_res = await db.execute(
+                    select(AcademicContext.project_id).where(
+                        AcademicContext.id == ctx_uuid
+                    )
+                )
+                ctx_project_id = ctx_res.scalar()
 
             # Match batches linked via LessonPlan.academic_context_id
             # OR via Document.project_id (documents uploaded to the course's project)

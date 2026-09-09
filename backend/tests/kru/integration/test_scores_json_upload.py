@@ -264,6 +264,118 @@ class TestScoresJsonUpload:
         # The legacy batch must report null (None → JSON null)
         assert legacy["document_id"] is None
 
+    async def test_list_exam_batches_resolves_classroom_backed_course_id(
+        self, kru_client, auth_headers, sample_school_teacher, db_session
+    ):
+        """Regression (P16-audit data-browser): ``GET /scores/exam-batches``
+        with a Classroom id as ``course_id`` must resolve to the matching
+        AcademicContext and return batches whose documents belong to that
+        context's project. Before the fix, the endpoint only matched
+        ``AcademicContext.id == course_id``, so classroom-backed course ids
+        produced an empty list and the analytics "ข้อสอบ" tab rendered blank
+        even when batches existed."""
+        from app.models.document import Document, ProcessingStatus
+        from app.models.project import Project, PluginType, ProjectStatus
+        from plugins.kru.models import AcademicContext, Classroom
+
+        school = sample_school_teacher["school"]
+        teacher = sample_school_teacher["teacher"]
+
+        # Project + Document (the upload that produced the exam batch)
+        project = Project(
+            name="Classroom-backed Project",
+            description="Test",
+            plugin_type=PluginType.KRU,
+            status=ProjectStatus.ACTIVE,
+            owner_id=teacher.user_id,
+            settings={},
+        )
+        db_session.add(project)
+        await db_session.flush()
+
+        document = Document(
+            project_id=project.id,
+            filename="classroom_exam.docx",
+            file_path="/tmp/classroom_exam.docx",
+            file_hash="hash-classroom-1",
+            file_size=200,
+            processing_status=ProcessingStatus.UPLOADED,
+        )
+        db_session.add(document)
+        await db_session.flush()
+
+        # AcademicContext bound to the project (mirrors the find-or-create
+        # helper that runs in production when a classroom-backed course is
+        # opened for the first time).
+        ctx = AcademicContext(
+            school_id=school.id,
+            owner_id=teacher.user_id,
+            name="ป2/1",
+            academic_level="primary",
+            subject_area="mathematics",
+            grade_level=2,
+            semester="1",
+            academic_year="2569",
+            class_size=30,
+            project_id=project.id,
+        )
+        db_session.add(ctx)
+        await db_session.flush()
+
+        # Classroom sharing the same name/year/semester (the student-creation
+        # source). grade_level=5 is the unified picker scale for ป.2.
+        classroom = Classroom(
+            school_id=school.id,
+            teacher_id=teacher.id,
+            name="ป2/1",
+            grade_level=5,
+            semester="1",
+            academic_year="2569",
+            class_size=30,
+        )
+        db_session.add(classroom)
+        await db_session.flush()
+
+        # ExamBatch linked to the document (so the Document.project_id branch
+        # of the filter must match once the classroom id resolves to ctx).
+        batch = ExamBatch(
+            source_filename="classroom_exam.docx",
+            document_id=document.id,
+            teacher_id=teacher.user_id,
+            total_items_extracted=1,
+            status="completed",
+        )
+        db_session.add(batch)
+        await db_session.flush()
+        db_session.add(AssessmentItem(
+            extraction_batch_id=batch.id,
+            teacher_id=teacher.id,
+            title="Q1",
+            question_text="?",
+            assessment_type=AssessmentType.FORMATIVE,
+            question_type="short_answer",
+            max_points=1.0,
+            question_no=1,
+            difficulty_level=1,
+            is_active=True,
+        ))
+        await db_session.commit()
+
+        # Query with the CLASSROOM id (not the AcademicContext id) — this is
+        # what the analytics dashboard sends for classroom-backed courses.
+        resp = await kru_client.get(
+            f"/api/v1/kru/scores/exam-batches?course_id={classroom.id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        items = resp.json().get("items", [])
+        found = next((b for b in items if b["id"] == str(batch.id)), None)
+        assert found is not None, (
+            "batch linked to classroom-backed course not returned — "
+            "list_exam_batches did not resolve the classroom id to its "
+            "AcademicContext/project"
+        )
+
     async def test_list_report_cards_exposes_full_stats_and_grouping(
         self, kru_client, auth_headers, sample_school_teacher, db_session
     ):

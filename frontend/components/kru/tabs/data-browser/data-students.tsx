@@ -13,9 +13,10 @@ import type { FilterContext } from "../../analytics-dashboard";
 interface DataStudentsProps {
   courseId?: string;
   filter?: FilterContext | null;
+  initialClassroomId?: string;
 }
 
-export function DataStudents({ courseId, filter }: DataStudentsProps) {
+export function DataStudents({ courseId, filter, initialClassroomId }: DataStudentsProps) {
   const { user } = useAuthStore();
   // P16-audit (W1.2): getEffectiveTeacherId now reads cached Teacher.id first.
   // If the cache is empty (user landed here directly), resolve via API.
@@ -51,13 +52,18 @@ export function DataStudents({ courseId, filter }: DataStudentsProps) {
         if (!cancelled) {
           const items = (res as any)?.data?.items || [];
           setClassrooms(items);
-          if (items.length > 0) setSelectedCls(items[0].id);
+          if (items.length > 0) {
+            // P16-audit (data-browser): pre-select the classroom passed via
+            // ?classroom=<id> (from the classrooms tab "เปิดแท็บนักเรียน" link).
+            const initial = initialClassroomId && items.find((c: any) => c.id === initialClassroomId);
+            setSelectedCls(initial ? initial.id : items[0].id);
+          }
         }
       })
       .catch((err) => { if (!cancelled) { setClassrooms([]); setError(err?.message || "โหลดข้อมูลห้องเรียนไม่สำเร็จ"); } })
       .finally(() => { if (!cancelled) setLoadingCls(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [initialClassroomId]);
 
   useEffect(() => {
     if (!selectedCls) { setStudents([]); return; }

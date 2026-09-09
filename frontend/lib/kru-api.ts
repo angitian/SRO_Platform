@@ -565,6 +565,15 @@ export const kruApi = {
       headers: { 'X-Cache': 'false' },
     }),
 
+  // P16-audit (data-browser): download the original uploaded file for a
+  // document (lesson plan / exam). Returns a Blob for the caller to turn
+  // into a download link. Backend enforces project ownership.
+  getOriginalDocument: (documentId: string) =>
+    postgresApi.get(`kru/documents/${documentId}/original`, {
+      responseType: 'blob',
+      timeout: 60000,
+    }),
+
   // ── Assessment items ──
   getAssessmentItems: (lessonPlanId?: string, documentId?: string, academicContextId?: string, sourceType?: string) =>
     postgresApi.get('kru/assessment-items', {

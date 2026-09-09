@@ -651,6 +651,68 @@ async def get_document_asset(
     return FileResponse(abs_path, media_type=media_type, filename=filename)
 
 
+@router.get("/documents/{document_id}/original")
+async def get_document_original(
+    document_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_database_session),
+):
+    """Serve the original uploaded file for a document (lesson plan / exam).
+
+    Used by the analytics data-browser "แผนการสอน" tab so a teacher can
+    re-download the source .docx/.pdf they uploaded. Same security model as
+    ``get_document_asset``: caller must own the document's project, and the
+    on-disk path must resolve inside ``uploads/``.
+
+    Unlike the asset endpoint, this serves the original file referenced by
+    ``Document.file_path`` (the raw upload), not an extracted image asset.
+    """
+    try:
+        doc_uuid = uuid.UUID(document_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid document_id")
+
+    doc_res = await db.execute(select(Document).where(Document.id == doc_uuid))
+    doc = doc_res.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if doc.is_deleted:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    # Scope check via project ownership (same as get_document_asset).
+    if doc.project_id:
+        await validate_project_access(str(doc.project_id), current_user, db)
+
+    rel_path = doc.file_path
+    if not rel_path:
+        raise HTTPException(status_code=404, detail="Document has no stored file")
+    abs_path = os.path.abspath(rel_path)
+    uploads_root = os.path.abspath("uploads")
+    # Path traversal guard: resolved path must live under uploads/.
+    if not abs_path.startswith(uploads_root + os.sep) and abs_path != uploads_root:
+        raise HTTPException(status_code=400, detail="Invalid file path")
+    if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
+        raise HTTPException(status_code=404, detail="Original file missing on disk")
+
+    # Derive a friendly download filename from the stored metadata if present,
+    # else fall back to the basename of the on-disk file.
+    filename = doc.filename or os.path.basename(abs_path)
+    # Best-effort media type from extension.
+    ext = os.path.splitext(filename)[1].lower()
+    media_type = {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".doc": "application/msword",
+        ".txt": "text/plain",
+    }.get(ext, "application/octet-stream")
+
+    logger.info(
+        "[DOC-ORIGINAL] user=%s doc=%s filename=%s",
+        current_user.id, doc_uuid, filename,
+    )
+    return FileResponse(abs_path, media_type=media_type, filename=filename)
+
+
 @router.get("/assessments")
 async def get_assessments(
     course_id: Optional[str] = Query(None, description="Filter by lesson plan (course) ID"),

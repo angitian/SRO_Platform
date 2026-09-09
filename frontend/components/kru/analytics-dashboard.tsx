@@ -33,9 +33,10 @@ interface AnalyticsDashboardProps {
   courseId: string;
   activeTab?: AnalyticsTab;
   activeSub?: string;
+  initialClassroomId?: string;
 }
 
-export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview", activeSub }: AnalyticsDashboardProps) {
+export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview", activeSub, initialClassroomId }: AnalyticsDashboardProps) {
   const router = useRouter();
   const [tab, setTab] = useState<AnalyticsTab>(initialTab);
   const [subTab, setSubTab] = useState<string>(activeSub || "");
@@ -376,6 +377,7 @@ export function AnalyticsDashboard({ courseId, activeTab: initialTab = "overview
                 courseId={appliedCourseId || courseId || selectedCourseId}
                 filter={appliedFilter}
                 view={(subTab as DataBrowserView) || "classrooms"}
+                initialClassroomId={initialClassroomId}
               />
             )}
 
