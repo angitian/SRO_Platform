@@ -9,7 +9,7 @@ from typing import Optional, List
 from collections import defaultdict
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, and_, or_
 
 from plugins.kru.models import (
     StudentPerformance, LessonPlan,
@@ -17,6 +17,19 @@ from plugins.kru.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _score_pct(p) -> Optional[float]:
+    """Normalized 0-100 percentage for a StudentPerformance record.
+
+    Uses `percentage` when available (already 0-100); otherwise derives from
+    raw `score` / `max_score`.  Returns None when no score data exists.
+    """
+    if p.percentage is not None:
+        return float(p.percentage)
+    if p.score is not None and p.max_score:
+        return (float(p.score) / float(p.max_score)) * 100.0
+    return p.score if p.score is not None else None
 
 
 def normalize_uuid(value: str) -> str:
@@ -51,7 +64,8 @@ def parse_exam_list(exams: Optional[str]) -> List:
 def format_classroom_name(token: str, grade_level: Optional[int] = None) -> str:
     if not token:
         return "ห้องเรียนหลัก"
-    import re
+    # Strip trailing/leading whitespace — production tokens often have spaces.
+    token = token.strip()
     c_num = "1"
     num_match = re.search(r'/(\d+)', token)
     if num_match:
@@ -69,6 +83,11 @@ def format_classroom_name(token: str, grade_level: Optional[int] = None) -> str:
         elif grade_level == 0:
             return f"อ.3/{c_num}"
 
+    # Normalize: insert dot after Thai level prefix if missing (ป2/1 → ป.2/1).
+    if "/" in token:
+        m = re.match(r'^(ป|ม|อ)(\d+/.*)$', token)
+        if m:
+            token = f"{m.group(1)}.{m.group(2)}"
     if any(k in token for k in ["ป.", "ม.", "อ.", "/"]):
         return token
     return f"ป.2/{c_num}"
@@ -127,46 +146,64 @@ async def _resolve_course_grade(db: AsyncSession, course_id: UUID, teacher: "Tea
     return None, None, True
 
 
-async def _fetch_performances(db: AsyncSession, course_id: UUID, course_grade: Optional[int]) -> list:
-    """Fetch StudentPerformance records with fallback strategy."""
-    result = await db.execute(
-        select(StudentPerformance).where(
-            (StudentPerformance.lesson_plan_id == course_id) & (StudentPerformance.is_active == True)
-        )
-    )
-    performances = result.scalars().all()
+async def _fetch_performances(
+    db: AsyncSession,
+    lp_ids: list,
+    classroom_tokens: Optional[list] = None,
+) -> list:
+    """Fetch StudentPerformance records scoped to the resolved course.
 
-    if not performances and course_grade:
-        result_g = await db.execute(
-            select(StudentPerformance).where(
-                (StudentPerformance.grade_level == course_grade) & (StudentPerformance.is_active == True)
+    Matches by lesson_plan_id (primary) or, for records with NULL lesson_plan_id,
+    by classroom_token.  No unscoped fallback — returns [] when nothing matches.
+    """
+    if not lp_ids and not classroom_tokens:
+        return []
+
+    conditions = []
+    if lp_ids:
+        conditions.append(
+            and_(
+                StudentPerformance.lesson_plan_id.in_(lp_ids),
+                StudentPerformance.is_active == True,
             )
         )
-        performances = result_g.scalars().all()
-
-    if not performances:
-        result_all = await db.execute(
-            select(StudentPerformance).where(StudentPerformance.is_active == True).limit(50)
+    if classroom_tokens:
+        # Normalize tokens for matching: strip whitespace and include
+        # dot-less variants (ป.2/1 ↔ ป2/1) since production stores both forms.
+        norm_tokens = set()
+        for t in classroom_tokens:
+            if not t:
+                continue
+            t = t.strip()
+            norm_tokens.add(t)
+            # Also add dot-less variant
+            norm_tokens.add(re.sub(r'^(ป|ม|อ)\.', r'\1', t))
+        conditions.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(list(norm_tokens)),
+                StudentPerformance.is_active == True,
+            )
         )
-        performances = result_all.scalars().all()
 
-    return performances
+    result = await db.execute(
+        select(StudentPerformance).where(or_(*conditions))
+    )
+    return result.scalars().all()
 
 
 def _compute_classroom_stats(
     performances: list,
-    course_grade: Optional[int],
     cls_filter_list: list,
 ) -> list:
-    """Compute per-classroom statistics from performances."""
+    """Compute per-classroom statistics from performances using percentage scores."""
     cls_map = defaultdict(list)
-    cls_grade_map = {}
     for p in performances:
-        if p.score is not None:
-            raw_token = p.classroom_token or "ห้องเรียนหลัก"
-            cls_map[raw_token].append(p.score)
-            if raw_token not in cls_grade_map and p.grade_level:
-                cls_grade_map[raw_token] = p.grade_level
+        pct = _score_pct(p)
+        if pct is None:
+            continue
+        raw_token = (p.classroom_token or "ห้องเรียนหลัก").strip()
+        cls_map[raw_token].append(pct)
 
     classrooms_stat = []
     for raw_token, cls_scores in cls_map.items():
@@ -176,9 +213,9 @@ def _compute_classroom_stats(
         c_var = sum((x - c_mean) ** 2 for x in cls_scores) / len(cls_scores)
         c_sd = sqrt(c_var)
         c_pass = sum(1 for s in cls_scores if s >= 60) / len(cls_scores) * 100
-        display_name = format_classroom_name(raw_token, course_grade or cls_grade_map.get(raw_token))
+        display_name = format_classroom_name(raw_token)
         if cls_filter_list and len(cls_map) == 1:
-            display_name = cls_filter_list[0]
+            display_name = format_classroom_name(cls_filter_list[0])
         classrooms_stat.append({
             "name": display_name,
             "mean_score": round(c_mean, 2),
@@ -191,33 +228,41 @@ def _compute_classroom_stats(
 
 async def _fallback_classroom_stats(
     db: AsyncSession,
+    teacher: "Teacher | None",
     cls_filter_list: list,
-    course_grade: Optional[int],
 ) -> list:
-    """Generate fallback classroom stats when no performance data exists."""
+    """Generate fallback classroom stats when no performance data exists.
+
+    Lists the teacher's real classrooms with zeroed stats so the UI shows
+    "no data yet" honestly instead of fabricated 75-90% numbers.
+    """
     from plugins.kru.models import Classroom
 
-    cls_names = cls_filter_list
-    if not cls_names:
-        cls_res = await db.execute(select(Classroom).where(Classroom.is_active == True))
+    cls_names = list(cls_filter_list)
+    if not cls_names and teacher is not None:
+        cls_res = await db.execute(
+            select(Classroom).where(
+                (Classroom.teacher_id == teacher.id) & (Classroom.is_active == True)
+            )
+        )
         db_classrooms = cls_res.scalars().all()
-        cls_names = [c.name for c in db_classrooms] if db_classrooms else ["ป.2/1", "ป.2/2", "ป.2/3"]
+        cls_names = [c.name for c in db_classrooms] if db_classrooms else []
+
     classrooms_stat = []
-    for idx, name in enumerate(cls_names):
-        base_score = 75.0 + (idx % 3) * 4.5
-        display_n = format_classroom_name(name, course_grade)
+    for name in cls_names:
+        display_n = format_classroom_name(name)
         classrooms_stat.append({
             "name": display_n,
-            "mean_score": round(base_score, 2),
-            "sd": round(4.8 - idx * 0.5, 2),
-            "alignment_score": round(base_score + 3.0, 1),
-            "pass_rate": round(base_score + 5.0, 1)
+            "mean_score": 0.0,
+            "sd": 0.0,
+            "alignment_score": 0.0,
+            "pass_rate": 0.0,
         })
     return classrooms_stat
 
 
 def _compute_summary_stats(scores: list, classrooms_stat: list) -> dict:
-    """Compute overall summary statistics."""
+    """Compute overall summary statistics from percentage scores (0-100)."""
     if scores:
         mean = sum(scores) / len(scores)
         variance = sum((x - mean) ** 2 for x in scores) / len(scores)
@@ -225,11 +270,11 @@ def _compute_summary_stats(scores: list, classrooms_stat: list) -> dict:
         pass_rate = sum(1 for s in scores if s >= 60) / len(scores) * 100
         red_zone = sum(1 for s in scores if s < 50)
     else:
-        c_means = [c["mean_score"] for c in classrooms_stat]
-        mean = sum(c_means) / len(c_means) if c_means else 75.0
-        sd = 4.5
-        pass_rate = 82.5
-        red_zone = 2
+        c_means = [c["mean_score"] for c in classrooms_stat if c.get("mean_score")]
+        mean = sum(c_means) / len(c_means) if c_means else 0.0
+        sd = 0.0
+        pass_rate = 0.0
+        red_zone = 0
     return {
         "mean": round(mean, 2),
         "sd": round(sd, 2),
@@ -436,13 +481,25 @@ async def _resolve_course_classrooms(db: AsyncSession, course_id: UUID, teacher:
     Returns:
         (lesson_plan_ids: List[UUID], classroom_tokens: List[str])
     """
+    from plugins.kru.models import Classroom
+
     # Try as AcademicContext first (or via classroom bridge)
     ac_res = await db.execute(
         select(AcademicContext).where(AcademicContext.id == course_id)
     )
     ac = ac_res.scalar_one_or_none()
+    bridged_classroom: Optional[Classroom] = None
     if not ac and teacher is not None:
         ac = await _resolve_course_context(db, teacher, course_id)
+        # When bridging from a Classroom, also grab the Classroom row so we
+        # can include its name as a token for NULL-lp performance matching.
+        if ac is not None:
+            cls_res = await db.execute(
+                select(Classroom).where(
+                    (Classroom.id == course_id) & (Classroom.is_active == True)
+                )
+            )
+            bridged_classroom = cls_res.scalar_one_or_none()
     if ac:
         # Get all lesson plan IDs under this context
         lp_res = await db.execute(
@@ -461,6 +518,9 @@ async def _resolve_course_classrooms(db: AsyncSession, course_id: UUID, teacher:
             ).distinct()
         )
         classroom_tokens = [r[0] for r in sar_res.all() if r[0]]
+        # Also include the bridged Classroom's name as a token.
+        if bridged_classroom and bridged_classroom.name:
+            classroom_tokens.append(bridged_classroom.name)
         return lp_ids, classroom_tokens
 
     # Try as LessonPlan

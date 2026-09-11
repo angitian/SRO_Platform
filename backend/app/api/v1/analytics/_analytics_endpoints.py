@@ -20,8 +20,6 @@ from plugins.kru.identity_factory import extract_canonical_hash
 
 from ._analytics_helpers import (
     parse_exam_list,
-    _extract_grade_from_text,
-    _resolve_course_grade,
     _resolve_course_context,
     _resolve_bloom_lp_ids,
     _match_item_to_objective,
@@ -31,6 +29,7 @@ from ._analytics_helpers import (
     _compute_summary_stats,
     _parse_classrooms,
     _resolve_course_classrooms,
+    _score_pct,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,25 +78,20 @@ async def get_hard_stats(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: AsyncSession = Depends(get_db)
 ):
-    from plugins.kru.models import LessonPlan, Classroom, AcademicContext
-
-    course_grade, _, is_ac = await _resolve_course_grade(db, course_id, current_teacher)
-    if course_grade is None and is_ac:
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
+    if not lp_ids and not ctx_classrooms:
         return {"classrooms": [], "summary": {}}
 
-    if not course_grade and classrooms:
-        course_grade = _extract_grade_from_text(classrooms)
+    cls_filter_list = _parse_classrooms(classrooms)
 
-    cls_filter_list = [c.strip() for c in classrooms.split(",") if c.strip()] if classrooms else []
+    performances = await _fetch_performances(db, lp_ids, ctx_classrooms)
 
-    performances = await _fetch_performances(db, course_id, course_grade)
-
-    classrooms_stat = _compute_classroom_stats(performances, course_grade, cls_filter_list)
+    classrooms_stat = _compute_classroom_stats(performances, cls_filter_list)
 
     if not classrooms_stat:
-        classrooms_stat = await _fallback_classroom_stats(db, cls_filter_list, course_grade)
+        classrooms_stat = await _fallback_classroom_stats(db, current_teacher, cls_filter_list)
 
-    scores = [p.score for p in performances if p.score is not None]
+    scores = [s for s in (_score_pct(p) for p in performances) if s is not None]
     summary = _compute_summary_stats(scores, classrooms_stat)
 
     return {

@@ -35,6 +35,7 @@ from plugins.kru.models import (
     AssessmentItem,
     AssessmentType,
     Classroom,
+    StudentPerformance,
 )
 
 
@@ -167,6 +168,26 @@ async def classroom_with_context(
         position_in_lesson=1,
     )
     db_session.add(item)
+    await db_session.flush()
+
+    # StudentPerformance records linked to the lesson plan.
+    # Mirrors production: grade_level=5 (unified), token="ป2/1 " (trailing space),
+    # score=0/1 raw, percentage=0 or 100.
+    for pct in (100.0, 0.0, 100.0, 0.0):
+        perf = StudentPerformance(
+            student_id=uuid.uuid4(),  # dummy — no FK constraint in SQLite test
+            lesson_plan_id=lp.id,
+            score=pct / 100.0,
+            max_score=1.0,
+            percentage=pct,
+            assessment_date=datetime.now(timezone.utc),
+            composite_token="STD-1-G5-C1-Y2024-MATH",
+            grade_level=5,
+            classroom_token="ป2/1 ",
+            academic_year="2024",
+            subject_code="MATH",
+        )
+        db_session.add(perf)
     await db_session.commit()
 
     return {
@@ -261,3 +282,62 @@ class TestAnalyticsClassroomResolution:
         # the synthetic default gaps (which use "LO-01" ids).
         real_gaps = [g for g in data["gaps"] if g.get("objective_id") != "LO-01"]
         assert len(real_gaps) >= 1
+
+    async def test_hard_stats_resolves_classroom_id_and_uses_percentage(
+        self, analytics_client, auth_headers, classroom_with_context
+    ):
+        """hard-stats should resolve a Classroom id and compute stats from
+        percentage (0-100), not raw score (0-1)."""
+        course_id = classroom_with_context["classroom"].id
+        resp = await analytics_client.get(
+            f"/api/v1/analytics/hard-stats/{course_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert "classrooms" in data
+        assert isinstance(data["classrooms"], list)
+        # 4 performances: 2×100% + 2×0% → mean=50, pass_rate=50
+        assert len(data["classrooms"]) >= 1
+        row = data["classrooms"][0]
+        assert row["mean_score"] == 50.0, f"expected 50.0 from percentage, got {row['mean_score']}"
+        assert row["pass_rate"] == 50.0, f"expected 50.0 pass_rate, got {row['pass_rate']}"
+        # Summary should also reflect percentage-based stats.
+        assert data["mean"] == 50.0
+        assert data["pass_rate"] == 50.0
+        assert data["red_zone"] == 2  # 2 records at 0% < 50
+
+    async def test_hard_stats_does_not_leak_other_teacher_data(
+        self, analytics_client, auth_headers, classroom_with_context, db_session
+    ):
+        """Performances from a different lesson plan must not be counted."""
+        # Add a performance under a different lesson plan (not in our context).
+        other_lp_id = uuid.uuid4()
+        other_perf = StudentPerformance(
+            student_id=uuid.uuid4(),
+            lesson_plan_id=other_lp_id,
+            score=1.0,
+            max_score=1.0,
+            percentage=100.0,
+            assessment_date=datetime.now(timezone.utc),
+            composite_token="STD-OTHER-G2-C2-Y2024-MATH",
+            grade_level=2,
+            classroom_token="ป.2/2",
+            academic_year="2024",
+            subject_code="MATH",
+        )
+        db_session.add(other_perf)
+        await db_session.commit()
+
+        course_id = classroom_with_context["classroom"].id
+        resp = await analytics_client.get(
+            f"/api/v1/analytics/hard-stats/{course_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        # Only our 4 performances (2×100 + 2×0) should be counted, not the other.
+        assert data["mean"] == 50.0, f"leak detected: mean={data['mean']}"
+        # The other classroom "ป.2/2" should not appear.
+        names = [c["name"] for c in data["classrooms"]]
+        assert "ป.2/2" not in names
