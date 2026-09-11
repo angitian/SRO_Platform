@@ -22,6 +22,9 @@ from ._analytics_helpers import (
     parse_exam_list,
     _extract_grade_from_text,
     _resolve_course_grade,
+    _resolve_course_context,
+    _resolve_bloom_lp_ids,
+    _match_item_to_objective,
     _fetch_performances,
     _compute_classroom_stats,
     _fallback_classroom_stats,
@@ -34,6 +37,41 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["analytics"])
 
 
+async def _resolve_course_lp_ids(
+    db: AsyncSession,
+    current_teacher: Teacher,
+    course_id: UUID,
+) -> tuple:
+    """Resolve a course_id (Classroom / AcademicContext / LessonPlan) to
+    (lp_ids, academic_context). Returns ([], None) when nothing resolves.
+
+    Centralizes the "Verify active context" block previously duplicated in
+    distractor-analysis / item-analysis / assessment-gap so classroom-backed
+    course ids resolve the same way as the lesson-plan pipeline.
+    """
+    from plugins.kru.models import LessonPlan
+
+    ctx = await _resolve_course_context(db, current_teacher, course_id)
+    if ctx:
+        if not ctx.is_active:
+            return [], None
+        lp_res = await db.execute(
+            select(LessonPlan.id).where(
+                (LessonPlan.academic_context_id == ctx.id) & (LessonPlan.is_active == True)
+            )
+        )
+        return [r[0] for r in lp_res.all()], ctx
+
+    # Fallback: direct LessonPlan id (legacy path).
+    lp_res = await db.execute(
+        select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True))
+    )
+    lp = lp_res.scalar_one_or_none()
+    if lp:
+        return [lp.id], None
+    return [], None
+
+
 @router.get("/hard-stats/{course_id}")
 async def get_hard_stats(
     course_id: UUID,
@@ -43,7 +81,7 @@ async def get_hard_stats(
 ):
     from plugins.kru.models import LessonPlan, Classroom, AcademicContext
 
-    course_grade, _, is_ac = await _resolve_course_grade(db, course_id)
+    course_grade, _, is_ac = await _resolve_course_grade(db, course_id, current_teacher)
     if course_grade is None and is_ac:
         return {"classrooms": [], "summary": {}}
 
@@ -84,29 +122,10 @@ async def get_distractor_analysis(
         
         exam_list = parse_exam_list(exams)
         
-        from plugins.kru.models import AcademicContext
-        
-        # Verify active context
-        ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
-        ac = ac_res.scalar_one_or_none()
-        if ac:
-            if not ac.is_active:
-                return {"items": [], "has_student_responses": False}
-            lp_res = await db.execute(
-                select(LessonPlan.id).where(
-                    (LessonPlan.academic_context_id == ac.id) & (LessonPlan.is_active == True)
-                )
-            )
-            lp_ids = [r[0] for r in lp_res.all()]
-        else:
-            lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
-            lp = lp_res.scalar_one_or_none()
-            if not lp:
-                return {"items": [], "has_student_responses": False}
-            ac_res = await db.execute(select(AcademicContext.is_active).where(AcademicContext.id == lp.academic_context_id))
-            if ac_res.scalar() is False:
-                return {"items": [], "has_student_responses": False}
-            lp_ids = [lp.id]
+        # Verify active context (supports Classroom / AcademicContext / LessonPlan ids)
+        lp_ids, _ = await _resolve_course_lp_ids(db, current_teacher, course_id)
+        if not lp_ids:
+            return {"items": [], "has_student_responses": False}
         
         # Prioritize exam batch items over lesson plan items
         if exam_list:
@@ -247,27 +266,10 @@ async def get_item_analysis(
         
         exam_list = parse_exam_list(exams)
         
-        # Verify active context
-        ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
-        ac = ac_res.scalar_one_or_none()
-        if ac:
-            if not ac.is_active:
-                return {"items": [], "has_student_responses": False}
-            lp_res = await db.execute(
-                select(LessonPlan.id).where(
-                    (LessonPlan.academic_context_id == ac.id) & (LessonPlan.is_active == True)
-                )
-            )
-            lp_ids = [r[0] for r in lp_res.all()]
-        else:
-            lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
-            lp = lp_res.scalar_one_or_none()
-            if not lp:
-                return {"items": [], "has_student_responses": False}
-            ac_res = await db.execute(select(AcademicContext.is_active).where(AcademicContext.id == lp.academic_context_id))
-            if ac_res.scalar() is False:
-                return {"items": [], "has_student_responses": False}
-            lp_ids = [lp.id]
+        # Verify active context (supports Classroom / AcademicContext / LessonPlan ids)
+        lp_ids, _ = await _resolve_course_lp_ids(db, current_teacher, course_id)
+        if not lp_ids:
+            return {"items": [], "has_student_responses": False}
         
         # Prioritize exam batch items over lesson plan items
         if exam_list:
@@ -468,32 +470,17 @@ async def get_assessment_gap(
 
         from plugins.kru.models import AcademicContext
         
-        # Verify active context
-        ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
-        ac = ac_res.scalar_one_or_none()
-        if ac:
-            if not ac.is_active:
-                return {"gaps": []}
-            lp_res = await db.execute(
-                select(LessonPlan.id).where(
-                    (LessonPlan.academic_context_id == ac.id) & (LessonPlan.is_active == True)
-                )
-            )
-            lp_ids = [r[0] for r in lp_res.all()]
-        else:
-            lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
-            lp = lp_res.scalar_one_or_none()
-            if not lp:
-                return {"gaps": []}
-            ac_res = await db.execute(select(AcademicContext.is_active).where(AcademicContext.id == lp.academic_context_id))
-            if ac_res.scalar() is False:
-                return {"gaps": []}
-            lp_ids = [lp.id]
+        # Verify active context (supports Classroom / AcademicContext / LessonPlan ids)
+        lp_ids, ctx = await _resolve_course_lp_ids(db, current_teacher, course_id)
+        if not lp_ids and not ctx:
+            return {"gaps": []}
+        # Use the resolved academic context id for objective lookups when available.
+        ctx_id = ctx.id if ctx else course_id
         
         obj_res = await db.execute(
             select(LearningObjective).where(
                 (LearningObjective.lesson_plan_id == course_id) |
-                (LearningObjective.academic_context_id == course_id) |
+                (LearningObjective.academic_context_id == ctx_id) |
                 (LearningObjective.lesson_plan_id.in_(lp_ids) if lp_ids else False)
             )
         )
@@ -561,6 +548,272 @@ async def get_assessment_gap(
     except Exception as e:
         logger.warning("Analytics: assessment-gap query failed for id=%s: %s", course_id, e)
         return {"gaps": []}
+
+
+@router.get("/curriculum-alignment/{course_id}")
+async def get_curriculum_alignment(
+    course_id: UUID,
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: AsyncSession = Depends(get_db),
+):
+    """Curriculum alignment per standard for a course (Classroom / AcademicContext /
+    LessonPlan id).
+
+    Returns the shape expected by the frontend `AlignmentTable`:
+        { standards: [{ code, name, body, covered, total, score, status }],
+          alignment_score, total_plans, total_objectives, has_objective_link }
+    """
+    try:
+        from plugins.kru.models import (
+            CurriculumStandard, LearningObjective, LessonPlan, AcademicContext,
+        )
+
+        ctx = await _resolve_course_context(db, current_teacher, course_id)
+        if not ctx:
+            return {
+                "standards": [],
+                "alignment_score": 0,
+                "total_plans": 0,
+                "total_objectives": 0,
+                "has_objective_link": False,
+            }
+
+        # Active lesson plans under this context.
+        lp_res = await db.execute(
+            select(LessonPlan.id, LessonPlan.obec_standard_codes, LessonPlan.subject_area, LessonPlan.grade_level)
+            .where((LessonPlan.academic_context_id == ctx.id) & (LessonPlan.is_active == True))
+        )
+        lp_rows = lp_res.all()
+        lp_ids = [r[0] for r in lp_rows]
+
+        # Learning objectives under this context.
+        if lp_ids:
+            obj_res = await db.execute(
+                select(LearningObjective).where(
+                    (LearningObjective.lesson_plan_id.in_(lp_ids)) & (LearningObjective.is_active == True)
+                )
+            )
+        else:
+            obj_res = await db.execute(
+                select(LearningObjective).where(
+                    (LearningObjective.academic_context_id == ctx.id) & (LearningObjective.is_active == True)
+                )
+            )
+        objectives = obj_res.scalars().all()
+
+        # Collect standard codes actually referenced by lesson plans / objectives.
+        referenced_codes: set = set()
+        for lp_id, lp_codes, _lp_subj, _lp_grade in lp_rows:
+            if lp_codes and isinstance(lp_codes, list):
+                for c in lp_codes:
+                    if c:
+                        referenced_codes.add(str(c).strip())
+        for obj in objectives:
+            cs = getattr(obj, "curriculum_standards", None)
+            if cs and isinstance(cs, list):
+                for c in cs:
+                    if c:
+                        referenced_codes.add(str(c).strip())
+
+        # Base standards: anything referenced, plus the curriculum_standards table
+        # rows matching the context's subject/grade (preferred bodies: OBEC, MOE).
+        base_standards: list = []
+        if referenced_codes:
+            std_res = await db.execute(
+                select(CurriculumStandard).where(
+                    (CurriculumStandard.is_active == True)
+                    & (CurriculumStandard.standard_code.in_(sorted(referenced_codes)))
+                )
+            )
+            base_standards = std_res.scalars().all()
+
+        # Supplement with standards table filtered by context subject + grade.
+        if ctx.subject_area or ctx.grade_level:
+            supp_res = await db.execute(
+                select(CurriculumStandard).where(
+                    (CurriculumStandard.is_active == True)
+                    & (CurriculumStandard.standard_body.in_(["OBEC", "MOE"]))
+                    & (CurriculumStandard.subject_area == ctx.subject_area if ctx.subject_area else True)
+                    & (CurriculumStandard.grade_level == ctx.grade_level if ctx.grade_level else True)
+                )
+            )
+            for s in supp_res.scalars().all():
+                if s not in base_standards:
+                    base_standards.append(s)
+
+        # Map each standard → count of lesson plans / objectives that reference it.
+        total_plans = len(lp_rows)
+        total_objectives = len(objectives)
+
+        standards_out = []
+        for s in base_standards:
+            code = s.standard_code
+            covered_plans = sum(
+                1 for _lp_id, lp_codes, _a, _b in lp_rows
+                if lp_codes and isinstance(lp_codes, list) and code in [str(c).strip() for c in lp_codes]
+            )
+            covered_objs = sum(
+                1 for obj in objectives
+                if obj.curriculum_standards and isinstance(obj.curriculum_standards, list)
+                and code in [str(c).strip() for c in obj.curriculum_standards]
+            )
+            covered = covered_plans + covered_objs
+            total = max(total_plans, 1)
+            score = round((covered / total) * 100) if total else 0
+            status = "pass" if score >= 80 else ("warn" if score >= 65 else "fail")
+            standards_out.append({
+                "code": code,
+                "name": s.standard_name or s.description or code,
+                "body": s.standard_body or "OBEC",
+                "covered": covered,
+                "total": total,
+                "score": score,
+                "status": status,
+            })
+
+        # If no standards table rows matched, synthesize entries from referenced
+        # codes so the table still reflects what lesson plans actually cite.
+        if not standards_out and referenced_codes:
+            for code in sorted(referenced_codes):
+                covered_plans = sum(
+                    1 for _lp_id, lp_codes, _a, _b in lp_rows
+                    if lp_codes and isinstance(lp_codes, list) and code in [str(c).strip() for c in lp_codes]
+                )
+                covered = covered_plans
+                total = max(total_plans, 1)
+                score = round((covered / total) * 100) if total else 0
+                status = "pass" if score >= 80 else ("warn" if score >= 65 else "fail")
+                standards_out.append({
+                    "code": code,
+                    "name": code,
+                    "body": "OBEC",
+                    "covered": covered,
+                    "total": total,
+                    "score": score,
+                    "status": status,
+                })
+
+        alignment_score = (
+            round(sum(s["score"] for s in standards_out) / len(standards_out))
+            if standards_out else 0
+        )
+        has_link = bool(referenced_codes) or bool(objectives)
+
+        return {
+            "standards": standards_out,
+            "alignment_score": alignment_score,
+            "total_plans": total_plans,
+            "total_objectives": total_objectives,
+            "has_objective_link": has_link,
+        }
+    except Exception as e:
+        logger.warning("Analytics: curriculum-alignment query failed for id=%s: %s", course_id, e)
+        return {
+            "standards": [],
+            "alignment_score": 0,
+            "total_plans": 0,
+            "total_objectives": 0,
+            "has_objective_link": False,
+        }
+
+
+@router.get("/bloom-mismatch/{course_id}")
+async def get_bloom_mismatch(
+    course_id: UUID,
+    exams: Optional[str] = Query(None),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: AsyncSession = Depends(get_db),
+):
+    """Bloom-level mismatch between assessment items and learning objectives.
+
+    Returns the shape expected by the frontend `SfBloomMismatch`:
+        { items, total_items, mismatched_count, mismatch_rate, has_objective_link }
+    """
+    try:
+        from plugins.kru.models import AssessmentItem, LearningObjective, ExamBatch
+
+        exam_list = parse_exam_list(exams)
+
+        # Resolve lesson plan ids (supports Classroom / AcademicContext / LessonPlan).
+        lp_ids, is_valid = await _resolve_bloom_lp_ids(db, course_id, current_teacher)
+        if not is_valid or not lp_ids:
+            return {
+                "items": [],
+                "total_items": 0,
+                "mismatched_count": 0,
+                "mismatch_rate": 0,
+                "has_objective_link": False,
+            }
+
+        # Fetch assessment items: explicit exam filter, else auto-discovered batches.
+        if exam_list:
+            item_res = await db.execute(
+                select(AssessmentItem).where(
+                    (AssessmentItem.extraction_batch_id.in_(exam_list))
+                    & (AssessmentItem.is_active == True)
+                ).order_by(AssessmentItem.extraction_batch_id, AssessmentItem.position_in_lesson, AssessmentItem.question_no)
+            )
+        else:
+            batch_res = await db.execute(
+                select(ExamBatch.id).where(
+                    (ExamBatch.status == "completed")
+                    & (ExamBatch.lesson_plan_id.in_(lp_ids))
+                )
+            )
+            auto_batch_ids = [r[0] for r in batch_res.all()]
+            if auto_batch_ids:
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.extraction_batch_id.in_(auto_batch_ids))
+                        & (AssessmentItem.is_active == True)
+                    ).order_by(AssessmentItem.extraction_batch_id, AssessmentItem.position_in_lesson, AssessmentItem.question_no)
+                )
+            else:
+                item_res = await db.execute(
+                    select(AssessmentItem).where(
+                        (AssessmentItem.lesson_plan_id.in_(lp_ids))
+                        & (AssessmentItem.is_active == True)
+                    ).order_by(AssessmentItem.position_in_lesson, AssessmentItem.question_no)
+                )
+        items = item_res.scalars().all()
+
+        # Fetch learning objectives for these lesson plans.
+        obj_res = await db.execute(
+            select(LearningObjective).where(
+                (LearningObjective.lesson_plan_id.in_(lp_ids)) & (LearningObjective.is_active == True)
+            )
+        )
+        objectives = obj_res.scalars().all()
+
+        entries = []
+        has_link = False
+        for idx, item in enumerate(items):
+            entry, _is_mismatch, linked = _match_item_to_objective(item, objectives, idx)
+            entries.append(entry)
+            if linked:
+                has_link = True
+
+        mismatched = sum(1 for e in entries if not e["matched"])
+        total_items = len(entries)
+        mismatch_rate = round((mismatched / total_items) * 100, 1) if total_items else 0
+
+        return {
+            "items": entries,
+            "mismatches": entries,
+            "total_items": total_items,
+            "mismatched_count": mismatched,
+            "mismatch_rate": mismatch_rate,
+            "has_objective_link": has_link,
+        }
+    except Exception as e:
+        logger.warning("Analytics: bloom-mismatch query failed for id=%s: %s", course_id, e)
+        return {
+            "items": [],
+            "total_items": 0,
+            "mismatched_count": 0,
+            "mismatch_rate": 0,
+            "has_objective_link": False,
+        }
 
 
 @router.get("/knowledge-map")

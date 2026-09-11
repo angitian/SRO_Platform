@@ -88,8 +88,13 @@ def _extract_grade_from_text(text: str) -> Optional[int]:
     return None
 
 
-async def _resolve_course_grade(db: AsyncSession, course_id: UUID) -> tuple:
-    """Resolve course grade level from LessonPlan or AcademicContext. Returns (grade, lp_or_ac, is_ac)."""
+async def _resolve_course_grade(db: AsyncSession, course_id: UUID, teacher: "Teacher | None" = None) -> tuple:
+    """Resolve course grade level from LessonPlan, AcademicContext, or Classroom.
+    Returns (grade, lp_or_ac, is_ac).
+
+    When `teacher` is supplied, Classroom ids are bridged to an AcademicContext
+    via `_resolve_course_context` so classroom-backed course cards resolve.
+    """
     from plugins.kru.models import LessonPlan, AcademicContext
 
     lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
@@ -104,12 +109,22 @@ async def _resolve_course_grade(db: AsyncSession, course_id: UUID) -> tuple:
         if not course_grade and lp.academic_level:
             course_grade = _extract_grade_from_text(lp.academic_level)
         return course_grade, lp, False
-    else:
-        ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
-        ac = ac_res.scalar_one_or_none()
-        if not ac or not ac.is_active:
+
+    # Try as AcademicContext directly.
+    ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
+    ac = ac_res.scalar_one_or_none()
+    if ac:
+        if not ac.is_active:
             return None, None, True
         return ac.grade_level, ac, True
+
+    # Try as a Classroom id (only when a teacher is available for scoping).
+    if teacher is not None:
+        ctx = await _resolve_course_context(db, teacher, course_id)
+        if ctx:
+            return ctx.grade_level, ctx, True
+
+    return None, None, True
 
 
 async def _fetch_performances(db: AsyncSession, course_id: UUID, course_grade: Optional[int]) -> list:
@@ -232,6 +247,74 @@ def _bloom_val(v) -> str:
     return str(v).lower()
 
 
+# Bloom taxonomy rank for mismatch comparison (cognitive domain).
+# Referenced by `_match_item_to_objective`; defined here so the helper works.
+_BLOOM_RANK = {
+    "remember": 1,
+    "understand": 2,
+    "apply": 3,
+    "analyze": 4,
+    "evaluate": 5,
+    "create": 6,
+}
+
+
+async def _resolve_course_context(
+    db: AsyncSession,
+    teacher: "Teacher",
+    course_id: UUID,
+) -> "AcademicContext | None":
+    """Resolve a course_id (which may be a Classroom id, AcademicContext id,
+    or LessonPlan id) to an AcademicContext.
+
+    Classroom ids are bridged via the existing find-or-create resolver in
+    `app/api/v1/kru/_shared.py`, mirroring the lesson-plan pipeline so that
+    classroom-backed course cards drive analytics without a schema change.
+
+    Returns the AcademicContext (or None if `course_id` does not resolve).
+    """
+    from plugins.kru.models import Classroom, LessonPlan
+    from app.api.v1.kru._shared import _find_or_create_academic_context_for_classroom
+    from app.models.user import User
+
+    # 1. Try as a real AcademicContext first.
+    ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
+    ac = ac_res.scalar_one_or_none()
+    if ac:
+        return ac
+
+    # 2. Try as a Classroom id (teacher-scoped).
+    cls_res = await db.execute(
+        select(Classroom).where(
+            (Classroom.id == course_id) & (Classroom.is_active == True)
+        )
+    )
+    classroom = cls_res.scalar_one_or_none()
+    if classroom:
+        # _find_or_create_academic_context_for_classroom needs a User object.
+        if not teacher.user_id:
+            return None
+        user_res = await db.execute(select(User).where(User.id == teacher.user_id))
+        user = user_res.scalar_one_or_none()
+        if not user:
+            return None
+        ctx, _ = await _find_or_create_academic_context_for_classroom(db, user, classroom)
+        return ctx
+
+    # 3. Try as a LessonPlan id → its academic_context.
+    lp_res = await db.execute(
+        select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True))
+    )
+    lp = lp_res.scalar_one_or_none()
+    if lp and lp.academic_context_id:
+        ac_res2 = await db.execute(
+            select(AcademicContext).where(AcademicContext.id == lp.academic_context_id)
+        )
+        return ac_res2.scalar_one_or_none()
+
+    return None
+
+
 def _build_mismatch_entry(
     item_id: str,
     q_no: str,
@@ -305,12 +388,18 @@ def _match_item_to_objective(item, objs: list, idx: int) -> tuple:
     return entry, True, False
 
 
-async def _resolve_bloom_lp_ids(db: AsyncSession, course_id: UUID) -> tuple:
-    """Resolve lesson plan IDs for bloom mismatch query. Returns (lp_ids, is_valid)."""
+async def _resolve_bloom_lp_ids(db: AsyncSession, course_id: UUID, teacher: "Teacher | None" = None) -> tuple:
+    """Resolve lesson plan IDs for bloom mismatch query. Returns (lp_ids, is_valid).
+
+    When `teacher` is supplied, Classroom ids are bridged to an AcademicContext
+    via `_resolve_course_context` so classroom-backed course cards resolve.
+    """
     from plugins.kru.models import AssessmentItem, LearningObjective, LessonPlan, AcademicContext
 
     ac_res = await db.execute(select(AcademicContext).where(AcademicContext.id == course_id))
     ac = ac_res.scalar_one_or_none()
+    if not ac and teacher is not None:
+        ac = await _resolve_course_context(db, teacher, course_id)
     if ac:
         if not ac.is_active:
             return [], False
@@ -320,15 +409,16 @@ async def _resolve_bloom_lp_ids(db: AsyncSession, course_id: UUID) -> tuple:
             )
         )
         lp_ids = [r[0] for r in lp_res.all()]
-    else:
-        lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
-        lp = lp_res.scalar_one_or_none()
-        if not lp:
-            return [], False
-        ac_res2 = await db.execute(select(AcademicContext.is_active).where(AcademicContext.id == lp.academic_context_id))
-        if ac_res2.scalar() is False:
-            return [], False
-        lp_ids = [lp.id]
+        return lp_ids, True
+
+    lp_res = await db.execute(select(LessonPlan).where((LessonPlan.id == course_id) & (LessonPlan.is_active == True)))
+    lp = lp_res.scalar_one_or_none()
+    if not lp:
+        return [], False
+    ac_res2 = await db.execute(select(AcademicContext.is_active).where(AcademicContext.id == lp.academic_context_id))
+    if ac_res2.scalar() is False:
+        return [], False
+    lp_ids = [lp.id]
     return lp_ids, True
 
 
@@ -338,19 +428,21 @@ def _parse_classrooms(classrooms: Optional[str]) -> List[str]:
     return [c.strip() for c in classrooms.split(",") if c.strip()]
 
 
-async def _resolve_course_classrooms(db: AsyncSession, course_id: UUID) -> tuple:
+async def _resolve_course_classrooms(db: AsyncSession, course_id: UUID, teacher: "Teacher | None" = None) -> tuple:
     """Resolve a course_id to (lp_ids, classroom_tokens) for matching StudentPerformance records.
 
-    Handles both AcademicContext IDs and LessonPlan IDs.
+    Handles AcademicContext IDs, LessonPlan IDs, and (when `teacher` is supplied)
+    Classroom IDs via `_resolve_course_context`.
     Returns:
         (lesson_plan_ids: List[UUID], classroom_tokens: List[str])
     """
-    # Try as AcademicContext first
+    # Try as AcademicContext first (or via classroom bridge)
     ac_res = await db.execute(
         select(AcademicContext).where(AcademicContext.id == course_id)
     )
     ac = ac_res.scalar_one_or_none()
-
+    if not ac and teacher is not None:
+        ac = await _resolve_course_context(db, teacher, course_id)
     if ac:
         # Get all lesson plan IDs under this context
         lp_res = await db.execute(
