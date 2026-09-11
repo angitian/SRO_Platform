@@ -10,15 +10,23 @@ import { kruApi } from "@/lib/kru-api";
 import { FilterContext } from "../analytics-dashboard";
 import { SrcBadge, Skeleton } from "../shared";
 import { useChartFont } from "@/lib/accessibility/chart-font";
+import type { BloomDomain } from "../multi-factor-analysis";
 
 const CHART_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#84cc16"];
+
+const DOMAIN_SUBTITLE: Record<BloomDomain, string> = {
+  cognitive: "GROUP BY classroom, bloom_taxonomy_level",
+  psychomotor: "GROUP BY classroom, psychomotor_domain",
+  affective: "GROUP BY classroom, affective_domain",
+};
 
 interface MfBloomCohortProps {
   courseId: string;
   filter?: FilterContext | null;
+  bloomDomain: BloomDomain;
 }
 
-export function MfBloomCohort({ courseId, filter }: MfBloomCohortProps) {
+export function MfBloomCohort({ courseId, filter, bloomDomain }: MfBloomCohortProps) {
   const { chartFont } = useChartFont();
   const classroomTokens: string[] = filter?.classrooms?.filter(Boolean) ?? [];
   const classroomKey = classroomTokens.join(",");
@@ -31,7 +39,7 @@ export function MfBloomCohort({ courseId, filter }: MfBloomCohortProps) {
     if (!courseId) return;
     setLoading(true);
     try {
-      const res = await kruApi.getBloomCohort(courseId, classroomTokens, dimension);
+      const res = await kruApi.getBloomCohort(courseId, classroomTokens, dimension, bloomDomain);
       const d = (res as any)?.data || {};
       setBloomCohort({ classrooms: d.classrooms || [], data: d.data || [] });
     } catch { 
@@ -39,7 +47,7 @@ export function MfBloomCohort({ courseId, filter }: MfBloomCohortProps) {
     } finally { 
       setLoading(false); 
     }
-  }, [courseId, classroomKey, dimension]);
+  }, [courseId, classroomKey, dimension, bloomDomain]);
 
   useEffect(() => { 
     fetch(); 
@@ -50,7 +58,7 @@ export function MfBloomCohort({ courseId, filter }: MfBloomCohortProps) {
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
         <div>
           <p className="text-sm font-bold text-foreground">📊 Bloom Cohort Analysis — % นักเรียนผ่านแต่ละระดับ (รายห้อง)</p>
-          <p className="text-xs text-muted-foreground mt-0.5">GROUP BY classroom, bloom_taxonomy_level</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{DOMAIN_SUBTITLE[bloomDomain]}</p>
         </div>
         <SrcBadge type="db" />
       </div>

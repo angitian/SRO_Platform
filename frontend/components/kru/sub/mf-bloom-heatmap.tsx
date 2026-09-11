@@ -6,8 +6,7 @@ import { Loader2 } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { FilterContext } from "../analytics-dashboard";
 import { SrcBadge } from "../shared";
-
-type BloomDomain = "cognitive" | "psychomotor" | "affective";
+import type { BloomDomain } from "../multi-factor-analysis";
 
 const DOMAIN_TABS: { key: BloomDomain; label: string; icon: string }[] = [
   { key: "cognitive", label: "พุทธิพิสัย", icon: "🧠" },
@@ -30,14 +29,15 @@ function cellIcon(v: number) {
 interface MfBloomHeatmapProps {
   courseId: string;
   filter?: FilterContext | null;
+  bloomDomain: BloomDomain;
+  onBloomDomainChange: (d: BloomDomain) => void;
 }
 
-export function MfBloomHeatmap({ courseId, filter }: MfBloomHeatmapProps) {
+export function MfBloomHeatmap({ courseId, filter, bloomDomain, onBloomDomainChange }: MfBloomHeatmapProps) {
   const classroomTokens: string[] = filter?.classrooms?.filter(Boolean) ?? [];
   const classroomKey = classroomTokens.join(",");
   const dimension = filter?.dimension || "classroom";
 
-  const [bloomDomain, setBloomDomain] = useState<BloomDomain>("cognitive");
   const [heatmapData, setHeatmapData] = useState<Array<Record<string, any>>>([]);
   const [loading, setLoading] = useState(false);
 
@@ -83,7 +83,7 @@ export function MfBloomHeatmap({ courseId, filter }: MfBloomHeatmapProps) {
         {DOMAIN_TABS.map((d) => (
           <button
             key={d.key}
-            onClick={() => setBloomDomain(d.key)}
+            onClick={() => onBloomDomainChange(d.key)}
             className={cn(
               "px-3 py-1.5 text-sm font-medium rounded-t-lg transition-all",
               bloomDomain === d.key

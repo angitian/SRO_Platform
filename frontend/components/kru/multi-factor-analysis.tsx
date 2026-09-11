@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { TabDbDashboard } from "./tabs/tab-db-dashboard";
 import { MfWeeklyTrends } from "./sub/mf-weekly-trends";
@@ -10,6 +11,8 @@ import { SubTabBar } from "./shared/sub-tab-bar";
 import type { FilterContext } from "./analytics-dashboard";
 
 import { Filter, Layers } from "lucide-react";
+
+export type BloomDomain = "cognitive" | "psychomotor" | "affective";
 
 const SUB_TABS = [
   { key: "overview", label: "🏫 ภาพรวมห้องเรียน" },
@@ -26,6 +29,9 @@ interface MultiFactorAnalysisProps {
 
 export function MultiFactorAnalysis({ courseId, filter, subTab }: MultiFactorAnalysisProps) {
   const router = useRouter();
+  // Bloom domain is owned here so the heatmap tabs drive BOTH the heatmap
+  // and the cohort chart below it (mirrors the student-learning tab pattern).
+  const [bloomDomain, setBloomDomain] = useState<BloomDomain>("cognitive");
 
   const handleSubTabChange = (key: string) => {
     const params = new URLSearchParams(window.location.search);
@@ -72,8 +78,13 @@ export function MultiFactorAnalysis({ courseId, filter, subTab }: MultiFactorAna
       {subTab === "progress" && <MfWeeklyTrends courseId={courseId} filter={filter} />}
       {subTab === "bloom" && (
         <>
-          <MfBloomHeatmap courseId={courseId} filter={filter} />
-          <MfBloomCohort courseId={courseId} filter={filter} />
+          <MfBloomHeatmap
+            courseId={courseId}
+            filter={filter}
+            bloomDomain={bloomDomain}
+            onBloomDomainChange={setBloomDomain}
+          />
+          <MfBloomCohort courseId={courseId} filter={filter} bloomDomain={bloomDomain} />
         </>
       )}
       {subTab === "remedial" && <MfRemediation courseId={courseId} filter={filter} />}
