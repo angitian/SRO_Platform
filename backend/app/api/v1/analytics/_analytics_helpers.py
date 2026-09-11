@@ -192,29 +192,63 @@ async def _fetch_performances(
     return result.scalars().all()
 
 
+def _aggregate_per_student(performances: list) -> dict:
+    """Group performances by student_id → per-student average percentage (0-100).
+
+    A student with N records (e.g. one per assessment item from a total-score
+    sheet) is collapsed to a single average.  Records without student_id are
+    each treated as their own unit so they are not silently dropped.
+    """
+    per_student: "defaultdict[str, list[float]]" = defaultdict(list)
+    for p in performances:
+        pct = _score_pct(p)
+        if pct is None:
+            continue
+        sid = p.student_id
+        if sid is None:
+            # No student_id — treat each record as its own unit.
+            sid = f"__rec__{id(p)}"
+        per_student[str(sid)].append(pct)
+    return {sid: sum(v) / len(v) for sid, v in per_student.items()}
+
+
 def _compute_classroom_stats(
     performances: list,
     cls_filter_list: list,
 ) -> list:
-    """Compute per-classroom statistics from performances using percentage scores."""
-    cls_map = defaultdict(list)
+    """Compute per-classroom statistics using per-student average percentage.
+
+    Each student is collapsed to a single average first (so a 20-item total
+    score sheet counts as 1 student, not 20 records).  Stats are then
+    computed over the per-student averages, matching the meaning of
+    "นักเรียน" used elsewhere in the dashboard.
+    """
+    # Group performances by classroom_token → student_id → [percentages]
+    cls_student_map: "defaultdict[str, defaultdict[str, list[float]]]" = defaultdict(
+        lambda: defaultdict(list)
+    )
     for p in performances:
         pct = _score_pct(p)
         if pct is None:
             continue
         raw_token = (p.classroom_token or "ห้องเรียนหลัก").strip()
-        cls_map[raw_token].append(pct)
+        sid = p.student_id
+        if sid is None:
+            sid = f"__rec__{id(p)}"
+        cls_student_map[raw_token][str(sid)].append(pct)
 
     classrooms_stat = []
-    for raw_token, cls_scores in cls_map.items():
-        if not cls_scores:
+    for raw_token, students in cls_student_map.items():
+        # Per-student averages
+        student_avgs = [sum(v) / len(v) for v in students.values()]
+        if not student_avgs:
             continue
-        c_mean = sum(cls_scores) / len(cls_scores)
-        c_var = sum((x - c_mean) ** 2 for x in cls_scores) / len(cls_scores)
+        c_mean = sum(student_avgs) / len(student_avgs)
+        c_var = sum((x - c_mean) ** 2 for x in student_avgs) / len(student_avgs)
         c_sd = sqrt(c_var)
-        c_pass = sum(1 for s in cls_scores if s >= 60) / len(cls_scores) * 100
+        c_pass = sum(1 for s in student_avgs if s >= 60) / len(student_avgs) * 100
         display_name = format_classroom_name(raw_token)
-        if cls_filter_list and len(cls_map) == 1:
+        if cls_filter_list and len(cls_student_map) == 1:
             display_name = format_classroom_name(cls_filter_list[0])
         classrooms_stat.append({
             "name": display_name,

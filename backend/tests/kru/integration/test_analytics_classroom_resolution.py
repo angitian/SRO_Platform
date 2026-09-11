@@ -297,15 +297,72 @@ class TestAnalyticsClassroomResolution:
         data = resp.json()
         assert "classrooms" in data
         assert isinstance(data["classrooms"], list)
-        # 4 performances: 2×100% + 2×0% → mean=50, pass_rate=50
+        # 4 performances with 4 distinct student_ids: 2×100% + 2×0%.
+        # Per-student aggregation: 2 students avg 100, 2 students avg 0 → mean=50.
         assert len(data["classrooms"]) >= 1
         row = data["classrooms"][0]
         assert row["mean_score"] == 50.0, f"expected 50.0 from percentage, got {row['mean_score']}"
         assert row["pass_rate"] == 50.0, f"expected 50.0 pass_rate, got {row['pass_rate']}"
-        # Summary should also reflect percentage-based stats.
+        # Summary should also reflect per-student stats.
         assert data["mean"] == 50.0
         assert data["pass_rate"] == 50.0
-        assert data["red_zone"] == 2  # 2 records at 0% < 50
+        # 2 students averaged 0% → red_zone counts students, not records.
+        assert data["red_zone"] == 2
+
+    async def test_hard_stats_aggregates_per_student_not_per_record(
+        self, analytics_client, auth_headers, classroom_with_context, db_session
+    ):
+        """A total-score sheet stores N records per student (one per item).
+        Red Zone / pass_rate / SD must count students, not records.
+
+        Adds 3 students × 2 records each:
+          A: 100, 0   → avg 50  (watch)
+          B: 100, 100 → avg 100 (normal)
+          C: 0, 0     → avg 0   (risk / red zone)
+        Expected per-student stats: mean=50, pass_rate≈33.3 (1/3), red_zone=1.
+        If the code regressed to per-record counting, red_zone would be 3
+        (the three 0% records) and pass_rate would be 50% (3 of 6 records).
+        """
+        lp = classroom_with_context["lesson_plan"]
+        token = "ป2/1 "
+        sid_a, sid_b, sid_c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        for sid, pcts in ((sid_a, (100.0, 0.0)), (sid_b, (100.0, 100.0)), (sid_c, (0.0, 0.0))):
+            for pct in pcts:
+                db_session.add(StudentPerformance(
+                    student_id=sid,
+                    lesson_plan_id=lp.id,
+                    score=pct / 100.0,
+                    max_score=1.0,
+                    percentage=pct,
+                    assessment_date=datetime.now(timezone.utc),
+                    composite_token=f"STD-{sid.hex[:6]}-G5-C1-Y2024-MATH",
+                    grade_level=5,
+                    classroom_token=token,
+                    academic_year="2024",
+                    subject_code="MATH",
+                ))
+        await db_session.commit()
+
+        course_id = classroom_with_context["classroom"].id
+        resp = await analytics_client.get(
+            f"/api/v1/analytics/hard-stats/{course_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        # 4 original (4 distinct students) + 3 new students = 7 students total.
+        # Original: 2×100 + 2×0 → contributes 200 + 0 = 200 across 4 students.
+        # New: 50 + 100 + 0 = 150 across 3 students.
+        # Combined mean = (200 + 150) / 7 ≈ 50.0.
+        # Red zone (avg < 50): 2 original (avg 0) + 1 new (avg 0) = 3 students.
+        assert data["red_zone"] == 3, (
+            f"expected 3 students in red zone (per-student), got {data['red_zone']}"
+        )
+        # Pass rate: students with avg >= 60. Original: 2 (avg 100). New: 1 (avg 100).
+        # = 3 of 7 ≈ 42.9%.
+        assert 42.0 <= data["pass_rate"] <= 44.0, (
+            f"expected ~42.9% pass_rate (per-student), got {data['pass_rate']}"
+        )
 
     async def test_hard_stats_does_not_leak_other_teacher_data(
         self, analytics_client, auth_headers, classroom_with_context, db_session

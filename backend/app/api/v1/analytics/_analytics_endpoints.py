@@ -30,6 +30,7 @@ from ._analytics_helpers import (
     _parse_classrooms,
     _resolve_course_classrooms,
     _score_pct,
+    _aggregate_per_student,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,10 @@ async def get_hard_stats(
     if not classrooms_stat:
         classrooms_stat = await _fallback_classroom_stats(db, current_teacher, cls_filter_list)
 
-    scores = [s for s in (_score_pct(p) for p in performances) if s is not None]
+    # Aggregate per student first so Red Zone / pass_rate / SD count students
+    # (not records).  A 20-item total-score sheet should yield 1 student, not 20.
+    per_student = _aggregate_per_student(performances)
+    scores = list(per_student.values())
     summary = _compute_summary_stats(scores, classrooms_stat)
 
     return {
@@ -937,7 +941,7 @@ async def get_weekly_trends(
 ):
     """Average score per week per grouping, derived from StudentPerformance.assessment_date."""
     # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
-    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
 
     # Determine grouping column based on dimension
     if dimension == "grade_level":
@@ -1042,7 +1046,7 @@ async def get_bloom_cohort(
     domain = (bloom_domain or "cognitive").lower()
 
     # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
-    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
 
     # Build course filter: match via lesson_plan_id OR via classroom_token for NULL lp records
     course_filters = []
@@ -1152,6 +1156,9 @@ async def get_red_zone(
     db: AsyncSession = Depends(get_db),
 ):
     """Count students in normal / watch / risk buckets per grouping."""
+    # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
+
     # Determine grouping column based on dimension
     if dimension == "grade_level":
         group_col = StudentPerformance.grade_level
@@ -1159,6 +1166,18 @@ async def get_red_zone(
         group_col = StudentPerformance.composite_token
     else:
         group_col = StudentPerformance.classroom_token
+
+    course_filters = []
+    if lp_ids:
+        course_filters.append(StudentPerformance.lesson_plan_id.in_(lp_ids))
+    if ctx_classrooms:
+        course_filters.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(ctx_classrooms),
+            )
+        )
+    course_filters.append(StudentPerformance.lesson_plan_id == course_id)
 
     q = (
         select(
@@ -1168,7 +1187,7 @@ async def get_red_zone(
         )
         .where(
             and_(
-                StudentPerformance.lesson_plan_id == course_id,
+                or_(*course_filters),
                 StudentPerformance.is_active == True,
                 StudentPerformance.percentage.isnot(None),
             )
@@ -1220,6 +1239,21 @@ async def get_remediation_groups(
     db: AsyncSession = Depends(get_db),
 ):
     """Group students who need remediation by Learning Objective."""
+    # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
+
+    course_filters = []
+    if lp_ids:
+        course_filters.append(StudentPerformance.lesson_plan_id.in_(lp_ids))
+    if ctx_classrooms:
+        course_filters.append(
+            and_(
+                StudentPerformance.lesson_plan_id.is_(None),
+                StudentPerformance.classroom_token.in_(ctx_classrooms),
+            )
+        )
+    course_filters.append(StudentPerformance.lesson_plan_id == course_id)
+
     q = (
         select(
             StudentPerformance.learning_objective_id,
@@ -1232,7 +1266,7 @@ async def get_remediation_groups(
         .join(LearningObjective, StudentPerformance.learning_objective_id == LearningObjective.id)
         .where(
             and_(
-                StudentPerformance.lesson_plan_id == course_id,
+                or_(*course_filters),
                 StudentPerformance.is_active == True,
                 StudentPerformance.percentage.isnot(None),
                 StudentPerformance.percentage < threshold,
@@ -1293,7 +1327,7 @@ async def get_hake_gain(
     Otherwise falls back to chronological pairing on StudentPerformance records.
     """
     # Resolve course_id to lesson plan IDs and classroom tokens for NULL lesson_plan_id fallback
-    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id)
+    lp_ids, ctx_classrooms = await _resolve_course_classrooms(db, course_id, current_teacher)
 
     # Build course filter: match via lesson_plan_id OR via classroom_token for NULL lp records
     course_filters = []
