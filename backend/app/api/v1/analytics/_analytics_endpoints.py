@@ -31,6 +31,7 @@ from ._analytics_helpers import (
     _resolve_course_classrooms,
     _score_pct,
     _aggregate_per_student,
+    format_classroom_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -1201,15 +1202,19 @@ async def get_red_zone(
     result = await db.execute(q)
     rows = result.all()
 
-    # Group by dimension key -> unique students -> worst percentage
-    classroom_students: dict = defaultdict(dict)
+    # Group by dimension key -> unique students -> average percentage.
+    # Using average (not worst score) matches the per-student semantics used
+    # by hard-stats / overview so a student with 1 wrong item out of 20 is
+    # not forced into the "risk" bucket.
+    per_student_scores: "defaultdict[tuple, list[float]]" = defaultdict(list)
     for row in rows:
         cls = str(row[0]) if row[0] is not None else "N/A"
         student_token = row.composite_token or "unknown"
-        pct = float(row.percentage)
-        # Keep the worst score per student
-        if student_token not in classroom_students[cls] or pct < classroom_students[cls][student_token]:
-            classroom_students[cls][student_token] = pct
+        per_student_scores[(cls, student_token)].append(float(row.percentage))
+
+    classroom_students: "defaultdict[str, dict[str, float]]" = defaultdict(dict)
+    for (cls, student_token), pcts in per_student_scores.items():
+        classroom_students[cls][student_token] = sum(pcts) / len(pcts)
 
     red_zone_rows = []
     for cls, students in classroom_students.items():
@@ -1218,7 +1223,7 @@ async def get_red_zone(
         risk = sum(1 for p in students.values() if p < 50)
         total = len(students)
         red_zone_rows.append({
-            "classroom": cls,
+            "classroom": format_classroom_name(cls),
             "normal": normal,
             "watch": watch,
             "risk": risk,
@@ -1298,6 +1303,54 @@ async def get_remediation_groups(
             }
         groups[lo_id]["studentCount"] += 1
         groups[lo_id]["students"].add(row.composite_token or "unknown")
+
+    # Fallback: records with no learning_objective_id (e.g. total-score sheets)
+    # are grouped per classroom using per-student average percentage, so
+    # students below threshold still surface instead of being hidden by the
+    # inner join on LearningObjective.
+    unlinked_filters = list(course_filters)
+    unlinked_q = (
+        select(
+            StudentPerformance.composite_token,
+            StudentPerformance.percentage,
+            StudentPerformance.classroom_token,
+        )
+        .where(
+            and_(
+                or_(*unlinked_filters),
+                StudentPerformance.is_active == True,
+                StudentPerformance.percentage.isnot(None),
+                StudentPerformance.learning_objective_id.is_(None),
+            )
+        )
+    )
+    if cls_list:
+        unlinked_q = unlinked_q.where(StudentPerformance.classroom_token.in_(cls_list))
+    unlinked_result = await db.execute(unlinked_q)
+    unlinked_rows = unlinked_result.all()
+
+    # Per (classroom, student) average → below threshold → fallback group
+    unlinked_scores: "defaultdict[tuple, list[float]]" = defaultdict(list)
+    for row in unlinked_rows:
+        cls = (row.classroom_token or "ห้องเรียนหลัก").strip()
+        student_token = row.composite_token or "unknown"
+        unlinked_scores[(cls, student_token)].append(float(row.percentage))
+
+    fallback_by_classroom: "defaultdict[str, set]" = defaultdict(set)
+    for (cls, student_token), pcts in unlinked_scores.items():
+        avg = sum(pcts) / len(pcts)
+        if avg < threshold:
+            fallback_by_classroom[cls].add(student_token)
+
+    for cls, students in fallback_by_classroom.items():
+        display_name = format_classroom_name(cls)
+        groups[f"__fallback__{display_name}"] = {
+            "lo": display_name,
+            "title": "นักเรียนที่ต้องซ่อมเสริม (ไม่ระบุจุดประสงค์)",
+            "bloomLevel": "-",
+            "studentCount": len(students),
+            "students": set(students),
+        }
 
     # Convert sets to lists
     group_list = []

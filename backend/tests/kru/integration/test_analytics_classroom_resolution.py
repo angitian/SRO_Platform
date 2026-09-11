@@ -398,3 +398,96 @@ class TestAnalyticsClassroomResolution:
         # The other classroom "ป.2/2" should not appear.
         names = [c["name"] for c in data["classrooms"]]
         assert "ป.2/2" not in names
+
+    async def test_red_zone_uses_average_not_worst_score(
+        self, analytics_client, auth_headers, classroom_with_context, db_session
+    ):
+        """Red Zone should bucket students by per-student average, not worst
+        record. A student with records (100, 0) averages 50 → "watch", not
+        "risk" (which worst-score semantics would produce)."""
+        lp = classroom_with_context["lesson_plan"]
+        token = "ป2/1 "
+        # 3 new students × 2 records each:
+        #   A: 100, 0   → avg 50  (watch)
+        #   B: 100, 100 → avg 100 (normal)
+        #   C: 0, 0     → avg 0   (risk)
+        sid_a, sid_b, sid_c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        for sid, pcts in ((sid_a, (100.0, 0.0)), (sid_b, (100.0, 100.0)), (sid_c, (0.0, 0.0))):
+            for pct in pcts:
+                db_session.add(StudentPerformance(
+                    student_id=sid,
+                    lesson_plan_id=lp.id,
+                    score=pct / 100.0,
+                    max_score=1.0,
+                    percentage=pct,
+                    assessment_date=datetime.now(timezone.utc),
+                    composite_token=f"STD-{sid.hex[:6]}-G5-C1-Y2024-MATH",
+                    grade_level=5,
+                    classroom_token=token,
+                    academic_year="2024",
+                    subject_code="MATH",
+                ))
+        await db_session.commit()
+
+        course_id = classroom_with_context["classroom"].id
+        resp = await analytics_client.get(
+            f"/api/v1/analytics/red-zone/{course_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        rows = resp.json()["rows"]
+        # The original fixture has 4 records all sharing composite_token
+        # "STD-1-G5-C1-Y2024-MATH" → 1 student with avg (100+0+100+0)/4 = 50 → watch.
+        # New 3 students (unique tokens): B avg 100 → normal, A avg 50 → watch, C avg 0 → risk.
+        # Combined: normal=1, watch=2, risk=1, total=4.
+        row = next((r for r in rows if r["classroom"] == "ป.2/1"), None)
+        assert row is not None, f"ป.2/1 not in {rows}"
+        assert row["normal"] == 1, f"expected 1 normal, got {row['normal']}"
+        assert row["watch"] == 2, f"expected 2 watch, got {row['watch']}"
+        assert row["risk"] == 1, f"expected 1 risk, got {row['risk']}"
+        assert row["total"] == 4, f"expected total 4, got {row['total']}"
+
+    async def test_remediation_groups_fallback_for_unlinked_records(
+        self, analytics_client, auth_headers, classroom_with_context, db_session
+    ):
+        """When performance records have no learning_objective_id (total-score
+        sheet), remediation-groups should still surface students below
+        threshold via a per-classroom fallback group, not return empty."""
+        lp = classroom_with_context["lesson_plan"]
+        token = "ป2/1 "
+        # 2 students with no learning_objective_id:
+        #   A: 100, 0 → avg 50 (below 60 threshold → needs remediation)
+        #   B: 100, 100 → avg 100 (above threshold → no remediation)
+        sid_a, sid_b = uuid.uuid4(), uuid.uuid4()
+        for sid, pcts in ((sid_a, (100.0, 0.0)), (sid_b, (100.0, 100.0))):
+            for pct in pcts:
+                db_session.add(StudentPerformance(
+                    student_id=sid,
+                    lesson_plan_id=lp.id,
+                    score=pct / 100.0,
+                    max_score=1.0,
+                    percentage=pct,
+                    assessment_date=datetime.now(timezone.utc),
+                    composite_token=f"STD-{sid.hex[:6]}-G5-C1-Y2024-MATH",
+                    grade_level=5,
+                    classroom_token=token,
+                    academic_year="2024",
+                    subject_code="MATH",
+                    learning_objective_id=None,  # no LO link → fallback path
+                ))
+        await db_session.commit()
+
+        course_id = classroom_with_context["classroom"].id
+        resp = await analytics_client.get(
+            f"/api/v1/analytics/remediation-groups/{course_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        groups = resp.json()["groups"]
+        # The original fixture's 4 records share composite_token "STD-1-..."
+        # → 1 student avg 50 (below 60). New: A avg 50 (below 60), B avg 100 (above).
+        # Fallback group for ป.2/1 should include original 1 + new A = 2 students.
+        fallback = [g for g in groups if "ไม่ระบุจุดประสงค์" in g["title"]]
+        assert len(fallback) >= 1, f"expected fallback group, got {groups}"
+        assert fallback[0]["studentCount"] >= 1
+        assert fallback[0]["lo"] == "ป.2/1"

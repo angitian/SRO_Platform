@@ -154,7 +154,7 @@ export function MfRemediation({ courseId, filter }: MfRemediationProps) {
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
           <div>
             <p className="text-sm font-bold text-foreground">🚦 สรุปนักเรียนกลุ่มเสี่ยงรายห้องเรียน (Red Zone Aggregate)</p>
-            <p className="text-xs text-muted-foreground mt-0.5">student_performances GROUP BY classroom · performance buckets</p>
+            <p className="text-xs text-muted-foreground mt-0.5">student_performances GROUP BY classroom · average per student</p>
           </div>
           <SrcBadge type="db" />
         </div>
