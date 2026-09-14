@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ArrowLeft, User, Building2, GraduationCap, Shield, Save, ExternalLink, AlertCircle, CheckCircle2 } from "lucide-react";
 import { postgresApi } from "@/lib/api";
+import { SchoolSearch } from "@/components/kru/school-search";
+import type { SchoolSuggestion } from "@/components/kru/school-search";
+import { SchoolVerify } from "@/components/kru/school-verify";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 interface TeacherProfile {
@@ -61,6 +64,10 @@ function ProfilePageContent() {
   const [saved, setSaved] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isMandatory, setIsMandatory] = useState(false);
+  // School verification (MOE 2568 master data)
+  const [verifyStatus, setVerifyStatus] = useState<"unchecked" | "found" | "not_found">("unchecked");
+  const [schoolVerified, setSchoolVerified] = useState<SchoolSuggestion | null>(null);
+  const [allowUnverified, setAllowUnverified] = useState(false);
 
   // Load from backend database (fallback to localStorage) on mount
   useEffect(() => {
@@ -136,6 +143,14 @@ function ProfilePageContent() {
 
   const handleSave = async () => {
     if (!validate()) return;
+    if (verifyStatus !== "found" && !allowUnverified) {
+      setErrors((prev) => ({
+        ...prev,
+        school_id:
+          "กรุณาเลือกโรงเรียนจากรายการค้นหา หรือตรวจสอบรหัสสถานศึกษาให้ตรงกับข้อมูล MOE 2568 (หรือทำเครื่องหมาย \"บันทึกต่อโดยไม่ยืนยัน\")",
+      }));
+      return;
+    }
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
     setSaved(true);
@@ -292,12 +307,22 @@ function ProfilePageContent() {
               </label>
               {isEditing ? (
                 <>
-                  <Input
-                    type="text"
+                  <SchoolSearch
                     value={profile.school_name}
-                    onChange={(e) => handleChange("school_name", e.target.value)}
-                    placeholder="เช่น โรงเรียนบ้านหนองขอน"
-                    className={errors.school_name ? "border-red-300 focus-visible:ring-red-200" : ""}
+                    onSelect={(school) => {
+                      setSchoolVerified(school);
+                      setVerifyStatus(school ? "found" : "unchecked");
+                      setProfile((prev) => ({
+                        ...prev,
+                        school_name: school ? school.name : prev.school_name,
+                        school_id: school ? school.code : prev.school_id,
+                      }));
+                      if (errors.school_name) {
+                        setErrors((prev) => ({ ...prev, school_name: undefined }));
+                      }
+                    }}
+                    placeholder="พิมพ์ชื่อโรงเรียนเพื่อค้นหา (ข้อมูล MOE 2568)"
+                    inputClassName={errors.school_name ? "border-red-300 focus-visible:ring-red-200" : ""}
                   />
                   {errors.school_name && (
                     <p className="text-xs text-red-500 mt-1 flex items-center gap-1">
@@ -305,6 +330,9 @@ function ProfilePageContent() {
                       {errors.school_name}
                     </p>
                   )}
+                  <p className="text-xs text-gray-500 mt-1">
+                    พิมพ์ชื่อเพื่อค้นหา หรือกรอกด้วยตนเองแล้วตรวจสอบรหัส
+                  </p>
                 </>
               ) : (
                 <p className="text-sm text-gray-900 py-2">{profile.school_name || "-"}</p>
@@ -322,10 +350,30 @@ function ProfilePageContent() {
                   <Input
                     type="text"
                     value={profile.school_id}
-                    onChange={(e) => handleSchoolIdChange(e.target.value)}
+                    onChange={(e) => {
+                      handleSchoolIdChange(e.target.value);
+                      setSchoolVerified(null);
+                      setVerifyStatus("unchecked");
+                    }}
                     placeholder="เช่น 1012345678 (ตัวเลข 10 หลัก)"
                     maxLength={10}
                     className={errors.school_id ? "border-red-300 focus-visible:ring-red-200" : ""}
+                  />
+                  <SchoolVerify
+                    schoolId={profile.school_id}
+                    presetSchool={schoolVerified}
+                    onVerified={(school) => {
+                      setSchoolVerified(school);
+                      setVerifyStatus(school ? "found" : "not_found");
+                      setProfile((prev) =>
+                        !prev.school_name.trim() && school
+                          ? { ...prev, school_name: school.name }
+                          : prev
+                      );
+                      if (errors.school_id) {
+                        setErrors((prev) => ({ ...prev, school_id: undefined }));
+                      }
+                    }}
                   />
                   {errors.school_id ? (
                     <p className="text-xs text-red-500 mt-1 flex items-center gap-1">
@@ -336,6 +384,18 @@ function ProfilePageContent() {
                     <p className="text-xs text-gray-500 mt-1">
                       กรอกตัวเลข 10 หลักเท่านั้น ({profile.school_id.length}/10)
                     </p>
+                  )}
+                  {profile.school_id.length === 10 && verifyStatus !== "found" && (
+                    <label className="flex items-start gap-2 text-xs text-gray-500 mt-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowUnverified}
+                        onChange={(e) => setAllowUnverified(e.target.checked)}
+                        className="mt-0.5"
+                        aria-label="บันทึกต่อโดยไม่ยืนยัน"
+                      />
+                      <span>บันทึกต่อโดยไม่ยืนยัน (โรงเรียนอาจเพิ่งเปิดใหม่หลังข้อมูลปี 2568)</span>
+                    </label>
                   )}
                 </>
               ) : (

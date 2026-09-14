@@ -22,6 +22,9 @@ import { Card } from "@/components/ui/card";
 import { postgresApi, clearApiCache } from "@/lib/api";
 import { kruApi } from "@/lib/kru-api";
 import { keyring } from "@/lib/keyring";
+import { SchoolSearch } from "./school-search";
+import type { SchoolSuggestion } from "./school-search";
+import { SchoolVerify } from "./school-verify";
 
 // ── Constants (mirrors profile page) ─────────────────────────────────────────
 const DEPARTMENTS = [
@@ -217,6 +220,10 @@ function StepProfile({
   const [errors, setErrors] = useState<Partial<Record<keyof TeacherProfile, string>>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // School verification (MOE 2568 master data)
+  const [verifyStatus, setVerifyStatus] = useState<"unchecked" | "found" | "not_found">("unchecked");
+  const [schoolVerified, setSchoolVerified] = useState<SchoolSuggestion | null>(null);
+  const [allowUnverified, setAllowUnverified] = useState(false);
 
   // Pre-fill from backend if exists
   useEffect(() => {
@@ -254,6 +261,12 @@ function StepProfile({
 
   const handleSave = async () => {
     if (!validate()) return;
+    if (verifyStatus !== "found" && !allowUnverified) {
+      setSaveError(
+        'กรุณาเลือกโรงเรียนจากรายการค้นหา หรือตรวจสอบรหัสสถานศึกษาให้ตรงกับข้อมูล MOE 2568 (หรือทำเครื่องหมาย "บันทึกต่อโดยไม่ยืนยัน")'
+      );
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
@@ -311,26 +324,63 @@ function StepProfile({
           />
         </Field>
         <Field label="ชื่อโรงเรียน" icon={Building2} error={errors.school_name} required>
-          <Input
+          <SchoolSearch
             value={profile.school_name}
-            onChange={(e) => setProfile({ ...profile, school_name: e.target.value })}
-            placeholder="เช่น โรงเรียนบ้านหนองขอน"
-            aria-label="ชื่อโรงเรียน"
+            onSelect={(school) => {
+              setSchoolVerified(school);
+              setVerifyStatus(school ? "found" : "unchecked");
+              setProfile((prev) => ({
+                ...prev,
+                school_name: school ? school.name : prev.school_name,
+                school_id: school ? school.code : prev.school_id,
+              }));
+            }}
+            placeholder="พิมพ์ชื่อโรงเรียนเพื่อค้นหา (ข้อมูล MOE 2568)"
+            ariaLabel="ชื่อโรงเรียน"
           />
+          <p className="text-xs text-muted-foreground mt-1">
+            พิมพ์ชื่อเพื่อค้นหา หรือกรอกด้วยตนเองแล้วตรวจสอบรหัส
+          </p>
         </Field>
         <Field label="รหัสสถานศึกษา 10 หลัก" icon={Shield} error={errors.school_id} required>
           <Input
             value={profile.school_id}
-            onChange={(e) =>
-              setProfile({ ...profile, school_id: e.target.value.replace(/\D/g, "").slice(0, 10) })
-            }
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, "").slice(0, 10);
+              setProfile({ ...profile, school_id: digits });
+              setSchoolVerified(null);
+              setVerifyStatus("unchecked");
+            }}
             placeholder="เช่น 1012345678"
             maxLength={10}
             aria-label="รหัสสถานศึกษา 10 หลัก"
           />
+          <SchoolVerify
+            schoolId={profile.school_id}
+            presetSchool={schoolVerified}
+            onVerified={(school) => {
+              setSchoolVerified(school);
+              setVerifyStatus(school ? "found" : "not_found");
+              setProfile((prev) =>
+                !prev.school_name.trim() && school ? { ...prev, school_name: school.name } : prev
+              );
+            }}
+          />
           <p className="text-xs text-muted-foreground mt-1">
             ตัวเลข 10 หลัก ({profile.school_id.length}/10)
           </p>
+          {profile.school_id.length === 10 && verifyStatus !== "found" && (
+            <label className="flex items-start gap-2 text-xs text-muted-foreground mt-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowUnverified}
+                onChange={(e) => setAllowUnverified(e.target.checked)}
+                className="mt-0.5"
+                aria-label="บันทึกต่อโดยไม่ยืนยัน"
+              />
+              <span>บันทึกต่อโดยไม่ยืนยัน (โรงเรียนอาจเพิ่งเปิดใหม่หลังข้อมูลปี 2568)</span>
+            </label>
+          )}
         </Field>
         <Field label="กลุ่มสาระการเรียนรู้">
           <select

@@ -97,7 +97,7 @@ class School(Base):
     __tablename__ = "schools"
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    name = Column(String(255), nullable=False)
+    name = Column(String(255), nullable=False, index=True)
     code = Column(String(50), unique=True, nullable=False)
     address = Column(Text)
     district = Column(String(100))
@@ -111,6 +111,15 @@ class School(Base):
     school_mode_enabled = Column(Boolean, default=False, nullable=False)
     default_standards = Column(JSON, default=lambda: ["OBEC", "MOE"])
     is_active = Column(Boolean, default=True)
+    # ── MOE/OBEC master data (seeded from docs/v2/school68.xlsx) ────────────
+    department_code = Column(String(2))       # รหัสสังกัด (e.g. "10" = สพฐ.)
+    department_name = Column(String(255))     # ชื่อสังกัด
+    sub_district = Column(String(100))        # ตำบล
+    postcode = Column(String(5))              # รหัสไปรษณีย์
+    latitude = Column(Numeric(10, 7))
+    longitude = Column(Numeric(10, 7))
+    data_source = Column(String(255))         # แหล่งข้อมูล (e.g. "MOE catalog school68")
+    data_year = Column(String(4))             # ปีข้อมูล (พ.ศ., e.g. "2568")
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     
