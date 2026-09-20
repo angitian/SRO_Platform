@@ -105,6 +105,8 @@ obec/backup/
 
 # DB backups (pg_dump, SQLite dumps, etc.)
 backups/
+# pg_dump backups at repo root (contain PII — never commit)
+db_backup_*.sql
 
 # Backend runtime state (snapshots, backups, states.json)
 backend/data/state/

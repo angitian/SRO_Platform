@@ -6,6 +6,7 @@ import uuid
 from typing import Tuple, Dict, Any, Optional
 from fastapi import HTTPException
 from sqlalchemy import select, and_, or_, cast, String
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
@@ -297,7 +298,7 @@ async def _find_or_create_academic_context_for_classroom(
     school, _ = await _get_or_create_school_teacher(db, user)
     academic_level, ctx_grade_level = _unified_grade_to_academic(classroom.grade_level or 4)
 
-    existing = (
+    existing_rows = (
         await db.execute(
             select(AcademicContext).where(
                 and_(
@@ -311,8 +312,18 @@ async def _find_or_create_academic_context_for_classroom(
                 )
             )
         )
-    ).scalar_one_or_none()
-    if existing:
+    ).scalars().all()
+    if existing_rows:
+        # Race condition guard: two concurrent requests can both create the
+        # same context (they did on 2026-09-20 for classroom "2/1"). Prefer the
+        # fully-initialized row (project_id set); otherwise the first match.
+        existing = next((r for r in existing_rows if r.project_id), existing_rows[0])
+        if len(existing_rows) > 1:
+            logger.warning(
+                "[CLASSROOM→CTX] %d duplicate active contexts for classroom=%s — using ctx=%s (duplicates: %s)",
+                len(existing_rows), classroom.id, existing.id,
+                ", ".join(str(r.id) for r in existing_rows if r.id != existing.id),
+            )
         logger.info(
             "[CLASSROOM→CTX] reused ctx=%s project=%s for classroom=%s",
             existing.id, existing.project_id, classroom.id,
@@ -333,7 +344,34 @@ async def _find_or_create_academic_context_for_classroom(
         language_of_instruction="Thai",
     )
     db.add(ctx)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Lost a race with a concurrent create of the same context — reuse the
+        # winner instead of 500ing (the unique partial index enforces it).
+        await db.rollback()
+        winner = (
+            await db.execute(
+                select(AcademicContext).where(
+                    and_(
+                        AcademicContext.owner_id == user.id,
+                        AcademicContext.name == classroom.name,
+                        AcademicContext.academic_level == academic_level,
+                        AcademicContext.grade_level == ctx_grade_level,
+                        AcademicContext.semester == classroom.semester,
+                        AcademicContext.academic_year == classroom.academic_year,
+                        AcademicContext.is_active == True,
+                    )
+                )
+            )
+        ).scalars().first()
+        if winner:
+            logger.info(
+                "[CLASSROOM→CTX] race lost for classroom=%s — reusing ctx=%s",
+                classroom.id, winner.id,
+            )
+            return winner, False
+        raise
 
     project = Project(
         name=f"KRU - {classroom.name}",

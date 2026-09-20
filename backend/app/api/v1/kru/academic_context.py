@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, get_database_session
 from app.models.user import User
 from app.models.project import Project
-from app.models.document import Document
+from app.models.document import Document, ProcessingStatus
 from plugins.kru.models import AcademicContext, LLMUsageLog, LessonPlan, StudentPerformance, Teacher, School
 from plugins.kru.schemas import AcademicContextCreate, AcademicContextUpdate, LLMUsageSummaryResponse
 from app.api.dependencies.rbac import _inject_user_context, require_role
@@ -369,7 +369,12 @@ async def get_academic_contexts(
                     Document.project_id == c.project_id,
                     Document.is_deleted == False,
                     Document.doc_metadata.op('->>')('is_exam') == 'true',
-                    Document.processing_status.in_(["completed", "verified"])
+                    # documents.processing_status is a native PG enum with values
+                    # UPLOADED/PROCESSING/COMPLETED/FAILED/PENDING — there is no
+                    # "verified" state for documents (only lesson_plans, which is
+                    # a String column, uses "verified"). Compare with the enum
+                    # member so SQLAlchemy binds the correct stored label.
+                    Document.processing_status.in_([ProcessingStatus.COMPLETED])
                 ))
             )
             saved_exam_docs = saved_res.scalar() or 0
