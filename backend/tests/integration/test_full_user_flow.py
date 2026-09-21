@@ -19,7 +19,7 @@ class TestFullUserFlow:
                 "email": "flowtest@example.com",
                 "username": "flowtest",
                 "full_name": "Flow Test User",
-                "password": "FlowTest!"
+                "password": "FlowTest1!"
             }
         )
         
@@ -41,7 +41,7 @@ class TestFullUserFlow:
             json={
                 "name": "Flow Test Project",
                 "description": "A project for testing complete flow",
-                "plugin_type": "KRU",
+                "plugin_type": "kru",
                 "settings": {}
             }
         )
@@ -145,7 +145,7 @@ class TestFullUserFlow:
             json={
                 "name": "User1 Project",
                 "description": "Project for user 1",
-                "plugin_type": "KRU",
+                "plugin_type": "kru",
                 "settings": {}
             }
         )
@@ -234,11 +234,11 @@ class TestFullUserFlow:
         access_token = register_response.json()["access_token"]
         auth_headers = {"Authorization": f"Bearer {access_token}"}
         
-        # Change password
+        # Change password (endpoint takes query params)
         change_response = await client.post(
             "/api/v1/auth/change-password",
             headers=auth_headers,
-            json={
+            params={
                 "current_password": "OldPass123!",
                 "new_password": "NewPass123!"
             }

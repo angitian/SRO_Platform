@@ -26,7 +26,7 @@ class TestDocumentProcessing:
         assert upload_response.status_code == status.HTTP_201_CREATED
         document_data = upload_response.json()
         document_id = document_data["id"]
-        assert document_data["processing_status"] == "UPLOADED"
+        assert document_data["processing_status"] == "uploaded"
         
         # Step 2: Get document details immediately after upload
         detail_response = await client.get(
@@ -36,7 +36,7 @@ class TestDocumentProcessing:
         
         assert detail_response.status_code == status.HTTP_200_OK
         detail_data = detail_response.json()
-        assert detail_data["processing_status"] == "UPLOADED"
+        assert detail_data["processing_status"] == "uploaded"
         
         # Step 3: Get document chunks (should be empty initially)
         chunks_response = await client.get(
@@ -54,21 +54,21 @@ class TestDocumentProcessing:
             f"/api/v1/documents/{document_id}",
             headers=auth_headers,
             json={
-                "processing_status": "PROCESSING",
+                "processing_status": "processing",
                 "metadata": {"processing_started": True}
             }
         )
         
         assert update_response.status_code == status.HTTP_200_OK
         update_data = update_response.json()
-        assert update_data["processing_status"] == "PROCESSING"
+        assert update_data["processing_status"] == "processing"
         
         # Step 5: Simulate processing completion
         complete_response = await client.put(
             f"/api/v1/documents/{document_id}",
             headers=auth_headers,
             json={
-                "processing_status": "COMPLETED",
+                "processing_status": "completed",
                 "metadata": {
                     "processing_completed": True,
                     "chunks_created": 3,
@@ -79,7 +79,7 @@ class TestDocumentProcessing:
         
         assert complete_response.status_code == status.HTTP_200_OK
         complete_data = complete_response.json()
-        assert complete_data["processing_status"] == "COMPLETED"
+        assert complete_data["processing_status"] == "completed"
         
         # Step 6: Get project statistics to see updated counts
         stats_response = await client.get(
@@ -96,10 +96,13 @@ class TestDocumentProcessing:
         
         document_ids = []
         
-        # Upload multiple documents
+        # Upload multiple documents. Content must differ per file — the
+        # upload endpoint dedups by sha256(file_hash), so two identical files
+        # collapse into one row (intentional re-entrant behavior).
+        second_text = sample_text_file + b"\nsecond document content"
         for i, (filename, content, content_type) in enumerate([
             ("doc1.txt", sample_text_file, "text/plain"),
-            ("doc2.txt", sample_text_file, "text/plain"),
+            ("doc2.txt", second_text, "text/plain"),
             ("doc1.pdf", sample_pdf_file, "application/pdf")
         ]):
             files = {"file": (filename, content, content_type)}
@@ -161,8 +164,11 @@ class TestDocumentProcessing:
             data=data2
         )
         
-        assert response2.status_code == status.HTTP_400_BAD_REQUEST
-        assert "Document with same content already exists" in response2.json()["detail"]
+        # Duplicate detection now returns the existing document (201) for
+        # re-entrant workflows instead of 400.
+        assert response2.status_code == status.HTTP_201_CREATED
+        assert response2.json().get("message") == "existing_document"
+        assert response2.json()["id"] == response1.json()["id"]
         
         # Upload same content to different project (should succeed)
         # Create another project
@@ -172,7 +178,7 @@ class TestDocumentProcessing:
             json={
                 "name": "Another Project",
                 "description": "For testing duplicate detection",
-                "plugin_type": "KRU",
+                "plugin_type": "kru",
                 "settings": {}
             }
         )
@@ -213,7 +219,7 @@ class TestDocumentProcessing:
             f"/api/v1/documents/{document_id}",
             headers=auth_headers,
             json={
-                "processing_status": "ERROR",
+                "processing_status": "failed",
                 "metadata": {
                     "error_message": "Text extraction failed",
                     "error_code": "EXTRACTION_ERROR"
@@ -223,7 +229,7 @@ class TestDocumentProcessing:
         
         assert error_response.status_code == status.HTTP_200_OK
         error_data = error_response.json()
-        assert error_data["processing_status"] == "ERROR"
+        assert error_data["processing_status"] == "failed"
         assert error_data["metadata"]["error_message"] == "Text extraction failed"
         
         # Verify document is still accessible despite error
@@ -234,7 +240,7 @@ class TestDocumentProcessing:
         
         assert detail_response.status_code == status.HTTP_200_OK
         detail_data = detail_response.json()
-        assert detail_data["processing_status"] == "ERROR"
+        assert detail_data["processing_status"] == "failed"
     
     async def test_document_deletion_cascade(self, client: AsyncClient, auth_headers: dict, test_project: dict, sample_text_file: bytes):
         """Test document deletion and its effects on project statistics"""
