@@ -345,7 +345,8 @@ def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
     """Decrypt a student name using AES-256-GCM.
 
     Handles three formats:
-    - v1 prefix: v1:<nonce_b64>:<ciphertext_b64>
+    - v1 prefix: v1:{ciphertext_b64}:{nonce_b64} (canonical) or the older
+      swapped v1:{nonce_b64}:{ciphertext_b64} — GCM auth selects the order
     - JSON string: { ct: base64, nonce: base64 } (deprecated)
     - JSON string: { ciphertext: base64, nonce: base64 } (new)
     """
@@ -357,20 +358,24 @@ def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
         import base64
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        ct_b64 = None
-        nonce_b64 = None
+        candidate_pairs: list = []
 
         if encrypted_name.startswith("v1:"):
             parts = encrypted_name[3:].split(":")
             if len(parts) >= 2:
-                nonce_b64 = parts[0]
-                ct_b64 = parts[1]
+                # Two conventions exist in the wild:
+                #   canonical  v1:{ciphertext}:{nonce}  (EncryptionService.encrypt_versioned)
+                #   legacy     v1:{nonce}:{ciphertext}  (older writers / frontend unwrap)
+                # GCM authentication distinguishes them — try both orders.
+                candidate_pairs = [(parts[0], parts[1]), (parts[1], parts[0])]
         else:
             payload = json.loads(encrypted_name)
             ct_b64 = payload.get("ct") or payload.get("ciphertext")
             nonce_b64 = payload.get("nonce") or payload.get("iv")
+            if ct_b64 and nonce_b64:
+                candidate_pairs = [(ct_b64, nonce_b64)]
 
-        if not ct_b64 or not nonce_b64:
+        if not candidate_pairs:
             return ""
 
         # Decode the base64 key — must be exactly 32 bytes for AES-256
@@ -380,10 +385,16 @@ def decrypt_student_name(encrypted_name: str, encryption_key_b64: str) -> str:
             return ""
 
         aesgcm = AESGCM(key)
-        ciphertext = base64.b64decode(ct_b64)
-        nonce = base64.b64decode(nonce_b64)
-        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
-        return plaintext.decode("utf-8")
+        for ct_b64, nonce_b64 in candidate_pairs:
+            try:
+                ciphertext = base64.b64decode(ct_b64)
+                nonce = base64.b64decode(nonce_b64)
+                plaintext = aesgcm.decrypt(nonce, ciphertext, None)
+                return plaintext.decode("utf-8")
+            except Exception:
+                continue  # wrong order / bad key — try next candidate
+        logger.warning("Failed to decrypt student name: no candidate matched")
+        return ""
     except Exception as e:
         logger.warning("Failed to decrypt student name: %s", e)
         return ""

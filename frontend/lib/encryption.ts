@@ -32,7 +32,7 @@ export class ClientEncryption {
 
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      key.buffer as ArrayBuffer,
+      key as BufferSource,
       { name: 'AES-GCM' },
       false,
       ['encrypt']
@@ -41,7 +41,7 @@ export class ClientEncryption {
     const encrypted = await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv: nonce, additionalData: aad as BufferSource | undefined },
       cryptoKey,
-      data.buffer as ArrayBuffer
+      data as BufferSource
     );
 
     return {
@@ -54,11 +54,11 @@ export class ClientEncryption {
     const ciphertext = Uint8Array.from(atob(encrypted.ciphertext), c => c.charCodeAt(0));
     const nonce = Uint8Array.from(atob(encrypted.nonce), c => c.charCodeAt(0));
 
-    const rawKeyBuffer = key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength);
-
+    // Pass the view directly: Node's webcrypto rejects a bare ArrayBuffer
+    // (browsers accept both) — a Uint8Array works everywhere.
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      rawKeyBuffer as ArrayBuffer,
+      key as BufferSource,
       { name: 'AES-GCM' },
       false,
       ['decrypt']
@@ -88,13 +88,13 @@ export class ClientEncryption {
     
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      key.buffer as ArrayBuffer,
+      key as BufferSource,
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']
     );
     
-    const signature = await crypto.subtle.sign('HMAC', cryptoKey, data.buffer as ArrayBuffer);
+    const signature = await crypto.subtle.sign('HMAC', cryptoKey, data as BufferSource);
     const hash = new Uint8Array(signature);
     const bytes = hash.slice(0, 10);
     return this.base32Encode(bytes);
@@ -234,18 +234,47 @@ export async function aesGcmEncrypt(plaintext: string, cryptoKey: CryptoKey): Pr
  * Compatible with deprecated aes-gcm.ts format, ClientEncryption output,
  * and Phase 4.6 versioned format.
  */
+async function _decryptVersioned(
+  ciphertextJson: string,
+  cryptoKey: CryptoKey
+): Promise<string> {
+  // Canonical order is v1:{ciphertext}:{nonce}; an earlier convention wrote
+  // v1:{nonce}:{ciphertext}. GCM auth uniquely identifies the correct order —
+  // try canonical first, then the swapped interpretation.
+  const parsed = parseVersionedCiphertext(ciphertextJson);
+  const attempts: Array<{ ciphertext: string; nonce: string }> = [
+    { ciphertext: parsed.ciphertext, nonce: parsed.nonce },
+    { ciphertext: parsed.nonce, nonce: parsed.ciphertext },
+  ];
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    try {
+      // Wrap in Uint8Array: browsers accept a bare ArrayBuffer, but Node's
+      // webcrypto (used in Jest/CI) rejects it ("3rd argument is not instance
+      // of ArrayBuffer, Buffer, TypedArray, or DataView"). A typed view works
+      // in both.
+      const ciphertext = new Uint8Array(_base64ToArrayBuffer(attempt.ciphertext));
+      const nonceBytes = new Uint8Array(_base64ToArrayBuffer(attempt.nonce));
+      const decrypted = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: nonceBytes },
+        cryptoKey,
+        ciphertext
+      );
+      return new TextDecoder().decode(decrypted);
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  // DOMException is not `instanceof Error` in jsdom — surface the real reason.
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`AES-GCM decryption failed: ${String(lastError)}`);
+}
+
 export async function aesGcmDecrypt(ciphertextJson: string, cryptoKey: CryptoKey): Promise<string> {
-  // Phase 4.6: versioned format `v1:{ct_b64}:{nonce_b64}`
+  // Phase 4.6: versioned format `v1:{ct_b64}:{nonce_b64}` (either field order)
   if (isVersionedCiphertext(ciphertextJson)) {
-    const parsed = parseVersionedCiphertext(ciphertextJson);
-    const ciphertext = _base64ToArrayBuffer(parsed.ciphertext);
-    const nonceBytes = new Uint8Array(_base64ToArrayBuffer(parsed.nonce));
-    const decrypted = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: nonceBytes },
-      cryptoKey,
-      ciphertext
-    );
-    return new TextDecoder().decode(decrypted);
+    return _decryptVersioned(ciphertextJson, cryptoKey);
   }
 
   // Legacy JSON format
@@ -254,7 +283,9 @@ export async function aesGcmDecrypt(ciphertextJson: string, cryptoKey: CryptoKey
   const nonce = payload.nonce ?? payload.iv;
   if (!ct || !nonce) throw new Error("Invalid encrypted payload format");
 
-  const ciphertext = _base64ToArrayBuffer(ct);
+  // Uint8Array view (see _decryptVersioned — Node webcrypto rejects bare
+  // ArrayBuffer; browsers accept both).
+  const ciphertext = new Uint8Array(_base64ToArrayBuffer(ct));
   const nonceBytes = new Uint8Array(_base64ToArrayBuffer(nonce));
 
   const decrypted = await crypto.subtle.decrypt(

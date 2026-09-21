@@ -97,12 +97,21 @@ class EncryptionService:
         - `v1:{ct_b64}:{nonce_b64}` (new standard format)
         - `{"ct": "...", "nonce": "..."}` (legacy JSON format)
         - `{"ciphertext": "...", "nonce": "..."}` (ClientEncryption format)
+
+        Format-tolerance note: an earlier frontend/backend convention wrote
+        `v1:{nonce_b64}:{ct_b64}` (swapped). GCM authentication uniquely
+        identifies the correct order, so both are attempted — canonical first,
+        swapped as fallback. New writers MUST use the canonical order.
         """
         if versioned_str.startswith(f"{self.CIPHERTEXT_VERSION}:"):
             parts = versioned_str.split(":", 2)
             if len(parts) != 3:
                 raise ValueError("Invalid versioned ciphertext format")
-            return self.decrypt(parts[1], parts[2], key, aad)
+            try:
+                return self.decrypt(parts[1], parts[2], key, aad)
+            except Exception:
+                # Swapped-order legacy writer: v1:{nonce}:{ciphertext}
+                return self.decrypt(parts[2], parts[1], key, aad)
 
         # Legacy JSON format
         import json

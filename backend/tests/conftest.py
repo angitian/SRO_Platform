@@ -25,9 +25,12 @@ TEST_DATABASE_URL = os.environ.get(
 )
 _IS_POSTGRES = TEST_DATABASE_URL.startswith("postgresql")
 
-if _IS_POSTGRES:
-    # Must be set BEFORE app.config.settings is imported (module-level singleton).
-    os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+# Must be set BEFORE app.config.settings is imported (module-level singleton).
+# Default mode is SQLite (deterministic, zero-setup); TEST_DATABASE_URL pointing
+# at postgresql+asyncpg opts into the layer-2 PG suite. Forcing the value here
+# also prevents backend/.env's DATABASE_URL (a real dev PostgreSQL URL) from
+# leaking into tests that hit un-overridden DB dependencies.
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 # Third-party Imports
 import pytest
@@ -156,12 +159,17 @@ def _make_csrf_hook(clients: list) -> callable:
         if request.method.upper() in {m.upper() for m in settings.csrf_safe_methods}:
             return
         client = clients[0]
-        token = client.cookies.get(settings.csrf_cookie_name) or TEST_CSRF_TOKEN
-        client.cookies.set(settings.csrf_cookie_name, token)
+        # Read the current cookie if the jar has exactly one; a Set-Cookie from
+        # an auth endpoint may have left multiple same-name cookies, in which
+        # case httpx raises CookieConflict — fall back to the fixed test token.
+        try:
+            token = client.cookies.get(settings.csrf_cookie_name) or TEST_CSRF_TOKEN
+        except Exception:
+            token = TEST_CSRF_TOKEN
         # httpx merges the cookie jar into the request BEFORE event hooks run,
-        # so setting client.cookies here alone would be too late for this
-        # request — patch the Cookie header directly (merging with any cookies
-        # the jar already attached, e.g. auth cookies from a previous login).
+        # so mutating client.cookies here would be too late (and can conflict
+        # with Set-Cookie entries). Patch the Cookie header directly instead,
+        # merging with whatever the jar already attached (e.g. auth cookies).
         existing_cookie = request.headers.get("cookie", "")
         if settings.csrf_cookie_name not in existing_cookie:
             separator = "; " if existing_cookie else ""

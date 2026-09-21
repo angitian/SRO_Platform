@@ -13,7 +13,9 @@ Run (requires a test PostgreSQL, e.g. mode-1 harness):
     venv\\Scripts\\python.exe -m pytest tests/integration_pg/ -v
 
 The parent tests/conftest.py detects the PG URL and replays Alembic
-migrations (production deploy path) instead of create_all.
+migrations (production deploy path) instead of create_all. When
+TEST_DATABASE_URL is not a PostgreSQL URL, every test here is skipped so the
+plain `pytest tests/` run stays green on SQLite.
 """
 import os
 
@@ -21,7 +23,12 @@ import pytest
 
 _IS_POSTGRES = os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql")
 
-pytestmark = pytest.mark.skipif(
-    not _IS_POSTGRES,
-    reason="Layer-2 tests require TEST_DATABASE_URL=postgresql+asyncpg://...",
-)
+_SKIP_REASON = "Layer-2 tests require TEST_DATABASE_URL=postgresql+asyncpg://..."
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip the whole directory when not pointed at a real PostgreSQL."""
+    if not _IS_POSTGRES:
+        skip = pytest.mark.skip(reason=_SKIP_REASON)
+        for item in items:
+            item.add_marker(skip)

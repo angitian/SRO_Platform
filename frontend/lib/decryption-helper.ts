@@ -40,12 +40,15 @@ export function unwrapEncryptedName(encryptedName: any): {
       if (encryptedName.startsWith("v1:")) {
         const parts = encryptedName.substring(3).split(":");
         if (parts.length >= 2) {
-          const nonce = parts[0] ?? "";
-          const ct = parts[1] ?? "";
+          // Two field orders exist in the wild (canonical ct:nonce and the
+          // older nonce:ct). Without the key we cannot tell which — so pass
+          // the raw versioned string through (jsonStr) and let aesGcmDecrypt
+          // try both orders with GCM auth. ct/nonce keep the legacy parse for
+          // the ClientEncryption fallback path only.
           return {
-            ct,
-            nonce,
-            jsonStr: JSON.stringify({ ct, nonce }),
+            ct: parts[1] ?? "",
+            nonce: parts[0] ?? "",
+            jsonStr: encryptedName,
           };
         }
       }

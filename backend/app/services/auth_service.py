@@ -516,14 +516,20 @@ Reference: docs/DEVELOPMENT_GUIDELINES.md#security-guidelines
     async def change_password(self, user_id: str, current_password: str, new_password: str) -> Dict[str, Any]:
         """Change user password"""
         
-        # Convert string UUID to UUID object for proper comparison
-        try:
-            user_uuid = uuid.UUID(user_id)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID format"
-            )
+        # current_user.id arrives as a uuid.UUID object from the SQLAlchemy
+        # model — uuid.UUID(uuid_obj) raises AttributeError (it expects str).
+        # Normalize both forms.
+        if isinstance(user_id, uuid.UUID):
+            user_uuid = user_id
+        else:
+            # Convert string UUID to UUID object for proper comparison
+            try:
+                user_uuid = uuid.UUID(user_id)
+            except (ValueError, AttributeError):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid user ID format"
+                )
         
         user_result = await self.db.execute(
             select(User).where(
