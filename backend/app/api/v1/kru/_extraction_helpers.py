@@ -9,7 +9,7 @@ from typing import Dict, Any, Optional, List
 
 from plugins.kru.obec_db import get_indicators as get_obec_indicators
 from plugins.kru.schemas import CurriculumAlignmentItem
-from plugins.kru.lesson_plan_parser import MetadataResult
+from plugins.kru._lesson_plan_models import MetadataResult
 
 from ._helpers import _parse_llm_json
 

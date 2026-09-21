@@ -23,7 +23,7 @@ from plugins.kru.models import (
 from app.services.llm.usage import (
     record_llm_usage, LLMCallTimer, estimate_cost_usd, estimate_cost_thb, _extract_tokens,
 )
-from plugins.kru.lesson_plan_parser import MetadataExtractor
+from plugins.kru._lesson_plan_metadata import MetadataExtractor
 from app.services.spatial_graph import (
     process_pdf_to_payload, build_exam_structure_user_prompt, EXAM_STRUCTURE_SYSTEM_PROMPT,
 )

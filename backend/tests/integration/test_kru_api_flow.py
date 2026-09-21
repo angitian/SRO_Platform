@@ -157,26 +157,5 @@ class TestKRUVerify:
         pytest.skip("Verification endpoint test requires pre-populated data")
 
 
-class TestKRUReportGenerator:
-    """Test KRU Report Generator (unit test, not HTTP)"""
-
-    @pytest.mark.asyncio
-    async def test_report_generator_initialization(self):
-        """Test that KRUReportGenerator can be initialized"""
-        from plugins.kru.report_generator import KRUReportGenerator, ReportType
-
-        generator = KRUReportGenerator()
-        assert generator is not None
-        assert generator.report_templates is not None
-
-    @pytest.mark.asyncio
-    async def test_generate_teacher_dashboard_report(self):
-        """Test generating a teacher dashboard report"""
-        from plugins.kru.report_generator import KRUReportGenerator, ReportType, ReportFormat
-
-        generator = KRUReportGenerator()
-        
-        # This is a unit test - we don't need real data
-        # Just test that the method exists and can be called
-        # The actual implementation would need real DB data
-        pytest.skip("Report generation requires DB data - implement with seed script")
+# TestKRUReportGenerator removed with plugins.kru.report_generator (dead code,
+# superseded by pdf_exporter + term_summary).

@@ -119,7 +119,7 @@ class TestBulkImportPerformance:
 
     def test_metadata_extraction_100_records_under_1s(self):
         """MetadataExtractor should process 100 records in < 1s."""
-        from plugins.kru.lesson_plan_parser import MetadataExtractor
+        from plugins.kru._lesson_plan_metadata import MetadataExtractor
 
         extractor = MetadataExtractor()
         samples = [
@@ -132,27 +132,8 @@ class TestBulkImportPerformance:
             extractor.extract(text)
         elapsed = time.perf_counter() - start
         assert elapsed < 1.0, f"100 metadata extractions took {elapsed:.2f}s, expected < 1s"
-
-    def test_lesson_plan_parser_under_2s(self):
-        """LessonPlanParser should parse a sample plan in < 2s."""
-        from plugins.kru.lesson_plan_parser import LessonPlanParser
-
-        parser = LessonPlanParser()
-        sample = """
-        วัตถุประสงค์: นักเรียนสามารถบอกความหมายของเศษส่วนได้
-        กิจกรรม: ครูอธิบายเศษส่วน 30 นาที นักเรียนทำแบบฝึกหัด 20 นาที
-        การประเมิน: แบบทดสอบวัดความเข้าใจ
-        แหล่งเรียนรู้: หนังสือเรียน, กระดาษ, ปากกา
-        กำหนดเวลา: 50 นาที
-        """
-
-        async def run():
-            return await parser.parse_lesson_plan(sample)
-
-        start = time.perf_counter()
-        asyncio.get_event_loop().run_until_complete(run())
-        elapsed = time.perf_counter() - start
-        assert elapsed < 2.0, f"Lesson plan parse took {elapsed:.2f}s, expected < 2s"
+        # (test_lesson_plan_parser_under_2s removed with the deleted
+        #  plugins.kru.lesson_plan_parser.LessonPlanParser — dead code.)
 
 
 # ---------------------------------------------------------------------------

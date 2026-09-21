@@ -474,36 +474,10 @@ class TestE2ETeacherFlowV28:
     # STEP 5: DIAGNOSTIC TEACHER REPORT & PDF EXPORT
     # ===================================================================
 
-    async def test_step5_report_generator_class_exists(self):
-        """5a. KRUReportGenerator class can be instantiated."""
-        from plugins.kru.report_generator import KRUReportGenerator, ReportFormat
-        gen = KRUReportGenerator()
-        assert gen is not None
-        assert ReportFormat.PDF in list(ReportFormat)
-        assert ReportFormat.HTML in list(ReportFormat)
-        assert ReportFormat.JSON in list(ReportFormat)
-
-    async def test_step5_report_generator_templates(self):
-        """5b. Report templates include teacher_dashboard and class_performance."""
-        from plugins.kru.report_generator import KRUReportGenerator
-        gen = KRUReportGenerator()
-        assert "teacher_dashboard" in gen.report_templates
-        assert "class_performance" in gen.report_templates
-        assert "student_progress" in gen.report_templates
-
-    async def test_step5_report_generation_result_structure(self):
-        """5c. ReportGenerationResult dataclass has expected fields."""
-        from plugins.kru.report_generator import ReportGenerationResult
-        # Dataclass fields
-        result = ReportGenerationResult(
-            success=True,
-            report=None,
-            error_message=None,
-            processing_time=0.0,
-            generated_at=datetime.now(timezone.utc)
-        )
-        assert result.success is True
-        assert result.error_message is None
+    # NOTE: report_generator class/template/result tests removed with
+    # plugins.kru.report_generator (dead code — superseded by pdf_exporter +
+    # term_summary). Step 5's live surface (classroom report page + PDF
+    # export via PlaywrightPDFExporter) is covered below.
 
     async def test_step5_classroom_report_page_has_print_styles(self):
         """
