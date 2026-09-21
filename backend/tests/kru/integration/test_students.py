@@ -68,7 +68,6 @@ class TestStudents:
         student = Student(
             school_id=sample_school_teacher["school"].id,
             teacher_id=teacher.id,
-            student_id="STD003",
             first_name="",
             last_name="",
             classroom=classroom.name,
@@ -108,7 +107,6 @@ class TestStudents:
         student = Student(
             school_id=sample_school_teacher["school"].id,
             teacher_id=teacher.id,
-            student_id="STD004",
             first_name="",
             last_name="",
             classroom=classroom.name,
@@ -148,7 +146,6 @@ class TestStudents:
         student = Student(
             school_id=sample_school_teacher["school"].id,
             teacher_id=teacher.id,
-            student_id="STD005",
             first_name="",
             last_name="",
             classroom=classroom.name,
@@ -188,7 +185,6 @@ class TestStudents:
         student = Student(
             school_id=sample_school_teacher["school"].id,
             teacher_id=other_teacher.id,
-            student_id="STD006",
             first_name="",
             last_name="",
             classroom=classroom.name,

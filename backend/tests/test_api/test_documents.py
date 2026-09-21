@@ -2,6 +2,8 @@
 Test document management endpoints
 """
 
+import uuid
+
 from httpx import AsyncClient
 from fastapi import status
 
@@ -38,7 +40,7 @@ class TestDocumentEndpoints:
         result = response.json()
         assert result["original_filename"] == "test.txt"
         assert result["project_id"] == test_project["id"]
-        assert result["processing_status"] == "UPLOADED"
+        assert result["processing_status"] == "uploaded"
     
     async def test_upload_pdf_success(self, client: AsyncClient, auth_headers: dict, test_project: dict, sample_pdf_file: bytes):
         """Test uploading PDF file"""
@@ -74,8 +76,9 @@ class TestDocumentEndpoints:
     
     async def test_upload_document_unauthorized_project(self, client: AsyncClient, auth_headers: dict, create_project, sample_text_file: bytes):
         """Test uploading to project user doesn't have access to"""
-        # Create a project for a different user
-        other_user_id = "00000000-0000-0000-0000-000000000001"
+        # Create a project for a different user. Use a real random uuid —
+        # the fixed all-zero uuid (int==1) trips a SQLite Uuid column quirk.
+        other_user_id = str(uuid.uuid4())
         other_project = await create_project("Other Project", other_user_id)
         
         files = {"file": ("test.txt", sample_text_file, "text/plain")}
@@ -146,14 +149,14 @@ class TestDocumentEndpoints:
             f"/api/v1/documents/{document_id}",
             headers=auth_headers,
             json={
-                "processing_status": "PROCESSING",
+                "processing_status": "processing",
                 "metadata": {"test": "metadata"}
             }
         )
         
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
-        assert data["processing_status"] == "PROCESSING"
+        assert data["processing_status"] == "processing"
         assert data["metadata"]["test"] == "metadata"
     
     async def test_delete_document_success(self, client: AsyncClient, auth_headers: dict, test_project: dict, sample_text_file: bytes):

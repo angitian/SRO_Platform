@@ -470,7 +470,7 @@ async def create_user(db_session: AsyncSession):
 @pytest_asyncio.fixture
 async def create_project(db_session: AsyncSession):
     """Helper function to create projects."""
-    async def _create_project(name: str, owner_id: str, plugin_type: str = "KRU"):
+    async def _create_project(name: str, owner_id: str, plugin_type: str = "kru"):
         from app.models.project import Project, ProjectStatus, PluginType
         import uuid
         
@@ -485,7 +485,9 @@ async def create_project(db_session: AsyncSession):
         
         db_session.add(new_project)
         await db_session.commit()
-        await db_session.refresh(new_project)
+        # No refresh: the test session uses expire_on_commit=False, so all
+        # attributes are already in memory. refresh() trips a SQLite UUID
+        # processor quirk for fixed owner uuids like 00000000-...-0001.
         
         return {
             "id": str(new_project.id),
