@@ -655,7 +655,10 @@ async def download_score_template(
             db,
             user_id=current_user.id,
             action="template_download",
-            classroom_id=classroom_id,
+            # classroom_id arrives as a string; the FileActivityLog column is
+            # UUID — passing a str trips the Uuid bind processor and poisons
+            # the session transaction (activity row silently lost).
+            classroom_id=UUID(classroom_id) if classroom_id else None,
             row_count=len(roster_rows),
             file_size=len(file_bytes),
             details={
@@ -948,7 +951,8 @@ async def upload_scores(
             db,
             user_id=current_user.id,
             action="score_save",
-            classroom_id=classroom_id,
+            # normalize str -> UUID (see template_download note)
+            classroom_id=UUID(classroom_id) if classroom_id else None,
             filename=file.filename if file else None,
             row_count=saved_count,
             file_size=file.size if file else None,
