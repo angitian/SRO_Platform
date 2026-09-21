@@ -31,7 +31,7 @@ class TestProjectEndpoints:
             json={
                 "name": "New Test Project",
                 "description": "A new test project",
-                "plugin_type": "KRU",
+                "plugin_type": "kru",  # PluginType.KRU.value
                 "settings": {}
             }
         )
@@ -39,8 +39,8 @@ class TestProjectEndpoints:
         assert response.status_code == status.HTTP_201_CREATED
         data = response.json()
         assert data["name"] == "New Test Project"
-        assert data["plugin_type"] == "KRU"
-        assert data["status"] == "ACTIVE"
+        assert data["plugin_type"] == "kru"
+        assert data["status"] == "active"
     
     async def test_create_project_duplicate_name(self, client: AsyncClient, auth_headers: dict, test_project: dict):
         """Test creating project with duplicate name"""
@@ -50,7 +50,7 @@ class TestProjectEndpoints:
             json={
                 "name": test_project["name"],
                 "description": "Duplicate project",
-                "plugin_type": "KRU",
+                "plugin_type": "kru",
                 "settings": {}
             }
         )

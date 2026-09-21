@@ -1,3 +1,23 @@
+[tool.pytest.ini_options]
+# Single source of truth for pytest config (backend/pytest.ini is gitignored,
+# so CI only ever sees this file).
+# - The suite mixes marked and unmarked async tests — auto mode runs every
+#   `async def test_*` through pytest-asyncio without per-test markers.
+# - NOTE: in a .ini file the section MUST be `[pytest]` — pytest 9.1.1 ignores
+#   plugin addini options under `[tool:pytest]` inside .ini files (only
+#   honored in pyproject.toml).
+testpaths = ["backend/tests"]
+python_files = "test_*.py"
+python_classes = "Test*"
+python_functions = "test_*"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-v --tb=short"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 120

@@ -4,6 +4,8 @@ User Service for SRO App V2
 
 import logging
 from typing import Dict, Any, List, Optional
+
+logger = logging.getLogger(__name__)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from fastapi import HTTPException, status

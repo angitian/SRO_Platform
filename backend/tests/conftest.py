@@ -10,12 +10,29 @@ import asyncio
 import os
 import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import AsyncGenerator, Generator, Dict
+
+# ── Test database selection ──────────────────────────────────────────────────
+# Default: SQLite file DB (fast, zero-setup) for pure unit tests.
+# To run against a REAL PostgreSQL (catches enum/constraint/index/RLS bugs
+# that SQLite cannot see — the class of bugs that passed unit tests but broke
+# on deploy), set TEST_DATABASE_URL to a postgresql+asyncpg:// URL. The app
+# settings (settings.database_url) and Alembic migrations then target that
+# same DB, mirroring the production deploy path.
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "sqlite+aiosqlite:///./test_temp.db"
+)
+_IS_POSTGRES = TEST_DATABASE_URL.startswith("postgresql")
+
+if _IS_POSTGRES:
+    # Must be set BEFORE app.config.settings is imported (module-level singleton).
+    os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 # Third-party Imports
 import pytest
 from httpx import AsyncClient, ASGITransport
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -38,14 +55,12 @@ pytest_plugins = ('pytest_asyncio',)
 # Import pytest_asyncio for fixture decorator
 import pytest_asyncio
 
-# Test database URL (uses a separate file to avoid dropping development test.db)
-TEST_DATABASE_URL = "sqlite+aiosqlite:///./test_temp.db"
-
 # Create test engine
+_test_connect_args = {} if _IS_POSTGRES else {"check_same_thread": False}
 test_engine = create_async_engine(
     TEST_DATABASE_URL,
     echo=False,
-    connect_args={"check_same_thread": False}
+    connect_args=_test_connect_args,
 )
 
 # Create test session
@@ -62,30 +77,110 @@ def event_loop() -> Generator:
     loop.close()
 
 
-@pytest_asyncio.fixture(scope="function")
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
-    """Create a fresh database session for each test."""
-    # Drop first to guarantee a clean slate even if a previous run left
-    # test_temp.db behind (e.g. teardown was interrupted). This makes the
-    # fixture idempotent and avoids "table already exists" errors.
+async def _reset_database() -> None:
+    """Reset all tables for a clean per-test state.
+
+    PostgreSQL: TRUNCATE ... RESTART IDENTITY CASCADE — the schema itself is
+    created by Alembic migrations (production deploy path), never drop/create.
+    SQLite: drop_all + create_all (legacy unit-test behavior).
+    """
     async with test_engine.begin() as conn:
-        await conn.run_sync(BaseModel.metadata.drop_all)
-        await conn.run_sync(BaseModel.metadata.create_all)
+        if _IS_POSTGRES:
+            tables = list(BaseModel.metadata.sorted_tables)
+            if tables:
+                names = ", ".join(f'"{t.name}"' for t in reversed(tables))
+                await conn.execute(
+                    sa_text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE")
+                )
+        else:
+            await conn.run_sync(BaseModel.metadata.drop_all)
+            await conn.run_sync(BaseModel.metadata.create_all)
+
+
+@pytest.fixture(scope="session")
+def _migrated_pg_database() -> Generator[None, None, None]:
+    """Apply Alembic migrations to the test PostgreSQL once per session.
+
+    Mirrors the production deploy path (migrations, not create_all) so the
+    native enums / unique indexes / RLS policies / constraints defined in
+    migrations are exercised. No-op on SQLite (unit mode keeps legacy
+    create_all behavior).
+
+    Deliberately a SYNC session fixture: alembic command.upgrade() drives the
+    async engine internally, and pytest-asyncio 1.x rejects session-scoped
+    async fixtures under function-scoped loop configuration (ScopeMismatch).
+    """
+    if _IS_POSTGRES:
+        from alembic import command
+        from alembic.config import Config
+
+        alembic_ini = Path(__file__).resolve().parent.parent / "alembic.ini"
+        cfg = Config(str(alembic_ini))
+        command.upgrade(cfg, "head")
+    yield
+
+
+@pytest_asyncio.fixture(scope="function")
+async def db_session(_migrated_pg_database) -> AsyncGenerator[AsyncSession, None]:
+    """Create a fresh database session for each test."""
+    # Drop/truncate first to guarantee a clean slate even if a previous run
+    # left state behind (e.g. teardown was interrupted). This makes the
+    # fixture idempotent and avoids "table already exists" errors.
+    await _reset_database()
 
     async with TestSessionLocal() as session:
         yield session
 
-    async with test_engine.begin() as conn:
-        await conn.run_sync(BaseModel.metadata.drop_all)
+    await _reset_database()
+
+
+# Fixed token used by the test client's CSRF auto-echo hook. Auth endpoints
+# overwrite the cookie with a real token; the hook always echoes whichever
+# cookie is current, so double-submit validation passes for state-changing
+# test requests without each test needing to manage CSRF manually.
+TEST_CSRF_TOKEN = "test-csrf-token-0000000000000000"
+
+
+def _make_csrf_hook(clients: list) -> callable:
+    """Return an httpx async request hook that echoes the CSRF cookie into the header.
+
+    Safe methods (GET/HEAD/OPTIONS/TRACE) and auth endpoints are exempt in the
+    middleware itself — the hook only touches state-changing requests. If a
+    test sets an explicit X-CSRF-Token header, it is respected (enables
+    dedicated CSRF-mismatch tests).
+    """
+
+    async def _csrf_hook(request):
+        from app.config.settings import settings
+
+        if request.method.upper() in {m.upper() for m in settings.csrf_safe_methods}:
+            return
+        client = clients[0]
+        token = client.cookies.get(settings.csrf_cookie_name) or TEST_CSRF_TOKEN
+        client.cookies.set(settings.csrf_cookie_name, token)
+        # httpx merges the cookie jar into the request BEFORE event hooks run,
+        # so setting client.cookies here alone would be too late for this
+        # request — patch the Cookie header directly (merging with any cookies
+        # the jar already attached, e.g. auth cookies from a previous login).
+        existing_cookie = request.headers.get("cookie", "")
+        if settings.csrf_cookie_name not in existing_cookie:
+            separator = "; " if existing_cookie else ""
+            request.headers["cookie"] = (
+                f"{existing_cookie}{separator}{settings.csrf_cookie_name}={token}"
+            )
+        if settings.csrf_header_name not in request.headers:
+            request.headers[settings.csrf_header_name] = token
+
+    return _csrf_hook
 
 
 @pytest_asyncio.fixture(scope="function")
 async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
-    """Create a test client sharing db_session."""
-    
+    """Create a test client sharing db_session (CSRF-aware)."""
+
     async def override_get_db():
         yield db_session
-    
+
     # Override all database session dependencies
     app.dependency_overrides[get_database_session] = override_get_db
     app.dependency_overrides[get_db_session] = override_get_db
@@ -93,32 +188,46 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     app.dependency_overrides[get_db] = override_get_db
     from app.utils.database import get_db_session as utils_get_db_session
     app.dependency_overrides[utils_get_db_session] = override_get_db
-    
+
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    clients: list = []
+
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        event_hooks={"request": [_make_csrf_hook(clients)]},
+    ) as c:
+        clients.append(c)
         yield c
-    
+
     app.dependency_overrides.clear()
 
 
 @pytest_asyncio.fixture
 async def sync_client(db_session: AsyncSession) -> Generator[AsyncClient, None, None]:
-    """Create a synchronous test client."""
-    
+    """Create a synchronous test client (CSRF-aware)."""
+
     async def override_get_db():
         yield db_session
-    
+
     app.dependency_overrides[get_database_session] = override_get_db
     app.dependency_overrides[get_db_session] = override_get_db
     from app.config.database import get_db
     app.dependency_overrides[get_db] = override_get_db
     from app.utils.database import get_db_session as utils_get_db_session
     app.dependency_overrides[utils_get_db_session] = override_get_db
-    
+
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    clients: list = []
+
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        event_hooks={"request": [_make_csrf_hook(clients)]},
+    ) as c:
+        clients.append(c)
         yield c
-    
+
     app.dependency_overrides.clear()
 
 
@@ -178,7 +287,7 @@ async def test_user(db_session: AsyncSession) -> dict:
     }
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def test_admin_user(db_session: AsyncSession) -> dict:
     """Create a test admin user."""
     from app.models.user import User
@@ -207,7 +316,7 @@ async def test_admin_user(db_session: AsyncSession) -> dict:
     }
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def test_project(db_session: AsyncSession, test_user: dict) -> dict:
     """Create a test project."""
     from app.models.project import Project, ProjectStatus, PluginType
@@ -236,7 +345,7 @@ async def test_project(db_session: AsyncSession, test_user: dict) -> dict:
     }
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def auth_headers(client: AsyncClient, test_user: dict) -> dict:
     """Get authentication headers for test user."""
     from app.core.security import create_access_token
@@ -245,7 +354,7 @@ async def auth_headers(client: AsyncClient, test_user: dict) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def admin_auth_headers(client: AsyncClient, test_admin_user: dict) -> dict:
     """Get authentication headers for admin user."""
     from app.core.security import create_access_token
@@ -320,7 +429,7 @@ def sample_text_file() -> bytes:
 
 
 # Async test helpers
-@pytest.fixture
+@pytest_asyncio.fixture
 async def create_user(db_session: AsyncSession):
     """Helper function to create users."""
     async def _create_user(email: str, username: str, password: str, is_superuser: bool = False):
@@ -350,7 +459,7 @@ async def create_user(db_session: AsyncSession):
     return _create_user
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def create_project(db_session: AsyncSession):
     """Helper function to create projects."""
     async def _create_project(name: str, owner_id: str, plugin_type: str = "KRU"):

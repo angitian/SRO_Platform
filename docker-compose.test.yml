@@ -1,0 +1,48 @@
+# Test stack override — runs the prod-like stack in ISOLATION for integration
+# (fresh-DB boot smoke) and Playwright E2E. Safe to run while the production
+# stack (project kru_mvp_close_beta) is up: every container_name, network,
+# volume, and host port is namespaced.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml \
+#     -p sro_test --env-file .env.production up -d --build postgresql redis backend frontend
+#   ... run tests against http://localhost:3100 (Next.js proxy) ...
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml -p sro_test down
+#
+# Differences from production (and from docker-compose.e2e.yml):
+#   - container_name overridden to sro-test-* — `-p` does NOT namespace
+#     container names, so this is REQUIRED to avoid colliding with the live
+#     production containers (sro-postgresql, sro-backend, ...).
+#   - separate project (-p sro_test) -> network sro_test_sro-network and
+#     volumes sro_test_* are isolated from production.
+#   - postgresql uses a SEPARATE volume (sro_test_postgresql_data) so tests
+#     never touch real data; init scripts still run (fresh seed of admin).
+#   - host ports shifted: frontend 3100 (Playwright reaches the Next.js proxy,
+#     rule 8), backend 8001, postgres 5433, redis 6380.
+#   - nginx intentionally NOT started — no TLS needed for tests.
+services:
+  postgresql:
+    container_name: sro-test-postgresql
+    ports:
+      - "5433:5432"
+    volumes:
+      - sro_test_postgresql_data:/var/lib/postgresql/data
+      - ./scripts/postgresql-init:/docker-entrypoint-initdb.d
+
+  redis:
+    container_name: sro-test-redis
+    ports:
+      - "6380:6379"
+
+  backend:
+    container_name: sro-test-backend
+    ports:
+      - "8001:8000"
+
+  frontend:
+    container_name: sro-test-frontend
+    ports:
+      - "3100:3000"
+
+volumes:
+  sro_test_postgresql_data:
+    driver: local
