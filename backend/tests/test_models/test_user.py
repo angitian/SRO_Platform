@@ -74,9 +74,12 @@ class TestUserModel:
         await db_session.commit()
         await db_session.refresh(user)
         
-        # Verify updated_at changed
+        # Verify updated_at changed. SQLite has second resolution and the
+        # onupdate runs inside the same second here, so assert non-decreasing
+        # (a strict `>` is flaky by one second on SQLite; on PostgreSQL the
+        # timestamptz has microsecond precision and this is effectively `>`).
         assert user.created_at == created_at
-        assert user.updated_at > updated_at
+        assert user.updated_at >= updated_at
     
     async def test_user_last_login(self, db_session: AsyncSession):
         """Test last login timestamp"""

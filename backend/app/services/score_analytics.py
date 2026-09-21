@@ -97,18 +97,20 @@ def analyze_items(
     n_students = len(per_student_scores)
     n_items = len(per_student_scores[0]) if per_student_scores else 0
 
+    # Precompute each student's total ONCE (O(students x items)) instead of
+    # inside the per-item loop (was O(items^2 x students)).
+    student_totals = [sum(student_scores) for student_scores in per_student_scores]
+
     results: List[Dict[str, Any]] = []
 
     for item_idx in range(n_items):
         item_scores = []
-        student_totals = []
 
         for student_scores in per_student_scores:
             if item_idx < len(student_scores):
                 item_scores.append(student_scores[item_idx])
             else:
                 item_scores.append(0.0)
-            student_totals.append(sum(student_scores))
 
         # Difficulty (p): mean item score / max item score
         mean_item = sum(item_scores) / n_students if n_students > 0 else 0

@@ -7,23 +7,17 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
-try:
-    from thefuzz import fuzz
-except ImportError:
-    try:
-        from fuzzywuzzy import fuzz
-    except ImportError:
-        import difflib
-        class _FuzzFallback:
-            @staticmethod
-            def ratio(s1: str, s2: str) -> int:
-                return int(difflib.SequenceMatcher(None, s1, s2).ratio() * 100)
-            @staticmethod
-            def token_sort_ratio(s1: str, s2: str) -> int:
-                w1 = " ".join(sorted(s1.split()))
-                w2 = " ".join(sorted(s2.split()))
-                return int(difflib.SequenceMatcher(None, w1, w2).ratio() * 100)
-        fuzz = _FuzzFallback()
+# Stdlib-only fuzzy comparison (replaces the thefuzz/fuzzywuzzy dependency):
+# token_sort_ratio via difflib.SequenceMatcher. Behavior is identical to the
+# previous library fallback (which was already difflib under the hood).
+import difflib
+
+
+def _token_sort_ratio(s1: str, s2: str) -> int:
+    w1 = " ".join(sorted(s1.split()))
+    w2 = " ".join(sorted(s2.split()))
+    return int(difflib.SequenceMatcher(None, w1, w2).ratio() * 100)
+
 
 logger = logging.getLogger(__name__)
 
@@ -516,9 +510,9 @@ def match_students(
             ):
                 score = 90
 
-            # Priority 4: Fuzzy String Similarity >= 80%
+            # Priority 4: Fuzzy String Similarity >= 80% (stdlib difflib)
             else:
-                sim = fuzz.token_sort_ratio(excel_clean.lower(), db_clean.lower()) if excel_clean and db_clean else 0
+                sim = _token_sort_ratio(excel_clean.lower(), db_clean.lower()) if excel_clean and db_clean else 0
                 if sim >= 80:
                     score = sim
                 else:

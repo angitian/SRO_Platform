@@ -53,11 +53,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def get_password_hash(password: str) -> str:
-    """Generate password hash"""
-    # Truncate password to 72 characters to avoid bcrypt limitation
-    if len(password) > 72:
-        password = password[:72]
-    return pwd_context.hash(password)
+    """Generate password hash (alias of hash_password — raw bcrypt).
+
+    NOTE: previously used passlib's CryptContext, which breaks with bcrypt>=4.1
+    (passlib 1.7.4 reads the removed bcrypt.__about__ attribute and raises
+    "_stub_requires_backend" on hash()). hash_password already uses bcrypt
+    directly; keep this alias consistent so both entry points behave the same.
+    """
+    return hash_password(password)
 
 
 def create_access_token(

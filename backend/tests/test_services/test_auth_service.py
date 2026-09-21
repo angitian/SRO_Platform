@@ -47,20 +47,23 @@ class TestAuthService:
         assert "Email already registered" in str(exc_info.value)
     
     async def test_register_user_weak_password(self, db_session: AsyncSession):
-        """Test registration with weak password"""
-        auth_service = AuthService(db_session)
-        
-        user_data = UserCreate(
-            email="weak@example.com",
-            username="weakuser",
-            full_name="Weak User",
-            password="weak"
-        )
-        
+        """Test registration with weak password.
+
+        Password strength is enforced by the UserCreate schema (Pydantic
+        validator: >=8 chars + upper/lower/digit), so constructing a weak
+        UserCreate raises ValidationError before the service layer is reached.
+        """
         with pytest.raises(Exception) as exc_info:
-            await auth_service.register_user(user_data)
-        
-        assert "Password does not meet security requirements" in str(exc_info.value)
+            UserCreate(
+                email="weak@example.com",
+                username="weakuser",
+                full_name="Weak User",
+                password="weak"  # < 8 chars
+            )
+
+        # Pydantic v2 ValidationError message contains the field + reason.
+        assert "password" in str(exc_info.value).lower()
+        assert "at least 8" in str(exc_info.value).lower()
     
     async def test_authenticate_user_success(self, db_session: AsyncSession, test_user: dict):
         """Test successful user authentication"""
