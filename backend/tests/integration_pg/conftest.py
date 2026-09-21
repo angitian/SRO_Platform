@@ -27,8 +27,13 @@ _SKIP_REASON = "Layer-2 tests require TEST_DATABASE_URL=postgresql+asyncpg://...
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the whole directory when not pointed at a real PostgreSQL."""
+    """Skip this directory's tests when not pointed at a real PostgreSQL.
+
+    IMPORTANT: the hook is session-wide — `items` contains every collected
+    test, so filter by nodeid prefix; otherwise the whole suite gets skipped.
+    """
     if not _IS_POSTGRES:
         skip = pytest.mark.skip(reason=_SKIP_REASON)
         for item in items:
-            item.add_marker(skip)
+            if str(item.nodeid).startswith("tests/integration_pg/"):
+                item.add_marker(skip)
