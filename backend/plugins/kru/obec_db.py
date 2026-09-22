@@ -6,8 +6,10 @@ Read-only interface to obec_curriculum.db (local ETL output)
 import os
 import sqlite3
 from contextlib import contextmanager
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from pathlib import Path
+
+from plugins.kru._lesson_plan_metadata import OBEC_SUBJECT_ALIASES
 
 # Path discovery: env var → default project-relative
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "obec" / "obec_curriculum.db"
@@ -25,45 +27,17 @@ def _get_conn(db_path: str):
 
 
 def _map_subject_area(value: Optional[str]) -> str:
-    """Normalize subject-area strings from sheet names and English enums to Thai display names.
+    """Normalize subject-area strings to OBEC canonical Thai display names.
 
-    Aligned with OBEC 8 canonical core subjects (สพฐ.) + 2 additional:
-      - ภาษาไทย, คณิตศาสตร์, วิทยาศาสตร์และเทคโนโลยี, สังคมศึกษา ศาสนา และวัฒนธรรม,
-        สุขศึกษาและพลศึกษา, ศิลปะ, การงานอาชีพ, ภาษาต่างประเทศ
-      - ภูมิศาสตร์ (separate from social studies, ส5.x strand)
-      - วิทยาศาสตร์เพิ่มเติม (additional science, strands 5-8)
+    Exact (case-insensitive) lookup against the single shared alias table in
+    plugins.kru._lesson_plan_metadata.OBEC_SUBJECT_ALIASES — never a fuzzy
+    match here: DB lookups must not over-collapse distinct subjects such as
+    "คณิตศาสตร์เพิ่มเติม" into the canonical name.
     """
     if not value:
         return ""
-    mapping = {
-        # short codes
-        "math": "คณิตศาสตร์",
-        "science": "วิทยาศาสตร์และเทคโนโลยี",
-        "thai": "ภาษาไทย",
-        "eng": "ภาษาต่างประเทศ",
-        "geo": "ภูมิศาสตร์",
-        "sport": "สุขศึกษาและพลศึกษา",
-        "art": "ศิลปะ",
-        "legion": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "stem": "การงานอาชีพ",
-        # full English enum values (legacy)
-        "mathematics": "คณิตศาสตร์",
-        "language_arts": "ภาษาไทย",
-        "foreign_language": "ภาษาต่างประเทศ",
-        "social_studies": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "physical_education": "สุขศึกษาและพลศึกษา",
-        "arts": "ศิลปะ",
-        "music": "ศิลปะ",  # music → arts (OBEC canonical)
-        # OBEC canonical additions
-        "career": "การงานอาชีพ",
-        "geography": "ภูมิศาสตร์",
-        "health_physical": "สุขศึกษาและพลศึกษา",
-        # Legacy merged/separate → OBEC canonical
-        "career_technology": "การงานอาชีพ",                 # merged → career only
-        "technology": "วิทยาศาสตร์และเทคโนโลยี",            # tech → science+tech
-    }
     v = value.lower().strip()
-    return mapping.get(v, value)
+    return OBEC_SUBJECT_ALIASES.get(v, value)
 
 
 def _normalize_grade(grade: Optional[str]) -> Optional[str]:
@@ -87,6 +61,51 @@ def _normalize_grade(grade: Optional[str]) -> Optional[str]:
     return s
 
 
+# Shared SELECT for indicator lookups — the three lookup functions below only
+# differ in their WHERE clauses (they previously duplicated this 8-column
+# SELECT + 3-way JOIN three times).
+_BASE_INDICATOR_SELECT = """
+    SELECT i.subject_area, i.grade_level, i.curriculum_year,
+           i.standard_code, i.strand_name,
+           i.indicator_number, i.indicator_description,
+           i.indicator_group_id,
+           MIN(c.main_topic) AS main_topics,
+           MIN(c.core_content) AS core_content_all,
+           MIN(c.technical_keywords) AS technical_keywords,
+           MIN(c.math_equations) AS math_equations,
+           MIN(s.description) AS standard_description,
+           CASE WHEN MIN(c.core_content) IS NOT NULL AND MIN(c.core_content) != '' THEN 1 ELSE 0 END AS has_content
+    FROM indicators i
+    LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
+        AND i.subject_area = c.subject_area
+        AND i.grade_level = c.grade_level
+        AND i.curriculum_year = c.curriculum_year
+    LEFT JOIN standards s ON i.standard_code = s.standard_code
+        AND i.subject_area = s.subject_area
+        AND i.curriculum_year = s.curriculum_year
+"""
+_INDICATOR_GROUP_BY = (
+    " GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,"
+    " i.standard_code, i.strand_name, i.indicator_number, i.indicator_description"
+)
+_INDICATOR_ORDER_BY = " ORDER BY i.standard_code, i.indicator_number"
+
+
+def _query_indicators(
+    where_clauses: List[str],
+    params: List,
+    db_path: str,
+) -> List[Dict]:
+    """Run the shared indicator SELECT with the given WHERE clauses."""
+    sql = _BASE_INDICATOR_SELECT
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
+    sql += _INDICATOR_GROUP_BY + _INDICATOR_ORDER_BY
+    with _get_conn(db_path) as conn:
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+
 def get_indicators(
     subject_area: Optional[str] = None,
     grade_level: Optional[str] = None,
@@ -104,69 +123,42 @@ def get_indicators(
     if not os.path.exists(path):
         raise FileNotFoundError(f"OBEC DB not found: {path}")
 
-    with _get_conn(path) as conn:
-        params: List = []
-        where_clauses = []
+    params: List = []
+    where_clauses = []
 
-        if subject_area:
-            # Try both raw value and mapped display name
-            mapped = _map_subject_area(subject_area)
-            where_clauses.append("(i.subject_area = ? OR i.subject_area = ?)")
-            params.extend([subject_area, mapped])
+    if subject_area:
+        # Try both raw value and mapped display name
+        mapped = _map_subject_area(subject_area)
+        where_clauses.append("(i.subject_area = ? OR i.subject_area = ?)")
+        params.extend([subject_area, mapped])
 
-        if grade_level:
-            normalized = _normalize_grade(grade_level)
-            where_clauses.append("i.grade_level = ?")
-            params.append(normalized)
+    if grade_level:
+        normalized = _normalize_grade(grade_level)
+        where_clauses.append("i.grade_level = ?")
+        params.append(normalized)
 
-        if curriculum_year:
-            where_clauses.append("i.curriculum_year = ?")
-            params.append(curriculum_year)
+    if curriculum_year:
+        where_clauses.append("i.curriculum_year = ?")
+        params.append(curriculum_year)
 
-        if standard_code:
-            where_clauses.append("i.standard_code = ?")
-            params.append(standard_code)
+    if standard_code:
+        where_clauses.append("i.standard_code = ?")
+        params.append(standard_code)
 
-        if strand_name:
-            where_clauses.append("i.strand_name = ?")
-            params.append(strand_name)
+    if strand_name:
+        where_clauses.append("i.strand_name = ?")
+        params.append(strand_name)
 
-        if search:
-            where_clauses.append("""
-                (i.indicator_description LIKE ?
-                 OR c.main_topic LIKE ?
-                 OR c.technical_keywords LIKE ?)
-            """)
-            like = f"%{search}%"
-            params.extend([like, like, like])
+    if search:
+        where_clauses.append("""
+            (i.indicator_description LIKE ?
+             OR c.main_topic LIKE ?
+             OR c.technical_keywords LIKE ?)
+        """)
+        like = f"%{search}%"
+        params.extend([like, like, like])
 
-        sql = """
-            SELECT i.subject_area, i.grade_level, i.curriculum_year,
-                   i.standard_code, i.strand_name,
-                   i.indicator_number, i.indicator_description,
-                   i.indicator_group_id,
-                   MIN(c.main_topic) AS main_topics,
-                   MIN(c.core_content) AS core_content_all,
-                   MIN(c.technical_keywords) AS technical_keywords,
-                   MIN(c.math_equations) AS math_equations,
-                   MIN(s.description) AS standard_description,
-                   CASE WHEN MIN(c.core_content) IS NOT NULL AND MIN(c.core_content) != '' THEN 1 ELSE 0 END AS has_content
-            FROM indicators i
-            LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
-                AND i.subject_area = c.subject_area
-                AND i.grade_level = c.grade_level
-                AND i.curriculum_year = c.curriculum_year
-            LEFT JOIN standards s ON i.standard_code = s.standard_code
-                AND i.subject_area = s.subject_area
-                AND i.curriculum_year = s.curriculum_year
-        """
-        if where_clauses:
-            sql += " WHERE " + " AND ".join(where_clauses)
-        sql += " GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year, i.standard_code, i.strand_name, i.indicator_number, i.indicator_description"
-        sql += " ORDER BY i.standard_code, i.indicator_number"
-
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+    return _query_indicators(where_clauses, params, path)
 
 
 def get_curriculum_year_for_subject(
@@ -236,32 +228,9 @@ def get_indicator_by_group_ids(
         return []
 
     placeholders = ",".join("?" * len(group_ids))
-    sql = f"""
-        SELECT i.subject_area, i.grade_level, i.curriculum_year,
-               i.standard_code, i.strand_name,
-               i.indicator_number, i.indicator_description,
-               i.indicator_group_id,
-               MIN(c.main_topic) AS main_topics,
-               MIN(c.core_content) AS core_content_all,
-               MIN(c.technical_keywords) AS technical_keywords,
-               MIN(c.math_equations) AS math_equations,
-               MIN(s.description) AS standard_description
-        FROM indicators i
-        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
-            AND i.subject_area = c.subject_area
-            AND i.grade_level = c.grade_level
-            AND i.curriculum_year = c.curriculum_year
-        LEFT JOIN standards s ON i.standard_code = s.standard_code
-            AND i.subject_area = s.subject_area
-            AND i.curriculum_year = s.curriculum_year
-        WHERE i.indicator_group_id IN ({placeholders})
-        GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
-                 i.standard_code, i.strand_name, i.indicator_number, i.indicator_description
-        ORDER BY i.standard_code, i.indicator_number
-    """
-    with _get_conn(path) as conn:
-        rows = conn.execute(sql, group_ids).fetchall()
-        return [dict(row) for row in rows]
+    return _query_indicators(
+        [f"i.indicator_group_id IN ({placeholders})"], list(group_ids), path
+    )
 
 
 def get_indicator_by_codes(
@@ -274,29 +243,6 @@ def get_indicator_by_codes(
         return []
 
     placeholders = ",".join("?" * len(indicator_numbers))
-    sql = f"""
-        SELECT i.subject_area, i.grade_level, i.curriculum_year,
-               i.standard_code, i.strand_name,
-               i.indicator_number, i.indicator_description,
-               i.indicator_group_id,
-               MIN(c.main_topic) AS main_topics,
-               MIN(c.core_content) AS core_content_all,
-               MIN(c.technical_keywords) AS technical_keywords,
-               MIN(c.math_equations) AS math_equations,
-               MIN(s.description) AS standard_description
-        FROM indicators i
-        LEFT JOIN core_content c ON i.indicator_group_id = c.indicator_group_id
-            AND i.subject_area = c.subject_area
-            AND i.grade_level = c.grade_level
-            AND i.curriculum_year = c.curriculum_year
-        LEFT JOIN standards s ON i.standard_code = s.standard_code
-            AND i.subject_area = s.subject_area
-            AND i.curriculum_year = s.curriculum_year
-        WHERE i.indicator_number IN ({placeholders})
-        GROUP BY i.indicator_group_id, i.subject_area, i.grade_level, i.curriculum_year,
-                 i.standard_code, i.strand_name, i.indicator_number, i.indicator_description
-        ORDER BY i.standard_code, i.indicator_number
-    """
-    with _get_conn(path) as conn:
-        rows = conn.execute(sql, indicator_numbers).fetchall()
-        return [dict(row) for row in rows]
+    return _query_indicators(
+        [f"i.indicator_number IN ({placeholders})"], list(indicator_numbers), path
+    )

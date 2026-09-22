@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Score upload, preview, analytics, and report endpoints for KRU Plugin."""
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -189,7 +190,7 @@ async def list_exam_batches(
                     group_ids.extend(str(x) for x in ids_json if x)
             if group_ids:
                 from plugins.kru.obec_db import get_indicator_by_group_ids
-                rows = get_indicator_by_group_ids(group_ids)
+                rows = await asyncio.to_thread(get_indicator_by_group_ids, group_ids)
                 for r in rows:
                     num = r.get("indicator_number")
                     if num is None:

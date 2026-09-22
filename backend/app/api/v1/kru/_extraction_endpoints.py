@@ -214,7 +214,7 @@ async def scan_metadata(
                     full_text = text
 
         subject_th = result.subject_area or "ภาษาต่างประเทศ"
-        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+        curriculum_alignment = await asyncio.to_thread(_build_curriculum_alignment, result, subject_th)
 
         detected_sections = await asyncio.to_thread(_sync_detect_sections, full_text)
         objectives_section = detected_sections.get("objectives_section") or full_text[:8000]
@@ -441,7 +441,7 @@ async def scan_assessment(
         exam_title = _extract_exam_title(text)
 
         subject_th = result.subject_area or "ภาษาต่างประเทศ"
-        curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+        curriculum_alignment = await asyncio.to_thread(_build_curriculum_alignment, result, subject_th)
 
         wave_used = 1
         llm_metadata_refined = False
@@ -517,7 +517,7 @@ async def scan_assessment(
                 message = "สกัด metadata ด้วย Regex + LLM fallback"
 
                 subject_th = result.subject_area or subject_th
-                curriculum_alignment = _build_curriculum_alignment(result, subject_th)
+                curriculum_alignment = await asyncio.to_thread(_build_curriculum_alignment, result, subject_th)
 
             except Exception as llm_err:
                 logger.warning("Wave-1 LLM metadata fallback failed: %s", llm_err)

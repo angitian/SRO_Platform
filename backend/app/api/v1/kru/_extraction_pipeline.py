@@ -798,7 +798,7 @@ async def _kru_phase2_llm_call(
 
     # Deterministic OBEC auto-align (regex + OBEC DB, zero LLM cost).
     # Restores wave-1 OBEC binding that was removed in P12.
-    obec_alignment = _build_obec_alignment(doc_text, lesson_plan)
+    obec_alignment = await asyncio.to_thread(_build_obec_alignment, doc_text, lesson_plan)
 
     return {
         "llm_meta": llm_meta,

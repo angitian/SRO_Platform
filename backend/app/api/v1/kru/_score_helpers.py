@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Helper functions for score upload, analytics, and report endpoints."""
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import Dict, Any, Optional, List
@@ -326,7 +327,9 @@ async def _fetch_course_indicators(db: AsyncSession, academic_context_id) -> lis
                 grade_str = f"ป.{grade_num}"
             else:
                 grade_str = f"ม.{grade_num - 6}"
-            return get_obec_indicators(subject_area=context.subject_area, grade_level=grade_str)
+            return await asyncio.to_thread(
+                get_obec_indicators, subject_area=context.subject_area, grade_level=grade_str
+            )
         except Exception as e:
             logger.warning(f"Failed to fetch course indicators for mapping: {e}")
     return []

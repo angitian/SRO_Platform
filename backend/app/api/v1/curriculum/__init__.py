@@ -1,3 +1,4 @@
+import asyncio
 """
 Curriculum API Router for Standards Import and Management
 """
@@ -142,9 +143,10 @@ async def list_obec_indicators(
         if indicator_ids:
             ids = [x.strip() for x in indicator_ids.split(",") if x.strip()]
             from plugins.kru.obec_db import get_indicator_by_group_ids
-            items = get_indicator_by_group_ids(ids)
+            items = await asyncio.to_thread(get_indicator_by_group_ids, ids)
         else:
-            items = get_indicators(
+            items = await asyncio.to_thread(
+                get_indicators,
                 subject_area=subject,
                 grade_level=grade,
                 curriculum_year=year,
@@ -181,7 +183,8 @@ async def list_obec_strands(
     No auth required.
     """
     try:
-        strands = get_strands(
+        strands = await asyncio.to_thread(
+            get_strands,
             subject_area=subject,
             grade_level=grade,
             curriculum_year=year,

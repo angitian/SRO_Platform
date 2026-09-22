@@ -35,8 +35,13 @@ def validate_obec_indicator_code(code: str) -> bool:
     return bool(OBEC_INDICATOR_FORMAT.match(code.strip()))
 
 
-# OBEC canonical subject area → Thai name (8 core subjects per สพฐ.)
-OBEC_CANONICAL_SUBJECTS_TH: Dict[str, str] = {
+# ── OBEC canonical subjects — SINGLE SOURCE OF TRUTH ─────────────────────────
+# Every subject code / alias / Thai form maps to the OBEC canonical Thai name.
+# Consumed by BOTH normalize_subject_area_to_canonical (LLM-extracted text)
+# and plugins.kru.obec_db._map_subject_area (DB lookups). Never maintain two
+# copies — they drifted in the past (music→ศิลปะ existed in one, not the other).
+OBEC_SUBJECT_ALIASES: Dict[str, str] = {
+    # canonical English enum codes (8 core subjects per สพฐ.)
     "language_arts": "ภาษาไทย",
     "mathematics": "คณิตศาสตร์",
     "science": "วิทยาศาสตร์และเทคโนโลยี",
@@ -45,6 +50,41 @@ OBEC_CANONICAL_SUBJECTS_TH: Dict[str, str] = {
     "arts": "ศิลปะ",
     "career": "การงานอาชีพ",
     "foreign_language": "ภาษาต่างประเทศ",
+    # short codes
+    "math": "คณิตศาสตร์",
+    "thai": "ภาษาไทย",
+    "eng": "ภาษาต่างประเทศ",
+    "geo": "ภูมิศาสตร์",
+    "sport": "สุขศึกษาและพลศึกษา",
+    "art": "ศิลปะ",
+    "legion": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    "stem": "การงานอาชีพ",
+    # legacy English enums
+    "music": "ศิลปะ",                        # music → arts
+    "geography": "ภูมิศาสตร์",
+    "physical_education": "สุขศึกษาและพลศึกษา",
+    "career_technology": "การงานอาชีพ",       # merged → career only
+    "technology": "วิทยาศาสตร์และเทคโนโลยี",   # tech → science+tech
+    # Thai aliases
+    "วิทยาศาสตร์": "วิทยาศาสตร์และเทคโนโลยี",
+    "สังคมศึกษา": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    "สังคม": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    "พลศึกษา": "สุขศึกษาและพลศึกษา",
+    "สุขศึกษา": "สุขศึกษาและพลศึกษา",
+    "พละ": "สุขศึกษาและพลศึกษา",
+    "ดนตรี": "ศิลปะ",
+    "เทคโนโลยี": "วิทยาศาสตร์และเทคโนโลยี",
+    "การงานอาชีพ": "การงานอาชีพ",
+    "ภาษาต่างประเทศ": "ภาษาต่างประเทศ",
+    "ภาษาอังกฤษ": "ภาษาต่างประเทศ",
+    # canonical Thai names (identity entries — keep exact matches stable)
+    "ภาษาไทย": "ภาษาไทย",
+    "คณิตศาสตร์": "คณิตศาสตร์",
+    "วิทยาศาสตร์และเทคโนโลยี": "วิทยาศาสตร์และเทคโนโลยี",
+    "สังคมศึกษา ศาสนา และวัฒนธรรม": "สังคมศึกษา ศาสนา และวัฒนธรรม",
+    "สุขศึกษาและพลศึกษา": "สุขศึกษาและพลศึกษา",
+    "ศิลปะ": "ศิลปะ",
+    "ภูมิศาสตร์": "ภูมิศาสตร์",
 }
 
 
@@ -58,36 +98,16 @@ def normalize_subject_area_to_canonical(subject: str) -> str:
     if not subject:
         return subject
     trimmed = subject.strip()
-    # Direct canonical code lookup
-    if trimmed in OBEC_CANONICAL_SUBJECTS_TH:
-        return OBEC_CANONICAL_SUBJECTS_TH[trimmed]
-    # Direct canonical Thai name match
-    for canon_th in OBEC_CANONICAL_SUBJECTS_TH.values():
-        if canon_th == trimmed:
-            return canon_th
-    # Legacy code → canonical mapping
-    legacy_map = {
-        "music": "ศิลปะ",                       # music → arts
-        "technology": "วิทยาศาสตร์และเทคโนโลยี",  # tech → science+tech
-        "career_technology": "การงานอาชีพ",       # merged → career only
-        "physical_education": "สุขศึกษาและพลศึกษา",
-        "วิทยาศาสตร์": "วิทยาศาสตร์และเทคโนโลยี",
-        "สังคมศึกษา": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "สังคม": "สังคมศึกษา ศาสนา และวัฒนธรรม",
-        "พลศึกษา": "สุขศึกษาและพลศึกษา",
-        "สุขศึกษา": "สุขศึกษาและพลศึกษา",
-        "พละ": "สุขศึกษาและพลศึกษา",
-        "ดนตรี": "ศิลปะ",
-        "เทคโนโลยี": "วิทยาศาสตร์และเทคโนโลยี",
-        "การงานอาชีพ": "การงานอาชีพ",
-        "ภาษาต่างประเทศ": "ภาษาต่างประเทศ",
-        "ภาษาอังกฤษ": "ภาษาต่างประเทศ",
-    }
-    if trimmed in legacy_map:
-        return legacy_map[trimmed]
-    # Fuzzy: check if input contains a known key
-    for legacy, canon in legacy_map.items():
-        if trimmed in legacy or legacy in trimmed:
+    # Direct alias/code lookup
+    if trimmed in OBEC_SUBJECT_ALIASES:
+        return OBEC_SUBJECT_ALIASES[trimmed]
+    # Fuzzy: check if input contains a known non-identity alias (identity
+    # entries like "คณิตศาสตร์" → "คณิตศาสตร์" are skipped so partial Thai
+    # names such as "คณิตศาสตร์ประยุกต์" are NOT collapsed).
+    for alias, canon in OBEC_SUBJECT_ALIASES.items():
+        if alias == canon:
+            continue
+        if trimmed in alias or alias in trimmed:
             return canon
     return trimmed  # Unknown — return as-is
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Lesson plan, learning objective, SRO, and exam analyzer endpoints."""
 
+import asyncio
 import logging
 import uuid
 import json
@@ -755,7 +756,8 @@ async def analyze_exam(
         raise HTTPException(status_code=400, detail="No readable text found in uploaded file")
 
     try:
-        indicators = get_obec_indicators(
+        indicators = await asyncio.to_thread(
+            get_obec_indicators,
             subject_area=subject,
             grade_level=grade,
             curriculum_year=curriculum_year,
