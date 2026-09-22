@@ -30,10 +30,14 @@ def pytest_collection_modifyitems(config, items):
     """Skip this directory's tests when not pointed at a real PostgreSQL.
 
     IMPORTANT: the hook is session-wide — `items` contains every collected
-    test, so filter by nodeid prefix; otherwise the whole suite gets skipped.
+    test, so filter by nodeid; otherwise the whole suite gets skipped.
+    Nodeids are relative to the pytest rootdir (repo root -> they start with
+    ``backend/tests/integration_pg/``) and use os.sep on Windows, so match
+    the normalized substring ``tests/integration_pg/``.
     """
     if not _IS_POSTGRES:
         skip = pytest.mark.skip(reason=_SKIP_REASON)
         for item in items:
-            if str(item.nodeid).startswith("tests/integration_pg/"):
+            nodeid = str(item.nodeid).replace("\\", "/")
+            if "tests/integration_pg/" in nodeid:
                 item.add_marker(skip)

@@ -45,7 +45,12 @@ from app.config.database import get_db_session
 from app.main import app
 from app.models.base import BaseModel
 
-# Import KRU models so they're registered with Base.metadata
+# Import KRU models so they're registered with Base.metadata. Import the whole
+# module (not just a subset): the SQLite reset fixture recreates ALL tables per
+# test via create_all, and a missing registration (e.g. Classroom, ExamBatch,
+# ScoreAnalysisReport) surfaces as "no such table" only in full-suite runs
+# where the failing module's own imports land later in the run order.
+import plugins.kru.models  # noqa: F401 — registers every KRU model
 from plugins.kru.models import (
     School, Teacher, AcademicContext, LessonPlan,
     LearningObjective, AssessmentItem, Student, StudentPerformance,
