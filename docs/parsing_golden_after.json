@@ -1,0 +1,170 @@
+[
+  {
+    "name": "T.1 Final P.5 Conver",
+    "pdf": {
+      "before_chars": 4259,
+      "before_tokens": 2840,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "lean_chars": 2152,
+      "ground_truth_count": 20,
+      "questions_grouped": 20,
+      "parity": true
+    },
+    "docx": {
+      "before_chars": 2845,
+      "before_tokens": 1897,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 20,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.1 Final P.5 Eng ข้อเขียน",
+    "pdf": {
+      "before_chars": 3333,
+      "before_tokens": 2222,
+      "after_chars": 2174,
+      "after_tokens": 1450,
+      "lean_chars": 2174,
+      "ground_truth_count": 20,
+      "questions_grouped": 19,
+      "parity": false
+    },
+    "docx": {
+      "before_chars": 2724,
+      "before_tokens": 1816,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 20,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.1 Final P.5 English",
+    "pdf": {
+      "before_chars": 4788,
+      "before_tokens": 3192,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "lean_chars": 2459,
+      "ground_truth_count": 20,
+      "questions_grouped": 20,
+      "parity": true
+    },
+    "docx": {
+      "before_chars": 3151,
+      "before_tokens": 2101,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 20,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.2 Final P.5 Conver สอบในห้อง",
+    "pdf": {
+      "before_chars": 7091,
+      "before_tokens": 4728,
+      "after_chars": 4263,
+      "after_tokens": 2842,
+      "lean_chars": 4263,
+      "ground_truth_count": 40,
+      "questions_grouped": 30,
+      "parity": false
+    },
+    "docx": {
+      "before_chars": 5228,
+      "before_tokens": 3486,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 40,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.2 Final P.5 English",
+    "pdf": {
+      "before_chars": 5779,
+      "before_tokens": 3853,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "lean_chars": 3164,
+      "ground_truth_count": 25,
+      "questions_grouped": 25,
+      "parity": true
+    },
+    "docx": {
+      "before_chars": 4031,
+      "before_tokens": 2688,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 25,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.2 Final P.5 conver",
+    "pdf": {
+      "before_chars": 5453,
+      "before_tokens": 3636,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "lean_chars": 3045,
+      "ground_truth_count": 20,
+      "questions_grouped": 20,
+      "parity": true
+    },
+    "docx": {
+      "before_chars": 3683,
+      "before_tokens": 2456,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 20,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.2 Mid P.3",
+    "pdf": {
+      "before_chars": 5491,
+      "before_tokens": 3661,
+      "after_chars": 3129,
+      "after_tokens": 2086,
+      "lean_chars": 3129,
+      "ground_truth_count": 24,
+      "questions_grouped": 26,
+      "parity": false
+    },
+    "docx": {
+      "before_chars": 3344,
+      "before_tokens": 2230,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 24,
+      "deterministic": true
+    }
+  },
+  {
+    "name": "T.2Final conver2",
+    "pdf": {
+      "before_chars": 2950,
+      "before_tokens": 1967,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "lean_chars": 1580,
+      "ground_truth_count": 12,
+      "questions_grouped": 12,
+      "parity": true
+    },
+    "docx": {
+      "before_chars": 2025,
+      "before_tokens": 1350,
+      "after_chars": 0,
+      "after_tokens": 0,
+      "structured_question_count": 12,
+      "deterministic": true
+    }
+  }
+]
