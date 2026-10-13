@@ -348,15 +348,24 @@ async def publish_timetable(
     auto = await apply_auto_assign(
         db, school_id, payload.academic_year, payload.semester, blocks
     )
-    # Phase 3 hook: notify every teacher on the timetable.
+    # Phase 3 hook: notify every teacher on the timetable (via linked USER ids —
+    # notifications.user_id references users.id, not teachers.id).
     from app.services import notification_service
+    from plugins.kru.models import Teacher as _Teacher
     teacher_ids = {b.teacher_id for b in blocks}
     if b_secondary := {b.secondary_teacher_id for b in blocks if b.secondary_teacher_id}:
         teacher_ids |= b_secondary
     if teacher_ids:
-        await notification_service.notify_timetable_published(
-            db, school_id, list(teacher_ids), log.entries_count
-        )
+        teacher_rows = (
+            await db.execute(
+                select(_Teacher).where(_Teacher.id.in_([_u(t) for t in teacher_ids]))
+            )
+        ).scalars().all()
+        user_ids = [t.user_id for t in teacher_rows if t.user_id]
+        if user_ids:
+            await notification_service.notify_timetable_published(
+                db, school_id, user_ids, log.entries_count
+            )
     await db.commit()
     return PublishResponse(
         published=True,
@@ -483,12 +492,21 @@ async def _decide_substitute(
     log.approved_by = current_user.id
     import datetime as _dt
     log.approved_at = _dt.datetime.now(_dt.timezone.utc)
-    # Phase 3 hook: inform both teachers.
+    # Phase 3 hook: inform both teachers (resolve teacher → linked user ids).
     from app.services import notification_service
-    await notification_service.notify_substitute_status(
-        db, school_id, log.original_teacher_id, log.substitute_teacher_id,
-        log.status, log.reason,
-    )
+    from plugins.kru.models import Teacher as _Teacher
+    teacher_rows = (
+        await db.execute(
+            select(_Teacher).where(
+                _Teacher.id.in_([log.original_teacher_id, log.substitute_teacher_id])
+            )
+        )
+    ).scalars().all()
+    user_ids = [t.user_id for t in teacher_rows if t.user_id]
+    if user_ids:
+        await notification_service.notify_substitute_status(
+            db, school_id, user_ids, log.status, log.reason,
+        )
     await db.commit()
     return {"id": str(log.id), "status": log.status}
 

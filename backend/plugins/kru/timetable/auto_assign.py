@@ -55,10 +55,27 @@ async def apply_auto_assign(
     ``blocks`` — list of TimetableLessonBlock ORM rows (already persisted).
 
     Returns a summary dict {added, updated, primary_by_classroom}.
+
+    NOTE (PG bug fix 2026-10-13): TeacherClassroomAssignment.classroom stores
+    the classroom NAME ("ม.1/1"), not the UUID — the column is VARCHAR(20)
+    and SQLite silently accepted 36-char UUIDs (length not enforced), but
+    PG15 raises StringDataRightTruncationError. Classrooms are resolved by id.
     """
+    from plugins.kru.models import Classroom
+
+    # Resolve classroom rows once (name + grade_level for the assignment).
+    classroom_rows = (
+        await db.execute(
+            select(Classroom).where(Classroom.id.in_([b.classroom_id for b in blocks]))
+        )
+    ).scalars().all()
+    classroom_info = {
+        str(c.id): {"name": c.name, "grade_level": c.grade_level or 0}
+        for c in classroom_rows
+    }
+
     # Aggregate per classroom: teachers + homeroom candidates.
     classroom_teachers: Dict[str, set] = defaultdict(set)
-    classroom_periods: Dict[str, int] = defaultdict(int)
     homeroom_teacher: Dict[str, str] = {}
 
     for block in blocks:
@@ -68,10 +85,7 @@ async def apply_auto_assign(
             classroom_teachers[cid].add(str(block.secondary_teacher_id))
         for raw in (block.class_teachers or []):
             classroom_teachers[cid].add(str(raw))
-        classroom_periods[cid] += block.periods_per_week
         if block.is_homeroom:
-            # ครูประจำชั้น = homeroom block teacher (first wins; blocks are
-            # ordered by creation in practice).
             homeroom_teacher.setdefault(cid, str(block.teacher_id))
 
     # Fallback: most periods in the room (timetable.md §3).
@@ -92,8 +106,10 @@ async def apply_auto_assign(
     for cid, teacher_ids in classroom_teachers.items():
         primary_tid = homeroom_teacher.get(cid)
         primary_by_classroom[cid] = primary_tid or ""
+        info = classroom_info.get(cid, {"name": cid, "grade_level": 0})
+        classroom_name = info["name"]
+        grade_level = info["grade_level"]
         for raw_tid in teacher_ids:
-            # normalize uuid
             import uuid as _uuid
             try:
                 tid = str(_uuid.UUID(raw_tid))
@@ -101,12 +117,11 @@ async def apply_auto_assign(
                 tid = raw_tid
 
             is_primary = bool(primary_tid and tid == primary_tid)
-            # Upsert on the unique key (teacher_id, classroom, year, semester).
             existing = (
                 await db.execute(
                     select(TeacherClassroomAssignment).where(
                         TeacherClassroomAssignment.teacher_id == _uuid.UUID(tid),
-                        TeacherClassroomAssignment.classroom == cid,
+                        TeacherClassroomAssignment.classroom == classroom_name,
                         TeacherClassroomAssignment.academic_year == academic_year,
                         TeacherClassroomAssignment.semester == semester,
                     )
@@ -114,7 +129,6 @@ async def apply_auto_assign(
             ).scalar_one_or_none()
 
             if existing:
-                # Union policy: only promote to primary, never demote/delete.
                 if is_primary and not existing.is_primary:
                     existing.is_primary = True
                     updated += 1
@@ -122,8 +136,8 @@ async def apply_auto_assign(
 
             db.add(TeacherClassroomAssignment(
                 teacher_id=_uuid.UUID(tid),
-                classroom=cid,
-                grade_level=_guess_grade_level(cid),
+                classroom=classroom_name,
+                grade_level=grade_level,
                 academic_year=academic_year,
                 semester=semester,
                 is_primary=is_primary,
@@ -141,20 +155,3 @@ async def apply_auto_assign(
         "primary_by_classroom": primary_by_classroom,
         "classroom_count": len(classroom_teachers),
     }
-
-
-def _guess_grade_level(classroom_name: str) -> int:
-    """Best-effort grade level from classroom name (e.g. 'ป.4/1' → 4, 'ม.1/3' → 7)."""
-    import re
-
-    m = re.search(r"(\d+)", classroom_name or "")
-    if not m:
-        return 0
-    n = int(m.group(1))
-    if "ม" in classroom_name or "M" in classroom_name:
-        return n + 6
-    if "ป" in classroom_name or "P" in classroom_name:
-        return n
-    if "อนุบาล" in classroom_name or "อ" in classroom_name:
-        return n - 1
-    return n

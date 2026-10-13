@@ -124,13 +124,30 @@ async def test_substitute_decision_hook_creates_notifications(
         first_name="Hook", last_name="Admin",
         email=admin.email, employee_id=f"HK-{uuid.uuid4().hex[:6]}",
     )
+    # Teachers must be linked to USER accounts — notifications reference users.id.
+    u_orig = User(
+        email=f"orig_{uuid.uuid4().hex[:6]}@example.com",
+        username=f"orig_{uuid.uuid4().hex[:6]}",
+        password_hash=hash_password("Test123!"),
+        full_name="Orig T",
+        role="teacher",
+    )
+    u_sub = User(
+        email=f"sub_{uuid.uuid4().hex[:6]}@example.com",
+        username=f"sub_{uuid.uuid4().hex[:6]}",
+        password_hash=hash_password("Test123!"),
+        full_name="Sub T",
+        role="teacher",
+    )
+    db_session.add_all([u_orig, u_sub])
+    await db_session.flush()
     t_orig = Teacher(
-        school_id=school.id, first_name="Orig", last_name="T",
-        email=f"orig_{uuid.uuid4().hex[:6]}@example.com", employee_id=f"O-{uuid.uuid4().hex[:6]}",
+        school_id=school.id, user_id=u_orig.id, first_name="Orig", last_name="T",
+        email=u_orig.email, employee_id=f"O-{uuid.uuid4().hex[:6]}",
     )
     t_sub = Teacher(
-        school_id=school.id, first_name="Sub", last_name="T",
-        email=f"sub_{uuid.uuid4().hex[:6]}@example.com", employee_id=f"S-{uuid.uuid4().hex[:6]}",
+        school_id=school.id, user_id=u_sub.id, first_name="Sub", last_name="T",
+        email=u_sub.email, employee_id=f"S-{uuid.uuid4().hex[:6]}",
     )
     db_session.add_all([admin_teacher, t_orig, t_sub])
     await db_session.flush()

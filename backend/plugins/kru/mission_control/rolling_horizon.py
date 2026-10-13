@@ -20,6 +20,7 @@ from typing import List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 import app.models  # noqa: F401  (circular-import guard)
 from plugins.kru.models import (
@@ -70,7 +71,9 @@ async def materialize_horizon(
 
     entries = (
         await db.execute(
-            select(TimetableEntry).where(
+            select(TimetableEntry)
+            .options(joinedload(TimetableEntry.lesson_block))
+            .where(
                 TimetableEntry.school_id == _u(school_id),
                 TimetableEntry.is_active == True,  # noqa: E712
             )

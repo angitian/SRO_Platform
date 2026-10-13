@@ -152,15 +152,18 @@ async def notify_timetable_published(
 
 
 async def notify_substitute_status(
-    db: AsyncSession, school_id, original_teacher_id, substitute_teacher_id,
-    status: str, reason: Optional[str] = None,
+    db: AsyncSession, school_id, user_ids: Sequence, status: str, reason: Optional[str] = None,
 ) -> int:
-    """Hooked after approve/reject: both teachers are informed."""
+    """Hooked after approve/reject: both teachers (resolved USER ids) are informed.
+
+    Callers resolve Teacher → linked User ids before calling (notifications
+    reference users.id, not teachers.id).
+    """
     status_th = {"approved": "อนุมัติ", "rejected": "ไม่อนุมัติ"}.get(status, status)
     title = f"คำขอสอนแทนถูก{status_th}"
     body = f"คำขอสอนแทนถูก{status_th}" + (f" ({reason})" if reason else "")
     return await bulk_notify(
-        db, [original_teacher_id, substitute_teacher_id],
+        db, user_ids,
         title, body,
         school_id=school_id, type="substitute", ref_type="substitute_log",
     )

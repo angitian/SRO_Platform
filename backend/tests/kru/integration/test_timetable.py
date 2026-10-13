@@ -211,11 +211,13 @@ async def test_timetable_full_flow(
     by_class = {}
     for a in assigns:
         by_class.setdefault(a.classroom, []).append(a)
-    assert str(c2.id) in by_class
-    c2_teachers = {a.teacher_id for a in by_class[str(c2.id)]}
+    # classroom column stores the NAME (VARCHAR(20) — UUID would truncate on PG)
+    assert c2.name in by_class
+    c2_teachers = {a.teacher_id for a in by_class[c2.name]}
     assert {t1.id, t2.id} <= c2_teachers, "N-teacher class_teachers must be assigned"
-    c2_primary = [a for a in by_class[str(c2.id)] if a.is_primary]
+    c2_primary = [a for a in by_class[c2.name] if a.is_primary]
     assert c2_primary, "homeroom block must produce a primary assignment"
+    assert c2_primary[0].grade_level == c2.grade_level
 
     # 9. View timetable
     resp = await client.get("/api/v1/kru/timetable?academic_year=2569&semester=1", headers=headers)

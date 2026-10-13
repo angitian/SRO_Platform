@@ -81,14 +81,27 @@ async def run_hours_burn_down_checker(academic_year: str, term: str):
                         )
                     )
                 ).scalars().all()
-                # One notification per task per teacher (dedupe by task id + teacher).
+                # One notification per task per teacher (dedupe by task id + user).
+                # NOTE: task.teacher_id → teachers.id; notifications ref users.id,
+                # so resolve the linked user first.
                 from sqlalchemy import select as _sel
                 from app.models.notification import Notification
+                from plugins.kru.models import Teacher
+                task_teacher_ids = {t.teacher_id for t in tasks}
+                teacher_rows = (
+                    await db.execute(
+                        _sel(Teacher).where(Teacher.id.in_(list(task_teacher_ids)))
+                    )
+                ).scalars().all()
+                teacher_to_user = {str(t.id): t.user_id for t in teacher_rows if t.user_id}
                 for task in tasks:
+                    uid = teacher_to_user.get(str(task.teacher_id))
+                    if not uid:
+                        continue
                     already = (
                         await db.execute(
                             _sel(Notification.id).where(
-                                Notification.user_id == task.teacher_id,
+                                Notification.user_id == uid,
                                 Notification.ref_type == "teacher_action_task",
                                 Notification.ref_id == task.id,
                             )
@@ -97,7 +110,7 @@ async def run_hours_burn_down_checker(academic_year: str, term: str):
                     if already:
                         continue
                     await notification_service.notify_task_due(
-                        db, school.id, [task.teacher_id], task.title
+                        db, school.id, [uid], task.title
                     )
                     due_notified += 1
                 await db.commit()

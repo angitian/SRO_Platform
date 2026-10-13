@@ -128,11 +128,12 @@ async def create_calendar_event(
     await db.flush()
     # Overlay immediately (affects materialized instances).
     suppressed = await apply_event_overlay(db, teacher.school_id, event)
-    # Phase 3 hook: notify teachers whose slots were suppressed.
+    # Phase 3 hook: notify teachers whose slots were suppressed (resolve
+    # assigned_teacher_id → linked USER ids — notifications ref users.id).
     if suppressed:
         from sqlalchemy import select as _select
-        from plugins.kru.models import DailyScheduleInstance
-        affected = (
+        from plugins.kru.models import DailyScheduleInstance, Teacher as _Teacher
+        affected_teacher_ids = (
             await db.execute(
                 _select(DailyScheduleInstance.assigned_teacher_id).where(
                     DailyScheduleInstance.event_disruption_id == event.id,
@@ -140,9 +141,17 @@ async def create_calendar_event(
                 ).distinct()
             )
         ).scalars().all()
+        affected_users = (
+            await db.execute(
+                _select(_Teacher.user_id).where(
+                    _Teacher.id.in_([_u(t) for t in affected_teacher_ids]),
+                    _Teacher.user_id.isnot(None),
+                )
+            )
+        ).scalars().all()
         from app.services import notification_service
         await notification_service.notify_event_overlay(
-            db, teacher.school_id, list(affected), event.title, suppressed
+            db, teacher.school_id, list(affected_users), event.title, suppressed
         )
     await db.commit()
     return {
