@@ -26,6 +26,7 @@ import {
   Plus,
   Building2,
   History,
+  LayoutGrid,
   Shield,
   BookOpen,
   BarChart3,
@@ -1010,7 +1011,7 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
               )}
             </div>
 
-            {/* ระบบเดิม (dual-path — ux-ui-v2 §7.3) */}
+            {/* Workspace Selector (dual-path — ux-ui-v2 §7.3) */}
             <Link
               href="/legacy"
               className={cn(
@@ -1021,12 +1022,12 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                   : "text-foreground/60 hover:bg-accent hover:text-foreground"
               )}
             >
-              <History className="h-4.5 w-4.5 flex-shrink-0" />
+              <LayoutGrid className="h-4.5 w-4.5 flex-shrink-0" />
               {!collapsed && (
                 <span className="leading-tight text-left">
-                  ระบบเดิม
+                  Workspace Selector
                   <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
-                    Legacy Workspaces
+                    ระบบเดิม / Legacy
                   </span>
                 </span>
               )}
@@ -1065,6 +1066,19 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
               )}
             </Link>
           )}
+          <Link
+            href="/legacy"
+            onClick={() => setActivePlugin(null)}
+            title={collapsed ? "Workspace Selector" : undefined}
+            className={cn(
+              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium w-full transition-all duration-150",
+              "text-muted-foreground hover:bg-accent hover:text-foreground",
+              collapsed ? "justify-center" : ""
+            )}
+          >
+            <LayoutGrid className="h-4 w-4 flex-shrink-0" />
+            {!collapsed && <span>Workspace Selector</span>}
+          </Link>
           <button
             onClick={handleBackToWorkspace}
             title={collapsed ? "Back to Workspace" : undefined}

@@ -29,7 +29,7 @@ import { localeNames } from "@/lib/i18n/config";
 const PUBLIC_ROUTES = ["/login", "/register"];
 
 const PAGE_TITLES: Record<string, string> = {
-  "/": "Workspace Selector",
+  "/": "ภาพรวมวันนี้",
   "/dashboard": "Dashboard",
   "/upload": "Upload Documents",
   "/analysis": "Analysis",
@@ -359,7 +359,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const isPublic = PUBLIC_ROUTES.includes(pathname);
   const { systemScaleValue } = useFontSize();
+  const setActivePlugin = useUIStore((s) => s.setActivePlugin);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // The dashboard (home "/") always shows the home-mode sidebar (Plugin
+  // Workspaces + Workspace Selector). activePlugin is only reset at login —
+  // clicking a workspace card leaves it set, which would keep the sidebar in
+  // plugin mode even back on the home page (no way to reach the workspace
+  // selector). Reset it whenever we land on "/".
+  useEffect(() => {
+    if (pathname === "/") setActivePlugin(null);
+  }, [pathname, setActivePlugin]);
 
   // Keep the zustand auth store in sync with the cached localStorage user.
   // Login/register flows hydrate the store directly, but on a page reload the

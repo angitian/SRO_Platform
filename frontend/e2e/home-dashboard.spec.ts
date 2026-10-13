@@ -80,7 +80,7 @@ test.beforeEach(async ({ page }) => {
 test("home dashboard: 4 summary cards render with data", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("สวัสดี, หัวหน้าฝ่ายวิชาการ")).toBeVisible();
-  await expect(page.getByText("ภาพรวมวันนี้")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
 
   // ตารางวันนี้: 3 slots
   await expect(page.getByText("3", { exact: true }).first()).toBeVisible();
@@ -109,9 +109,35 @@ test("home dashboard: quick actions show for school_admin", async ({ page }) => 
 test("home dashboard: teacher role hides manage actions", async ({ page }) => {
   await injectAuth(page, "teacher");
   await page.goto("/");
-  await expect(page.getByText("ภาพรวมวันนี้")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
   // teacher: no ตารางสอน/GovDoc manage cards
   await expect(page.getByText("ตารางสอน", { exact: true })).toHaveCount(0);
   await expect(page.getByText("GovDoc", { exact: true })).toHaveCount(0);
   await expect(page.getByText("ชั่วโมงสอนแทนสะสม (ฉัน)")).toBeVisible();
+});
+
+test("sidebar: Workspace Selector reachable from home", async ({ page }) => {
+  await page.goto("/");
+  // home-mode sidebar shows the Workspace Selector link
+  const selector = page.getByRole("link", { name: /Workspace Selector/ }).first();
+  await expect(selector).toBeVisible();
+  await selector.click();
+  await expect(page).toHaveURL(/\/legacy/);
+  await expect(page.getByText(/ระบบเดิม \/ Legacy Workspaces/)).toBeVisible();
+});
+
+test("sidebar: not stuck in KRU mode when returning to home", async ({ page }) => {
+  // Simulate the bug: activePlugin persisted as "kru" from a previous
+  // workspace click. AppShell must reset it on "/" so the home-mode sidebar
+  // (with Workspace Selector) renders instead of the KRU nav.
+  await page.addInitScript(() => {
+    localStorage.setItem("sro-app-ui", JSON.stringify({ state: { activePlugin: "kru" }, version: 0 }));
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
+  // Home-mode sidebar → Workspace Selector visible (would be hidden in KRU mode)
+  await expect(page.getByRole("link", { name: /Workspace Selector/ }).first()).toBeVisible();
+  // KRU-mode section label should NOT be the only nav (spot-check: the
+  // "จัดการห้องเรียนและรายชื่อ" item only exists in KRU plugin mode)
+  await expect(page.getByText("จัดการห้องเรียนและรายชื่อ")).toHaveCount(0);
 });
