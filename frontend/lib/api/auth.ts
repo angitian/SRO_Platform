@@ -7,7 +7,7 @@ export interface User {
   full_name: string;
   is_active: boolean;
   is_superuser: boolean;
-  role: "admin" | "school_admin" | "teacher" | "viewer";
+  role: "admin" | "school_admin" | "teacher" | "viewer" | "mep_head" | "academic_head" | "director";
   created_at?: string;
   updated_at?: string;
   last_login?: string | null;

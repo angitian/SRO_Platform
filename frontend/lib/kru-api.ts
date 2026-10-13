@@ -912,4 +912,73 @@ export const kruApi = {
       timeout: 60000,
       headers: { 'X-Cache': 'false' },
     }),
+
+  // ── Timetable (M5/M6) — routes mirror app/api/v1/kru/timetable.py ──
+  getTimetableBlocks: (classroomId?: string) =>
+    postgresApi.get('kru/timetable/blocks', {
+      params: classroomId ? { classroom_id: classroomId } : {},
+    }),
+
+  createTimetableBlock: (payload: Record<string, unknown>) =>
+    postgresApi.post('kru/timetable/blocks', payload),
+
+  deleteTimetableBlock: (blockId: string) =>
+    postgresApi.delete(`kru/timetable/blocks/${blockId}`),
+
+  importTimetableBlocks: (file: File, academicYear: string, semester: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postgresApi.post('kru/timetable/blocks/import', fd, {
+      params: { academic_year: academicYear, semester },
+      timeout: 60000,
+    });
+  },
+
+  generateTimetable: (payload: {
+    academic_year: string;
+    semester: string;
+    block_ids?: string[] | null;
+    time_limit_seconds?: number;
+  }) => postgresApi.post('kru/timetable/generate', payload, { timeout: 120000 }),
+
+  validateTimetableMove: (payload: { block_id: string; day: number; period: number }) =>
+    postgresApi.post('kru/timetable/validate-move', payload),
+
+  publishTimetable: (payload: {
+    academic_year: string;
+    semester: string;
+    result_status: string;
+    assignments: { block_id: string; day: number; period: number }[];
+  }) => postgresApi.post('kru/timetable/publish', payload, { timeout: 60000 }),
+
+  getTimetable: (params: {
+    academic_year?: string;
+    semester?: string;
+    classroom_id?: string;
+    teacher_id?: string;
+  }) =>
+    postgresApi.get('kru/timetable', {
+      params,
+      headers: { 'X-Cache': 'false' },
+    }),
+
+  findSubstitutes: (params: { date: string; period: number; subject_area?: string }) =>
+    postgresApi.get('kru/timetable/substitutes', { params }),
+
+  requestSubstitute: (payload: {
+    timetable_entry_id: string;
+    substitute_teacher_id: string;
+    date: string;
+    period: number;
+    reason?: string;
+  }) => postgresApi.post('kru/timetable/substitutes', payload),
+
+  getSubstituteLedger: (params: { teacher_id?: string; academic_year?: string; semester?: string }) =>
+    postgresApi.get('kru/timetable/substitutes/ledger', { params }),
+
+  approveSubstitute: (logId: string) =>
+    postgresApi.post(`kru/timetable/substitutes/${logId}/approve`),
+
+  rejectSubstitute: (logId: string) =>
+    postgresApi.post(`kru/timetable/substitutes/${logId}/reject`),
 };

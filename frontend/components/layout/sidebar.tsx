@@ -29,6 +29,7 @@ import {
   BookOpen,
   BarChart3,
   Activity,
+  CalendarRange,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
@@ -223,6 +224,13 @@ const OBEC_ITEMS = [
     sublabel: "คะแนนตามตัวชี้วัด",
     icon: GraduationCap,
     color: "teal",
+  },
+  {
+    href: "/plugins/kru/timetable",
+    label: "ตารางสอน",
+    sublabel: "จัดตาราง + สอนแทน",
+    icon: CalendarRange,
+    color: "emerald",
   },
 ];
 

@@ -9,7 +9,7 @@ import { ExistingTeacherKeys } from "@/components/ExistingTeacherKeys";
 import { postgresApi } from "@/lib/api";
 import { Shield, AlertCircle } from "lucide-react";
 
-type UserRole = "admin" | "school_admin" | "teacher" | "viewer";
+type UserRole = "admin" | "school_admin" | "teacher" | "viewer" | "mep_head" | "academic_head" | "director";
 
 export default function KeyManagementPage() {
   const [userRole, setUserRole] = useState<UserRole>("teacher");
