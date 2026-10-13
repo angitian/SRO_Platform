@@ -17,6 +17,7 @@ import {
   Shield,
   Menu,
   X,
+  ArrowLeft,
 } from "lucide-react";
 import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
 import { postgresApi } from "@/lib/api";
@@ -28,56 +29,70 @@ import { localeNames } from "@/lib/i18n/config";
 
 const PUBLIC_ROUTES = ["/login", "/register"];
 
-const PAGE_TITLES: Record<string, string> = {
-  "/": "ภาพรวมวันนี้",
-  "/dashboard": "Dashboard",
-  "/upload": "Upload Documents",
-  "/analysis": "Analysis",
-  "/agents": "Agents",
-  "/settings": "Settings",
-  "/documents": "Documents",
-  "/plugins/kru": "KRU Platform — ระบบวิเคราะห์การเรียนรู้",
-  "/plugins/paper": "PAPER Plugin — ระบบวิเคราะห์งานวิจัย",
-  "/admin/users": "จัดการผู้ใช้",
-  "/admin/rbac-management": "ระบบจัดการสิทธิ์ (RBAC)",
-  "/admin/curriculum-import": "นำเข้าหลักสูตร",
-  "/admin/usage": "การใช้งานและ Log",
-  "/admin/health": "System Health",
-  "/admin/key-management": "Key Management",
+// Thai breadcrumb map + parent chain (design: ทุกหน้าเข้าถึงได้จาก sidebar,
+// breadcrumb = เส้นทางกลับชัดเจน). parent=null → root ของ breadcrumb.
+const BREADCRUMB_MAP: Record<string, { label: string; parent: string | null }> = {
+  "/": { label: "ภาพรวมวันนี้", parent: null },
+  "/legacy": { label: "Workspace Selector", parent: "/" },
+  "/upload": { label: "อัปโหลดเอกสาร", parent: "/" },
+  "/documents": { label: "คลังเอกสาร", parent: "/" },
+  "/settings": { label: "ตั้งค่าบัญชี", parent: "/" },
+  "/analysis": { label: "วิเคราะห์", parent: "/" },
+  "/agents": { label: "AI Agents", parent: "/" },
+  "/dashboard": { label: "Dashboard", parent: "/" },
+  "/plugins/kru": { label: "KRU Platform", parent: "/" },
+  "/plugins/kru/timetable": { label: "ตารางสอน", parent: "/plugins/kru" },
+  "/plugins/kru/mission-control": { label: "Mission Control", parent: "/plugins/kru" },
+  "/plugins/kru/govdoc": { label: "GovDoc", parent: "/plugins/kru" },
+  "/plugins/kru/analytics": { label: "วิเคราะห์ผลการเรียนรู้", parent: "/plugins/kru" },
+  "/plugins/kru/gradebook": { label: "สมุดคะแนน", parent: "/plugins/kru" },
+  "/plugins/kru/classroom-report": { label: "รายงานห้องเรียน", parent: "/plugins/kru" },
+  "/plugins/kru/exam-analyzer": { label: "วิเคราะห์ข้อสอบ", parent: "/plugins/kru" },
+  "/plugins/kru/curriculum-auditor": { label: "ตรวจสอบหลักสูตร", parent: "/plugins/kru" },
+  "/plugins/kru/executive": { label: "ภาพรวมโรงเรียน", parent: "/plugins/kru" },
+  "/plugins/kru/students": { label: "นักเรียน", parent: "/plugins/kru" },
+  "/plugins/kru/courses": { label: "วิชาเรียน", parent: "/plugins/kru" },
+  "/plugins/kru/profile": { label: "โปรไฟล์", parent: "/plugins/kru" },
+  "/plugins/kru/workspace": { label: "Workspace รายวิชา", parent: "/plugins/kru" },
+  "/plugins/paper": { label: "PAPER Plugin", parent: "/" },
+  "/admin": { label: "ภาพรวมระบบ", parent: "/" },
+  "/admin/users": { label: "จัดการผู้ใช้", parent: "/admin" },
+  "/admin/rbac-management": { label: "โครงสร้างและสิทธิ์", parent: "/admin" },
+  "/admin/usage": { label: "การใช้งานและ Log", parent: "/admin" },
+  "/admin/key-management": { label: "จัดการกุญแจ", parent: "/admin" },
+  "/admin/health": { label: "สุขภาพระบบ", parent: "/admin" },
+  "/admin/curriculum-import": { label: "นำเข้าหลักสูตร", parent: "/admin" },
 };
 
-function getBreadcrumbs(pathname: string) {
-  const parts = pathname.split("/").filter(Boolean);
-  const breadcrumbs = [];
+/** Build the breadcrumb chain (root → current); dynamic routes fall back to the
+ * nearest known prefix (e.g. workspace/[room]/[year]/students → Workspace รายวิชา). */
+function getBreadcrumbs(pathname: string): { label: string; href: string }[] {
+  const chain: { label: string; href: string }[] = [];
+  const knownPrefixes = Object.keys(BREADCRUMB_MAP)
+    .filter((k) => pathname === k || pathname.startsWith(`${k}/`))
+    .sort((a, b) => b.length - a.length);
+  const best = knownPrefixes[0] ?? "/";
 
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (!part) continue;
-    
-    const href = "/" + parts.slice(0, i + 1).join("/");
-    
-    // Skip /plugins intermediate route since it redirects to root
-    if (href === "/plugins" && parts.length > 1) {
-      continue;
+  let cur: string | null = pathname;
+  let guard = 0;
+  while (cur && guard++ < 10) {
+    const info: { label: string; parent: string | null } | undefined = BREADCRUMB_MAP[cur];
+    if (info) {
+      chain.unshift({ label: info.label, href: cur });
+      cur = info.parent;
+    } else if (cur === pathname && best !== pathname) {
+      // dynamic child of a known route
+      const label = pathname.includes("/students") ? "นักเรียนห้องเรียน" : (pathname.split("/").pop() ?? cur);
+      chain.unshift({ label, href: pathname });
+      cur = best;
+    } else {
+      break;
     }
-    
-    // Special handling for plugin dashboard pages
-    if (href === "/plugins/kru" || href === "/plugins/paper") {
-      // Add Plugins as a parent breadcrumb
-      breadcrumbs.push({
-        label: "Plugins",
-        href: "/",
-      });
-    }
-    
-    breadcrumbs.push({
-      label: part.charAt(0).toUpperCase() + part.slice(1),
-      href: href,
-    });
   }
-  
-  return breadcrumbs;
+  if (chain.length === 0) chain.push({ label: "ภาพรวมวันนี้", href: "/" });
+  return chain;
 }
+
 
 function AppHeader() {
   const { systemScale, setSystemScale, contentScale, setContentScale } = useFontSize();
@@ -90,10 +105,9 @@ function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
   const breadcrumbs = getBreadcrumbs(pathname);
-  const pageTitle =
-    PAGE_TITLES[pathname] ??
-    breadcrumbs[breadcrumbs.length - 1]?.label ??
-    "Dashboard";
+  const pageTitle = breadcrumbs[breadcrumbs.length - 1]?.label ?? "ภาพรวมวันนี้";
+  // ปุ่มย้อนกลับ → crumb ก่อนหน้า (root "/" ไม่มีปุ่มกลับ)
+  const backHref = breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 2]?.href ?? null : null;
 
   useEffect(() => {
     const u = getUser();
@@ -155,28 +169,37 @@ function AppHeader() {
 
   return (
     <header className="sticky top-0 z-30 border-b bg-background px-6 py-3 flex items-center justify-between">
-      {/* Breadcrumb + Title */}
+      {/* Breadcrumb + Title + Back */}
       <div className="flex flex-col gap-0.5">
-        <nav className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Link href="/" className="hover:text-foreground">
-            Home
-          </Link>
-          {breadcrumbs.map((crumb, i) => (
-            <span key={crumb.href} className="flex items-center gap-1">
-              <span>/</span>
-              <Link
-                href={crumb.href}
-                className={
-                  i === breadcrumbs.length - 1
-                    ? "text-foreground font-medium"
-                    : "hover:text-foreground"
-                }
-              >
-                {crumb.label}
-              </Link>
-            </span>
-          ))}
-        </nav>
+        <div className="flex items-center gap-2">
+          {backHref && (
+            <Link
+              href={backHref}
+              className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="ย้อนกลับ"
+              title="ย้อนกลับ"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+          )}
+          <nav className="flex items-center gap-1 text-xs text-muted-foreground">
+            {breadcrumbs.map((crumb, i) => (
+              <span key={crumb.href} className="flex items-center gap-1">
+                {i > 0 && <span>/</span>}
+                <Link
+                  href={crumb.href}
+                  className={
+                    i === breadcrumbs.length - 1
+                      ? "text-foreground font-medium"
+                      : "hover:text-foreground"
+                  }
+                >
+                  {crumb.label}
+                </Link>
+              </span>
+            ))}
+          </nav>
+        </div>
         <h1 className="text-lg font-semibold leading-none">{pageTitle}</h1>
       </div>
 

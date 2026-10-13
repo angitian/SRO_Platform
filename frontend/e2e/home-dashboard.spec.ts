@@ -25,14 +25,17 @@ async function injectAuth(page: Page, role: string = "school_admin") {
     localStorage.setItem("sro_user", JSON.stringify(u));
     localStorage.setItem("kru_teacher_profile", JSON.stringify({ school_id: "school-1" }));
     localStorage.setItem("auth-storage", JSON.stringify({ state: { user: u, isAuthenticated: true } }));
+    localStorage.setItem("sro-app-auth", JSON.stringify({ state: { user: u, token: null, isAuthenticated: true } }));
   }, user);
 }
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, authUser: Record<string, unknown> = MOCK_USER) {
   // Safety net FIRST (Playwright matches routes LIFO — later registrations win):
   // any API call not mocked below must NOT 401 (the axios interceptor would
   // redirect to /login). Return an empty 200.
   await page.route("**/api/v1/**", (route) => route.fulfill({ json: {} }));
+  // refreshUser() calls /auth/me — return the injected user so the store keeps the role
+  await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: authUser }));
   await page.route("**/api/v1/teacher-profile/me", (route) =>
     route.fulfill({ json: { is_profile_completed: true, school_id: "school-1" } })
   );
@@ -101,18 +104,24 @@ test("home dashboard: 4 summary cards render with data", async ({ page }) => {
 
 test("home dashboard: quick actions show for school_admin", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText("Mission Control")).toBeVisible();
-  await expect(page.getByText("ตารางสอน")).toBeVisible();
-  await expect(page.getByText("GovDoc")).toBeVisible();
+  const quick = page.locator("section").filter({ hasText: "ทางลัด" });
+  await expect(quick.getByText("Mission Control", { exact: true })).toBeVisible();
+  await expect(quick.getByText("ตารางสอน", { exact: true })).toBeVisible();
+  await expect(quick.getByText("GovDoc", { exact: true })).toBeVisible();
 });
 
 test("home dashboard: teacher role hides manage actions", async ({ page }) => {
+  const teacherUser = { ...MOCK_USER, role: "teacher" };
   await injectAuth(page, "teacher");
+  await mockApi(page, teacherUser);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
-  // teacher: no ตารางสอน/GovDoc manage cards
-  await expect(page.getByText("ตารางสอน", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("GovDoc", { exact: true })).toHaveCount(0);
+  // Quick Actions (dashboard): teacher sees no manage-only cards (ตารางสอน/
+  // GovDoc are school_admin actions). The unified sidebar DOES show them for
+  // teacher — scope the assertion to the quick-actions section.
+  const quickActions = page.locator("section").filter({ hasText: "ทางลัด" });
+  await expect(quickActions.getByText("ตารางสอน", { exact: true })).toHaveCount(0);
+  await expect(quickActions.getByText("GovDoc", { exact: true })).toHaveCount(0);
   await expect(page.getByText("ชั่วโมงสอนแทนสะสม (ฉัน)")).toBeVisible();
 });
 
@@ -126,18 +135,17 @@ test("sidebar: Workspace Selector reachable from home", async ({ page }) => {
   await expect(page.getByText(/ระบบเดิม \/ Legacy Workspaces/)).toBeVisible();
 });
 
-test("sidebar: not stuck in KRU mode when returning to home", async ({ page }) => {
-  // Simulate the bug: activePlugin persisted as "kru" from a previous
-  // workspace click. AppShell must reset it on "/" so the home-mode sidebar
-  // (with Workspace Selector) renders instead of the KRU nav.
+test("sidebar: unified — one sidebar regardless of activePlugin", async ({ page }) => {
+  // activePlugin no longer switches the nav: the unified role-based sidebar
+  // renders the same sections whether or not a plugin was selected before.
   await page.addInitScript(() => {
     localStorage.setItem("sro-app-ui", JSON.stringify({ state: { activePlugin: "kru" }, version: 0 }));
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
-  // Home-mode sidebar → Workspace Selector visible (would be hidden in KRU mode)
+  // หมวด ① + ② render for school_admin in the SAME sidebar
   await expect(page.getByRole("link", { name: /Workspace Selector/ }).first()).toBeVisible();
-  // KRU-mode section label should NOT be the only nav (spot-check: the
-  // "จัดการห้องเรียนและรายชื่อ" item only exists in KRU plugin mode)
-  await expect(page.getByText("จัดการห้องเรียนและรายชื่อ")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /ตารางสอน/ }).first()).toBeVisible();
+  // หมวด ③ items are in the unified sidebar too (no plugin-mode hiding)
+  await expect(page.getByRole("button", { name: /วิเคราะห์ผลการเรียนรู้/ })).toBeVisible();
 });

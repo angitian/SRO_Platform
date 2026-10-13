@@ -99,13 +99,24 @@ async function injectAuth(page: Page) {
     localStorage.setItem("kru_teacher_profile", JSON.stringify({ school_id: "school-1" }));
     // auth-store hydration key used by useAuthStore
     localStorage.setItem("auth-storage", JSON.stringify({ state: { user, isAuthenticated: true } }));
+    localStorage.setItem("sro-app-auth", JSON.stringify({ state: { user, token: null, isAuthenticated: true } }));
   }, MOCK_USER);
 }
 
 async function mockApi(page: Page) {
-  // ProfileGuard: complete profile → no first-run wizard overlay
+  // Catch-all FIRST (Playwright LIFO — later registrations win): anything not
+  // mocked below returns empty 200, never a 401 (the axios interceptor would
+  // redirect to /login).
+  await page.route("**/api/v1/**", (route) => route.fulfill({ json: {} }));
+  // refreshUser() calls /auth/me — keep the store hydrated (else sidebar/role
+  // gating clears and the app redirects to /login)
+  await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: MOCK_USER }));
   await page.route("**/api/v1/teacher-profile/me", (route) =>
     route.fulfill({ json: { is_profile_completed: true, school_id: "school-1" } })
+  );
+  // Unified sidebar always loads courses + classrooms — mock them.
+  await page.route("**/api/v1/kru/classrooms*", (route) =>
+    route.fulfill({ json: { items: [] } })
   );
   await page.route("**/api/v1/kru/timetable/blocks", (route) =>
     route.fulfill({ json: MOCK_BLOCKS })
@@ -151,7 +162,7 @@ test.beforeEach(async ({ page }) => {
 
 test("timetable page: grid renders with entries", async ({ page }) => {
   await page.goto("/plugins/kru/timetable");
-  await expect(page.getByRole("heading", { name: /ตารางสอน/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ตารางสอน", exact: true }).first()).toBeVisible();
   // 5 day headers (จันทร์–ศุกร์) + 8 period rows
   await expect(page.getByText("จันทร์")).toBeVisible();
   await expect(page.getByText("ศุกร์")).toBeVisible();
