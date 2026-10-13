@@ -53,19 +53,56 @@ async def run_pacing_telemetry_all_schools(academic_year: str, term: str):
 
 
 async def run_hours_burn_down_checker(academic_year: str, term: str):
-    """Andon Hours Alert — flag trackers below the 82% threshold.
+    """Andon Hours Alert — flag trackers below the 82% threshold + notify
+    teachers whose tasks are due within the reminder window (Phase 3 hook)."""
+    from datetime import date, timedelta
 
-    Notification delivery hooks into the notifications service (Phase 3).
-    """
     from plugins.kru.mission_control.pacing import risk_radar
 
     alerts = []
+    due_notified = 0
     async with AsyncSessionLocal() as db:
         schools = (await db.execute(select(School).where(School.is_active == True))).scalars().all()  # noqa: E712
         for school in schools:
             try:
                 alerts.extend(await risk_radar(db, school.id, academic_year, term))
+                # Task-due reminders (Layer 3): due within reminder window, not completed.
+                from datetime import datetime, timezone
+                from plugins.kru.models import TeacherActionTask
+                from app.services import notification_service
+                window = date.today() + timedelta(days=3)
+                tasks = (
+                    await db.execute(
+                        select(TeacherActionTask).where(
+                            TeacherActionTask.school_id == school.id,
+                            TeacherActionTask.is_active == True,  # noqa: E712
+                            TeacherActionTask.is_completed == False,  # noqa: E712
+                            TeacherActionTask.due_datetime <= datetime.combine(window, datetime.min.time(), tzinfo=timezone.utc),
+                        )
+                    )
+                ).scalars().all()
+                # One notification per task per teacher (dedupe by task id + teacher).
+                from sqlalchemy import select as _sel
+                from app.models.notification import Notification
+                for task in tasks:
+                    already = (
+                        await db.execute(
+                            _sel(Notification.id).where(
+                                Notification.user_id == task.teacher_id,
+                                Notification.ref_type == "teacher_action_task",
+                                Notification.ref_id == task.id,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if already:
+                        continue
+                    await notification_service.notify_task_due(
+                        db, school.id, [task.teacher_id], task.title
+                    )
+                    due_notified += 1
+                await db.commit()
             except Exception as exc:
+                await db.rollback()
                 logger.error("burn-down check failed for school %s: %s", school.id, exc)
-    logger.info("hours burn-down: %d risk trackers flagged", len(alerts))
+    logger.info("hours burn-down: %d risk trackers flagged, %d task reminders", len(alerts), due_notified)
     return alerts

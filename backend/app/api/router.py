@@ -25,6 +25,7 @@ from app.api.v1.teacher_profile import router as teacher_profile_router
 from app.api.v1.student_performances import router as student_performances_router
 from app.api.v1.teacher_consents import router as teacher_consents_router
 from app.api.v1.ai_narrative_dataset import router as ai_narrative_router
+from app.api.v1.notifications import router as notifications_router
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ v1_router.include_router(teacher_profile_router, prefix="/teacher-profile", tags
 v1_router.include_router(student_performances_router, prefix="/student-performances", tags=["student-performances"])
 v1_router.include_router(teacher_consents_router, prefix="/teacher-consents", tags=["teacher-consents"])
 v1_router.include_router(ai_narrative_router, prefix="/ai-narrative-dataset", tags=["ai-narrative-dataset"])
+v1_router.include_router(notifications_router)
 
 # Include v1 router in main API router
 api_router.include_router(v1_router)

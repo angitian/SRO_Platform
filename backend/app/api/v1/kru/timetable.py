@@ -348,6 +348,15 @@ async def publish_timetable(
     auto = await apply_auto_assign(
         db, school_id, payload.academic_year, payload.semester, blocks
     )
+    # Phase 3 hook: notify every teacher on the timetable.
+    from app.services import notification_service
+    teacher_ids = {b.teacher_id for b in blocks}
+    if b_secondary := {b.secondary_teacher_id for b in blocks if b.secondary_teacher_id}:
+        teacher_ids |= b_secondary
+    if teacher_ids:
+        await notification_service.notify_timetable_published(
+            db, school_id, list(teacher_ids), log.entries_count
+        )
     await db.commit()
     return PublishResponse(
         published=True,
@@ -474,6 +483,12 @@ async def _decide_substitute(
     log.approved_by = current_user.id
     import datetime as _dt
     log.approved_at = _dt.datetime.now(_dt.timezone.utc)
+    # Phase 3 hook: inform both teachers.
+    from app.services import notification_service
+    await notification_service.notify_substitute_status(
+        db, school_id, log.original_teacher_id, log.substitute_teacher_id,
+        log.status, log.reason,
+    )
     await db.commit()
     return {"id": str(log.id), "status": log.status}
 

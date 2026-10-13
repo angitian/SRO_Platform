@@ -1012,4 +1012,17 @@ export const kruApi = {
 
   makeupConfirm: (payload: { lost_period_id: string; make_up_date: string; make_up_slot_index: number }) =>
     postgresApi.post('kru/calendar/makeup/confirm', payload),
+
+  // ── Notifications (Phase 3 — in-app hub) ──
+  getNotifications: (params?: { limit?: number; unread_only?: boolean }) =>
+    postgresApi.get('notifications', { params }),
+
+  getNotificationUnreadCount: () =>
+    postgresApi.get('notifications/unread-count', { headers: { 'X-Cache': 'false' } }),
+
+  markNotificationRead: (id: string) =>
+    postgresApi.post(`notifications/${id}/read`),
+
+  markAllNotificationsRead: () =>
+    postgresApi.post('notifications/read-all'),
 };

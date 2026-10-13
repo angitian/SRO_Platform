@@ -5,13 +5,13 @@ import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import { Sidebar } from "./sidebar";
 import { Footer } from "./footer";
+import { NotificationBell } from "./notification-bell";
 import { Button } from "@/components/ui/button";
 import {
   Moon,
   Sun,
   User,
   ChevronDown,
-  Bell,
   LogOut,
   Settings,
   Shield,
@@ -194,9 +194,7 @@ function AppHeader() {
           {locale === "th" ? "ไทย" : "EN"}
         </Button>
 
-        <Button variant="ghost" size="icon" aria-label="Notifications">
-          <Bell className="h-4 w-4" />
-        </Button>
+        <NotificationBell />
 
         <Button
           variant="ghost"
