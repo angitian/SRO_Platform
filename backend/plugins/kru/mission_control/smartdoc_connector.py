@@ -101,9 +101,9 @@ async def sync_document_events_and_tasks(
                 select(TeacherActionTask.id).where(
                     TeacherActionTask.school_id == _u(school_id),
                     TeacherActionTask.source_smartdoc_id == _u(smartdoc_id),
-                )
+                ).limit(1)
             )
-        ).scalar_one_or_none()
+        ).first()
         if existing:
             continue
         # Assign to all school teachers (school-wide circulars); per-teacher

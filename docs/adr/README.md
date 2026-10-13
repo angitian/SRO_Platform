@@ -25,6 +25,7 @@
 | [ADR-0010](ADR-0010-soft-delete-scope-isolation.md) | Soft-delete ต้องมี scope isolation (document_id เสมอ) | Accepted | 2026-09-02 |
 | [ADR-0011](ADR-0011-timetable-auto-assign.md) | Timetable auto-assign (union กับ manual) + N-ครู activity blocks (class_teachers) | Accepted | 2026-10-13 |
 | [ADR-0017](ADR-0017-academic-mission-control.md) | Mission Control: 3 ชั้น non-destructive + rolling horizon idempotent + pacing = telemetry | Accepted | 2026-10-13 |
+| [ADR-0018](ADR-0018-govdoc-placement.md) | GovDoc placement `plugins/govdoc/` + SmartDoc connector dedupe (smartdoc_id) | Accepted | 2026-10-13 |
 
 > หมายเหตุ: ADR-0001–0010 เป็นการ **backfill** จากหลักฐานที่มีอยู่ (git log, docs/FINAL_REPORT.md, .agents/AGENTS.md, โค้ด) — วันที่ในตารางคือวันที่บันทึก ไม่ใช่วันที่ตัดสินใจจริง (ส่วนใหญ่เกิดขึ้นระหว่าง พ.ค.–ส.ค. 2026)
 

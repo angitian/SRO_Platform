@@ -240,6 +240,13 @@ const OBEC_ITEMS = [
     icon: Radar,
     color: "rose",
   },
+  {
+    href: "/plugins/kru/govdoc",
+    label: "GovDoc",
+    sublabel: "สกัดคำสั่ง/หนังสือเวียน",
+    icon: FileText,
+    color: "amber",
+  },
 ];
 
 function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: string; activeTab: string; activeSub?: string }) {

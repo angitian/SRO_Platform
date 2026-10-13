@@ -14,6 +14,7 @@ from .extraction_run import ExtractionRun
 from .user_plugin_setting import UserPluginSetting
 from .notification import Notification
 from plugins.kru.models import Teacher
+from plugins.govdoc.models import SchoolDocument  # noqa: F401 — registers govdoc table
 
 __all__ = [
     "Base",

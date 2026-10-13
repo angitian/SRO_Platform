@@ -1025,4 +1025,29 @@ export const kruApi = {
 
   markAllNotificationsRead: () =>
     postgresApi.post('notifications/read-all'),
+
+  // ── GovDoc / SmartDoc (M4) — routes mirror app/api/v1/kru/govdoc.py ──
+  extractGovdoc: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postgresApi.post('kru/govdoc/extract', fd, { timeout: 60000 });
+  },
+
+  getGovdocDocuments: (statusFilter?: string) =>
+    postgresApi.get('kru/govdoc/documents', {
+      params: statusFilter ? { status_filter: statusFilter } : {},
+    }),
+
+  getGovdocDocument: (docId: string) =>
+    postgresApi.get(`kru/govdoc/documents/${docId}`),
+
+  confirmGovdoc: (docId: string, extractedData?: Record<string, unknown>) =>
+    postgresApi.post(`kru/govdoc/documents/${docId}/confirm`, {
+      extracted_data: extractedData,
+    }),
+
+  signGovdoc: (docId: string, signedFileUrl: string) =>
+    postgresApi.post(`kru/govdoc/documents/${docId}/sign`, {
+      signed_file_url: signedFileUrl,
+    }),
 };
