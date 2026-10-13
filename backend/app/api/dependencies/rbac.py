@@ -59,13 +59,16 @@ def require_school_access(school_id_param: str = None):
         if role == 'admin':
             return current_user
 
-        if role in ['school_admin', 'teacher']:
+        if role in ['school_admin', 'academic_head', 'mep_head', 'teacher']:
             result = await db.execute(
                 select(Teacher).where(Teacher.user_id == current_user.id)
             )
             teacher = result.scalar_one_or_none()
             if not teacher or str(teacher.school_id) != school_id:
                 raise HTTPException(403, "Not authorized for this school")
+            # RBAC v2: mep_head is limited to the MEP program scope.
+            if role == 'mep_head' and teacher.program_type and teacher.program_type != 'mep':
+                raise HTTPException(403, "MEP head is limited to the MEP program scope")
             return current_user
 
         raise HTTPException(403, "Not authorized")
@@ -121,7 +124,7 @@ async def get_current_teacher(
     """Dependency ดึง teacher record ของ user ปัจจุบัน"""
     await _inject_user_context(db, current_user.id)
     role = getattr(current_user, 'role', 'teacher')
-    if role not in ['teacher', 'school_admin']:
+    if role not in ['teacher', 'school_admin', 'mep_head', 'academic_head']:
         raise HTTPException(403, "Not a teacher")
 
     result = await db.execute(
@@ -136,17 +139,30 @@ async def get_current_teacher(
 
 # ── Phase 4.4: Viewer role enforcement ──────────────────────────────────────
 
+# ── RBAC v2 (M1 — PLAN_V2_MVP_BUILD.md) ─────────────────────────────────────
+# 7 roles (String + CHECK constraint ck_users_role in DB):
+#   admin          — superuser, everything
+#   school_admin   — school-level management (publish timetable, approve substitutes)
+#   academic_head  — school-wide academic data (pacing, timetables, reports)
+#   mep_head       — MEP program only (Teacher.program_type == 'mep')
+#   director       — read-only school KPIs / Pending Approvals
+#   teacher        — own data + assigned classrooms
+#   viewer         — read-only (existing Phase 4.4 rule)
+ALL_ROLES = ["admin", "school_admin", "teacher", "viewer", "mep_head", "academic_head", "director"]
+
 # Roles that are allowed to perform write operations.
-_WRITE_ROLES = {"admin", "school_admin", "teacher"}
+# director + viewer are strictly read-only.
+_WRITE_ROLES = {"admin", "school_admin", "teacher", "mep_head", "academic_head"}
+_READ_ONLY_ROLES = {"viewer", "director"}
 
 
 async def require_write_access(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Dependency that rejects `viewer` role on state-changing endpoints.
+    """Dependency that rejects `viewer` and `director` roles on state-changing endpoints.
 
-    Viewers can read data but cannot create, update, or delete records.
+    Viewers/directors can read data but cannot create, update, or delete records.
     Superusers bypass this check via `get_current_active_user`.
     """
     await _inject_user_context(db, current_user.id)
@@ -154,8 +170,8 @@ async def require_write_access(
     if role not in _WRITE_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Write access requires teacher, school_admin, or admin role. "
-                   "The 'viewer' role is read-only.",
+            detail="Write access requires teacher, mep_head, academic_head, school_admin, or admin role. "
+                   "The 'viewer' and 'director' roles are read-only.",
         )
     return current_user
 
@@ -168,3 +184,60 @@ def require_role_excluding_viewer(allowed_roles: list[str]):
     """
     filtered = [r for r in allowed_roles if r != "viewer"]
     return require_role(filtered)
+
+
+# ── RBAC v2 helpers (M1 — PLAN_V2_MVP_BUILD.md) ─────────────────────────────
+
+async def _resolve_teacher(db: AsyncSession, user_id) -> Optional[Teacher]:
+    """Resolve the Teacher row for a user (None if the user has no profile)."""
+    result = await db.execute(
+        select(Teacher).where(Teacher.user_id == user_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def require_mep_head_scope(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> Optional[Teacher]:
+    """RBAC v2: confine `mep_head` to MEP-program data.
+
+    Returns the resolved Teacher (school-scope anchor) for admin/school_admin/
+    academic_head callers, and additionally rejects `mep_head` users whose own
+    Teacher.program_type is not 'mep' (defense in depth — a head must belong to
+    the MEP program to hold the role).
+    """
+    await _inject_user_context(db, current_user.id)
+    role = getattr(current_user, "role", "teacher")
+    if role == "director":
+        raise HTTPException(403, "Director role is read-only")
+    if role not in ALL_ROLES:
+        raise HTTPException(403, f"Unknown role '{role}'")
+    teacher = await _resolve_teacher(db, current_user.id)
+    if role == "mep_head":
+        if teacher is None:
+            raise HTTPException(403, "MEP head requires a teacher profile")
+        if teacher.program_type and teacher.program_type != "mep":
+            raise HTTPException(
+                403, "MEP head is limited to the MEP program scope"
+            )
+    return teacher
+
+
+async def require_director_readonly(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """RBAC v2: gate for director-only dashboards — read-only by construction.
+
+    Directors may view school-wide KPIs but never mutate data; `viewer` is the
+    weaker read-only role and also allowed. Write endpoints must additionally
+    depend on `require_write_access`.
+    """
+    await _inject_user_context(db, current_user.id)
+    role = getattr(current_user, "role", "teacher")
+    if role not in ("director", "viewer", "admin", "school_admin"):
+        raise HTTPException(
+            403, "This dashboard requires director (read-only) access"
+        )
+    return current_user

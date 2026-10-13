@@ -2,7 +2,7 @@
 User Model for SRO App V2
 """
 
-from sqlalchemy import Column, String, Boolean, DateTime, Index, Integer
+from sqlalchemy import Column, String, Boolean, DateTime, Index, Integer, CheckConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -79,7 +79,7 @@ class User(BaseModel):
         nullable=False,
         default='teacher',
         server_default='teacher',
-        comment="User role: admin, school_admin, teacher, viewer"
+        comment="User role: admin, school_admin, teacher, viewer, mep_head, academic_head, director"
     )
 
     # Email verification fields
@@ -168,6 +168,14 @@ class User(BaseModel):
         Index('idx_user_username_active', 'username', 'is_active'),
         Index('idx_user_created_at', 'created_at'),
         Index('idx_user_onboarding_completed', 'onboarding_completed'),
+        # RBAC v2 (M1): 7 roles — matches Alembic migration ck_users_role
+        # (String + DB CHECK constraint, not a Python Enum — backward compat
+        # with existing rows/auth code).
+        CheckConstraint(
+            "role IN ('admin','school_admin','teacher','viewer',"
+            "'mep_head','academic_head','director')",
+            name="ck_users_role",
+        ),
     )
     
     def __repr__(self):

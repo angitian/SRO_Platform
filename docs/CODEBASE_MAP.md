@@ -58,7 +58,7 @@
 
 | Path | ความรับผิดชอบ | ไฟล์หลัก |
 |---|---|---|
-| `app/api/v1/` | REST API ทั้งหมด (185 endpoints) — auth, users, projects, documents, kru, admin, analytics, encryption, curriculum, students | `router.py`, `deps.py`, `dependencies/rbac.py` |
+| `app/api/v1/` | REST API ทั้งหมด (185 endpoints) — auth, users, projects, documents, kru, admin, analytics, encryption, curriculum, students | `router.py`, `deps.py`, `dependencies/rbac.py` (RBAC v2: mep_head/academic_head/director + MEP scope) |
 | `app/api/v1/kru/` | Endpoint ของ Kru plugin: extraction, scores, assessment, analytics, classroom (**กลุ่มใหญ่สุด**) | `_extraction_endpoints.py` (1,088), `_score_endpoints.py` (1,314), `_assessment_items.py` (1,032) |
 | `app/api/v1/admin/` | Admin control: usage/per-user, file activity, audit logs, RBAC management | `control.py` |
 | `app/services/` | Business logic ชั้นกลาง: auth, documents, extraction, scores, term summary, SRO, AI diagnostic, debate, file activity, **LLM layer** | `auth_service.py` (836), `term_summary.py` (1,271), `score_extractor.py`, `score_analytics.py` |
@@ -67,7 +67,7 @@
 | `app/schemas/` | Pydantic request/response — **คือสัญญา API** ต้องตรงกับ TS types ฝั่ง frontend | ต่อไฟล์ model |
 | `app/core/`, `app/config/`, `app/database/` | security (JWT/hash/encryption), settings/env, DB session/Rls | `security.py`, `settings.py`, `database.py` |
 | `plugins/base/` | Plugin framework: registry, manager, events, coordination, config | `plugin_registry.py` (898), `plugin_manager.py` (754), `events.py` (704) |
-| `plugins/kru/` | **Teacher domain plugin** — หัวใจระบบ: document processors (PDF/DOCX), extraction validator, LLM verifier, analytics engine, performance tracker, curriculum importer, exporters | `performance_tracker.py` (1,401), `models.py` (840), `schemas.py` (878), `document_processor.py` (707) |
+| `plugins/kru/` | **Teacher domain plugin** — หัวใจระบบ: document processors (PDF/DOCX), extraction validator, LLM verifier, analytics engine, performance tracker, curriculum importer, exporters, **timetable models (M5/M6)** | `performance_tracker.py` (1,401), `models.py` (1,111), `schemas.py` (878), `document_processor.py` (707) |
 | `core_system/pipeline/` | Orchestration: controller, message bus, state machine, monitor, structured/audit logging | `controller.py` (948), `state_manager.py` (831), `message_bus.py` (736), `logging/` |
 | `core_system/sro_core/` | SRO knowledge graph: chunker, entity resolver, graph builder, graph analytics, quality control | `entity_resolver.py` (728), `graph_builder.py`, `pipeline.py` |
 | `core_system/agent_core/` | Multi-agent system: debate engine (7 บทบาท), management agents, processing agents, confidence/calibration, context buffer, JSON repair | `agents/debate_agents/`, `orchestrator.py`, `debate_engine/` |
