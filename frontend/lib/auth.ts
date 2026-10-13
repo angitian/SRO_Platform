@@ -72,6 +72,14 @@ export function getUser(): AuthUser | null {
   }
 }
 
+/**
+ * Role-based landing path (ux-ui-v2 §7.1/§7.5):
+ * admin → /legacy (ภาพรวมระบบเดิม) · roles ใหม่ทั้งหมด → / (Role Dashboard)
+ */
+export function getRoleLandingPath(role?: string): string {
+  return role === "admin" ? "/legacy" : "/";
+}
+
 export function saveAuthData(data: AuthResponse): void {
   // Only cache the non-sensitive user profile in localStorage.
   // Tokens are delivered via httpOnly Set-Cookie headers from the backend.

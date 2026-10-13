@@ -53,7 +53,7 @@ from plugins.kru.mission_control.smartdoc_connector import sync_document_events_
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "admin"]
+_VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "director", "admin"]
 _MANAGE_ROLES = ["school_admin", "admin"]
 _PACING_ROLES = ["school_admin", "academic_head", "admin"]
 
@@ -257,13 +257,20 @@ async def daily_schedule(
         DailyScheduleInstance.calendar_date >= day_start,
         DailyScheduleInstance.calendar_date <= day_end,
     )
-    if class_id:
-        query = query.where(DailyScheduleInstance.class_id == _u(class_id))
-    if teacher_id:
+    # Teacher/mep_head auto-scope: only their own slots (Personal Portal).
+    role = getattr(current_user, "role", "teacher")
+    if role in ("teacher", "mep_head"):
+        query = query.where(
+            (DailyScheduleInstance.assigned_teacher_id == teacher.id)
+            | (DailyScheduleInstance.actual_teacher_id == teacher.id)
+        )
+    elif teacher_id:
         query = query.where(
             (DailyScheduleInstance.assigned_teacher_id == _u(teacher_id))
             | (DailyScheduleInstance.actual_teacher_id == _u(teacher_id))
         )
+    if class_id:
+        query = query.where(DailyScheduleInstance.class_id == _u(class_id))
     rows = (await db.execute(query.order_by(DailyScheduleInstance.slot_index))).scalars().all()
     return [
         {

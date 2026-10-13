@@ -25,6 +25,7 @@ import {
   GraduationCap,
   Plus,
   Building2,
+  History,
   Shield,
   BookOpen,
   BarChart3,
@@ -797,6 +798,9 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                           blue: { bg: "bg-blue-50 dark:bg-blue-950/60", text: "text-blue-700 dark:text-blue-300", border: "border-blue-200 dark:border-blue-800", hoverBg: "hover:bg-blue-50 dark:hover:bg-blue-950/60" },
                           violet: { bg: "bg-violet-50 dark:bg-violet-950/60", text: "text-violet-700 dark:text-violet-300", border: "border-violet-200 dark:border-violet-800", hoverBg: "hover:bg-violet-50 dark:hover:bg-violet-950/60" },
                           teal: { bg: "bg-teal-50 dark:bg-teal-950/60", text: "text-teal-700 dark:text-teal-300", border: "border-teal-200 dark:border-teal-800", hoverBg: "hover:bg-teal-50 dark:hover:bg-teal-950/60" },
+                          emerald: { bg: "bg-emerald-50 dark:bg-emerald-950/60", text: "text-emerald-700 dark:text-emerald-300", border: "border-emerald-200 dark:border-emerald-800", hoverBg: "hover:bg-emerald-50 dark:hover:bg-emerald-950/60" },
+                          rose: { bg: "bg-rose-50 dark:bg-rose-950/60", text: "text-rose-700 dark:text-rose-300", border: "border-rose-200 dark:border-rose-800", hoverBg: "hover:bg-rose-50 dark:hover:bg-rose-950/60" },
+                          amber: { bg: "bg-amber-50 dark:bg-amber-950/60", text: "text-amber-700 dark:text-amber-300", border: "border-amber-200 dark:border-amber-800", hoverBg: "hover:bg-amber-50 dark:hover:bg-amber-950/60" },
                         };
                         const c = (colorMap[item.color] || colorMap.blue) as { bg: string; text: string };
                         const Icon = item.icon;
@@ -1005,6 +1009,28 @@ function SidebarContent({ activeCourse, activeTab, activeSub }: { activeCourse: 
                 </span>
               )}
             </div>
+
+            {/* ระบบเดิม (dual-path — ux-ui-v2 §7.3) */}
+            <Link
+              href="/legacy"
+              className={cn(
+                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150",
+                collapsed ? "justify-center" : "",
+                pathname === "/legacy"
+                  ? "bg-slate-100 dark:bg-slate-800 text-foreground border-l-[3px] border-slate-400 pl-[9px]"
+                  : "text-foreground/60 hover:bg-accent hover:text-foreground"
+              )}
+            >
+              <History className="h-4.5 w-4.5 flex-shrink-0" />
+              {!collapsed && (
+                <span className="leading-tight text-left">
+                  ระบบเดิม
+                  <span className="block text-xxs font-normal text-muted-foreground mt-0.5">
+                    Legacy Workspaces
+                  </span>
+                </span>
+              )}
+            </Link>
 
             {/* Default layout (home "/"): divider + admin groups at bottom */}
             {!isInAdminSection && !collapsed && (

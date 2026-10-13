@@ -71,7 +71,7 @@ from plugins.kru.timetable.solver import TimetableSolver
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "admin"]
+_VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "director", "admin"]
 _MANAGE_ROLES = ["school_admin", "admin"]
 
 
@@ -456,7 +456,15 @@ async def substitute_ledger(
     await _inject_user_context(db, current_user.id)
     school_id = await _resolve_school_id(db, current_user)
     from plugins.kru.timetable.service import approved_hours
-    hours = await approved_hours(db, school_id, teacher_id=teacher_id,
+    # Teacher/mep_head auto-scope: ledger of their own approved hours.
+    effective_teacher_id = teacher_id
+    role = getattr(current_user, "role", "teacher")
+    if role in ("teacher", "mep_head"):
+        me = (
+            await db.execute(select(Teacher).where(Teacher.user_id == current_user.id))
+        ).scalar_one_or_none()
+        effective_teacher_id = str(me.id) if me else teacher_id
+    hours = await approved_hours(db, school_id, teacher_id=effective_teacher_id,
                                  year=academic_year, semester=semester)
     names = {}
     if hours:

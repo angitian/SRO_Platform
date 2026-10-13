@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Eye, EyeOff, Loader2, LogIn, ShieldCheck, BarChart3, Target, Sparkles, User, Lock } from "lucide-react";
 import { GoogleLogin } from "@react-oauth/google";
-import { loginApi, googleLoginApi, saveAuthData } from "@/lib/auth";
+import { loginApi, googleLoginApi, saveAuthData, getRoleLandingPath } from "@/lib/auth";
 import { useUIStore } from "@/lib/store/ui-store";
 import { hydrateAuthStore } from "@/lib/store/auth-store";
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,7 @@ export default function LoginPage() {
       saveAuthData(data);
       hydrateAuthStore(data);
       setActivePlugin(null);
-      router.push("/");
+      router.push(getRoleLandingPath(data.user?.role));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Login failed. Please try again.");
     } finally {
@@ -55,7 +55,7 @@ export default function LoginPage() {
       saveAuthData(data);
       hydrateAuthStore(data);
       setActivePlugin(null);
-      router.push("/");
+      router.push(getRoleLandingPath(data.user?.role));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Google Login failed. Please try again.");
     } finally {
