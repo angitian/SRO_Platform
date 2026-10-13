@@ -981,4 +981,35 @@ export const kruApi = {
 
   rejectSubstitute: (logId: string) =>
     postgresApi.post(`kru/timetable/substitutes/${logId}/reject`),
+
+  // ── Mission Control (M10 core) — routes mirror app/api/v1/kru/calendar.py ──
+  getCalendarEvents: (params?: { from_date?: string; to_date?: string }) =>
+    postgresApi.get('kru/calendar/events', { params }),
+
+  createCalendarEvent: (payload: Record<string, unknown>) =>
+    postgresApi.post('kru/calendar/events', payload),
+
+  deleteCalendarEvent: (eventId: string) =>
+    postgresApi.delete(`kru/calendar/events/${eventId}`),
+
+  generateHorizon: (days = 14) =>
+    postgresApi.post(`kru/calendar/horizon/generate?days=${days}`),
+
+  getDailySchedule: (params: { date: string; class_id?: string; teacher_id?: string }) =>
+    postgresApi.get('kru/calendar/daily', { params }),
+
+  getCalendarTasks: (includeCompleted = false) =>
+    postgresApi.get('kru/calendar/tasks', { params: { include_completed: includeCompleted } }),
+
+  completeCalendarTask: (taskId: string) =>
+    postgresApi.post(`kru/calendar/tasks/${taskId}/complete`),
+
+  getPacing: (params: { academic_year: string; term: string }) =>
+    postgresApi.get('kru/calendar/pacing', { params }),
+
+  makeupSuggest: (horizonDays = 14) =>
+    postgresApi.post(`kru/calendar/makeup/suggest?horizon_days=${horizonDays}`),
+
+  makeupConfirm: (payload: { lost_period_id: string; make_up_date: string; make_up_slot_index: number }) =>
+    postgresApi.post('kru/calendar/makeup/confirm', payload),
 };

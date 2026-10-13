@@ -1066,6 +1066,9 @@ class TimetableEntry(Base):
     teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=False)
     secondary_teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=True)
 
+    # Relationships
+    lesson_block = relationship("TimetableLessonBlock")
+
 
 class TimetablePublishLog(Base):
     """Audit trail of every solver publish (who/when/how many + constraints
@@ -1106,4 +1109,190 @@ class SubstituteLog(Base):
 
     __table_args__ = (
         Index("ix_substitute_logs_school_date", "school_id", "date"),
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Academic Mission Control (M10 core — PLAN_V2_MVP_BUILD.md)
+# feature docs/v2/features/academic-mission-control.md §7
+#
+# 3-layer non-destructive stack:
+#   Layer 1 = timetable_entries (frozen master — never edited here)
+#   Layer 2 = academic_calendar_events (overlay) → suppresses slots into
+#             daily_schedule_instances + lost_teaching_periods (deficit ledger)
+#   Layer 3 = teacher_action_tasks (from GovDoc/SmartDoc or manual)
+# Idempotency (engineering checkpoint #2): the rolling-horizon generator only
+# updates instances whose operational_status == 'SCHEDULED' and never
+# overwrites manual overrides (SUBSTITUTED/CANCELLED/attendance_checked).
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+class CalendarEventType(str, Enum):
+    HOLIDAY = "HOLIDAY"
+    CEREMONY = "CEREMONY"
+    EXAM_PERIOD = "EXAM_PERIOD"
+    ACTIVITY = "ACTIVITY"
+
+
+class DailyScheduleStatus(str, Enum):
+    SCHEDULED = "SCHEDULED"
+    SUPPRESSED_BY_EVENT = "SUPPRESSED_BY_EVENT"
+    SUBSTITUTED = "SUBSTITUTED"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+
+class PacingStatus(str, Enum):
+    ON_TRACK = "ON_TRACK"
+    BEHIND = "BEHIND"
+    AT_RISK_HOURS = "AT_RISK_HOURS"
+
+
+class TaskCategory(str, Enum):
+    PP5_SUBMISSION = "PP5_SUBMISSION"
+    EXAM_PREP = "EXAM_PREP"
+    PROJECT_REPORT = "PROJECT_REPORT"
+    DUTY = "DUTY"
+
+
+class AcademicCalendarEvent(Base):
+    """Layer 2 — school-wide events (holidays/ceremonies/exams/activities)
+    that overlay the master timetable without mutating it."""
+    __tablename__ = "academic_calendar_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    academic_year = Column(String(10), nullable=False)
+    term = Column(String(10), nullable=False)
+    title = Column(String(255), nullable=False)
+    event_type = Column(String(20), nullable=False)  # CalendarEventType value
+    start_date = Column(DateTime(timezone=True), nullable=False)
+    end_date = Column(DateTime(timezone=True), nullable=False)
+    start_period_num = Column(Integer, nullable=True)   # NULL = whole day
+    end_period_num = Column(Integer, nullable=True)
+    affects_teaching = Column(Boolean, default=True, nullable=False)
+    affected_grade_levels = Column(JSON, nullable=True)
+    event_metadata = Column(JSON, nullable=True)  # smartdoc_id dedupe anchor
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_calendar_events_school_dates", "school_id", "start_date", "end_date"),
+    )
+
+
+class DailyScheduleInstance(Base):
+    """Materialized daily timetable (rolling horizon 7–14 days).
+
+    UNIQUE(date, slot_index, class_id) — one row per class per slot per day.
+    Idempotency rule (checkpoint #2): the nightly generator only touches rows
+    with operational_status == 'SCHEDULED'; manual overrides
+    (SUBSTITUTED/CANCELLED/attendance_checked) are never overwritten.
+    """
+    __tablename__ = "daily_schedule_instances"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    calendar_date = Column(DateTime(timezone=True), nullable=False)
+    slot_index = Column(Integer, nullable=False)          # period 1–8
+    class_id = Column(UUID(as_uuid=True), ForeignKey("classrooms.id"), nullable=False)
+    subject_id = Column(String(100), nullable=True)       # subject_area string
+    assigned_teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=False)
+    actual_teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=True)  # substitute
+    room_id = Column(String(100), nullable=True)
+    operational_status = Column(String(30), default=DailyScheduleStatus.SCHEDULED.value, nullable=False)
+    event_disruption_id = Column(UUID(as_uuid=True), ForeignKey("academic_calendar_events.id"), nullable=True)
+    attendance_checked = Column(Boolean, default=False, nullable=False)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("calendar_date", "slot_index", "class_id", name="uq_daily_schedule_slot"),
+        Index("ix_daily_schedule_date_class", "calendar_date", "class_id"),
+        Index("ix_daily_schedule_date_teacher", "calendar_date", "assigned_teacher_id"),
+    )
+
+
+class CoursePacingTracker(Base):
+    """Per (class, subject, year, term) pacing + 80% hours burn-down telemetry."""
+    __tablename__ = "course_pacing_trackers"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    academic_year = Column(String(10), nullable=False)
+    term = Column(String(10), nullable=False)
+    class_id = Column(UUID(as_uuid=True), ForeignKey("classrooms.id"), nullable=False)
+    subject_id = Column(String(100), nullable=False)
+    mandated_total_periods = Column(Integer, nullable=False, default=40)
+    min_attendance_threshold_pct = Column(Integer, nullable=False, default=80)
+    total_scheduled_periods = Column(Integer, nullable=False, default=0)
+    total_lost_periods = Column(Integer, nullable=False, default=0)
+    total_actual_taught_periods = Column(Integer, nullable=False, default=0)
+    total_made_up_periods = Column(Integer, nullable=False, default=0)
+    expected_curriculum_milestone = Column(String(255), nullable=True)
+    actual_verified_milestone = Column(String(255), nullable=True)
+    pacing_status = Column(String(20), default=PacingStatus.ON_TRACK.value, nullable=False)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("class_id", "subject_id", "academic_year", "term", name="uq_pacing_class_subject_term"),
+    )
+
+    @property
+    def projected_effective_periods(self) -> int:
+        """Actual Taught + Remaining Scheduled − Suppressed + Make-up (spec §6)."""
+        return self.total_actual_taught_periods + self.total_made_up_periods
+
+
+class LostTeachingPeriod(Base):
+    """Deficit ledger — every suppressed/cancelled slot with make-up tracking."""
+    __tablename__ = "lost_teaching_periods"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tracker_id = Column(UUID(as_uuid=True), ForeignKey("course_pacing_trackers.id", ondelete="CASCADE"), nullable=False)
+    disrupted_date = Column(DateTime(timezone=True), nullable=False)
+    slot_index = Column(Integer, nullable=False)
+    reason = Column(String(255), nullable=True)
+    event_id = Column(UUID(as_uuid=True), ForeignKey("academic_calendar_events.id"), nullable=True)
+    is_made_up = Column(Boolean, default=False, nullable=False)
+    make_up_date = Column(DateTime(timezone=True), nullable=True)
+    make_up_slot_index = Column(Integer, nullable=True)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_lost_periods_tracker", "tracker_id"),
+    )
+
+
+class TeacherActionTask(Base):
+    """Layer 3 — checklist tasks with deadlines (from GovDoc/SmartDoc or manual)."""
+    __tablename__ = "teacher_action_tasks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=False)
+    title = Column(String(500), nullable=False)
+    task_category = Column(String(30), nullable=False)  # TaskCategory value
+    due_datetime = Column(DateTime(timezone=True), nullable=False)
+    source_smartdoc_id = Column(UUID(as_uuid=True), nullable=True)  # school_documents.id (Phase 4)
+    source_document_title = Column(String(500), nullable=True)
+    is_completed = Column(Boolean, default=False, nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    reminder_days_before = Column(Integer, default=3, nullable=False)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_action_tasks_teacher_due", "teacher_id", "due_datetime"),
     )

@@ -30,6 +30,7 @@ import {
   BarChart3,
   Activity,
   CalendarRange,
+  Radar,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui-store";
@@ -231,6 +232,13 @@ const OBEC_ITEMS = [
     sublabel: "จัดตาราง + สอนแทน",
     icon: CalendarRange,
     color: "emerald",
+  },
+  {
+    href: "/plugins/kru/mission-control",
+    label: "Mission Control",
+    sublabel: "ปฏิทิน/งาน/pacing",
+    icon: Radar,
+    color: "rose",
   },
 ];
 
