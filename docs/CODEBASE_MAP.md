@@ -59,6 +59,10 @@
 | Path | ความรับผิดชอบ | ไฟล์หลัก |
 |---|---|---|
 | `app/api/v1/` | REST API ทั้งหมด (185 endpoints) — auth, users, projects, documents, kru, admin, analytics, encryption, curriculum, students | `router.py`, `deps.py`, `dependencies/rbac.py` (RBAC v2: mep_head/academic_head/director + MEP scope) |
+| `app/api/v1/kru/timetable.py` | API ตารางสอน: blocks CRUD/import, generate, validate-move, publish (+auto-assign), substitutes + ledger | — |
+| `app/api/v1/kru/calendar.py` | API Mission Control: events + overlay, horizon, daily, tasks, pacing, makeup, smartdoc-sync | — |
+| `app/api/v1/kru/govdoc.py` | API GovDoc: extract .docx → draft, list, confirm → connector, sign | — |
+| `app/api/v1/notifications.py` | API การแจ้งเตือน in-app: list, unread-count, read, read-all | — |
 | `app/api/v1/kru/` | Endpoint ของ Kru plugin: extraction, scores, assessment, analytics, classroom (**กลุ่มใหญ่สุด**) | `_extraction_endpoints.py` (1,088), `_score_endpoints.py` (1,314), `_assessment_items.py` (1,032) |
 | `app/api/v1/admin/` | Admin control: usage/per-user, file activity, audit logs, RBAC management | `control.py` |
 | `app/services/` | Business logic ชั้นกลาง: auth, documents, extraction, scores, term summary, SRO, AI diagnostic, debate, file activity, **LLM layer** | `auth_service.py` (836), `term_summary.py` (1,271), `score_extractor.py`, `score_analytics.py` |
@@ -67,7 +71,11 @@
 | `app/schemas/` | Pydantic request/response — **คือสัญญา API** ต้องตรงกับ TS types ฝั่ง frontend | ต่อไฟล์ model |
 | `app/core/`, `app/config/`, `app/database/` | security (JWT/hash/encryption), settings/env, DB session/Rls | `security.py`, `settings.py`, `database.py` |
 | `plugins/base/` | Plugin framework: registry, manager, events, coordination, config | `plugin_registry.py` (898), `plugin_manager.py` (754), `events.py` (704) |
-| `plugins/kru/` | **Teacher domain plugin** — หัวใจระบบ: document processors (PDF/DOCX), extraction validator, LLM verifier, analytics engine, performance tracker, curriculum importer, exporters, **timetable models (M5/M6)** | `performance_tracker.py` (1,401), `models.py` (1,111), `schemas.py` (878), `document_processor.py` (707) |
+| `plugins/kru/` | **Teacher domain plugin** — หัวใจระบบ: document processors (PDF/DOCX), extraction validator, LLM verifier, analytics engine, performance tracker, curriculum importer, exporters, **timetable models (M5/M6)**, **mission-control models (M10)** | `performance_tracker.py` (1,401), `models.py` (1,300), `schemas.py` (878), `document_processor.py` (707) |
+| `plugins/kru/timetable/` | **ตารางสอน (M5/M6)**: OR-Tools CP-SAT solver, preflight, Excel/CSV importer, auto-assign | `solver.py`, `preflight.py`, `excel_parser.py`, `auto_assign.py` |
+| `plugins/kru/mission_control/` | **Mission Control (M10 core)**: rolling horizon (idempotent), event overlay + deficit ledger, make-up (Common Free Windows), pacing telemetry, SmartDoc connector | `rolling_horizon.py`, `makeup.py`, `pacing.py`, `smartdoc_connector.py` |
+| `plugins/govdoc/` | **GovDoc (M4)**: สกัดเอกสารราชการไทย (anchors/regex + Thai locale) → canonical JSON + archive | `extraction.py`, `thai_locale.py`, `models.py` |
+| `workers/` | Worker jobs (APScheduler): mission control nightly (rolling horizon + pacing + burn-down) | `mission_control/workers.py` |
 | `core_system/pipeline/` | Orchestration: controller, message bus, state machine, monitor, structured/audit logging | `controller.py` (948), `state_manager.py` (831), `message_bus.py` (736), `logging/` |
 | `core_system/sro_core/` | SRO knowledge graph: chunker, entity resolver, graph builder, graph analytics, quality control | `entity_resolver.py` (728), `graph_builder.py`, `pipeline.py` |
 | `core_system/agent_core/` | Multi-agent system: debate engine (7 บทบาท), management agents, processing agents, confidence/calibration, context buffer, JSON repair | `agents/debate_agents/`, `orchestrator.py`, `debate_engine/` |
@@ -109,6 +117,10 @@
 | **File activity / audit log** | `app/services/file_activity.py`, `app/models/file_activity_log.py`, `core_system/pipeline/logging/` | `app/admin/usage/` (security log tab) |
 | **Health/monitoring** | `app/api/v1/monitoring.py`, `core_system/pipeline/monitor.py` | `app/admin/health/` |
 | **Realtime/WebSocket** | — (backend REST เป็นหลัก) | `lib/websocket.ts`, `lib/realtime/`, `lib/store/realtime-store.ts` |
+| **Timetable (M5/M6)** | `app/api/v1/kru/timetable.py`, `plugins/kru/timetable/` (solver/preflight/excel_parser/auto_assign), models ใน `plugins/kru/models.py` | `app/plugins/kru/timetable/`, `types/timetable.ts`, `lib/kru-api.ts` |
+| **Mission Control (M10)** | `app/api/v1/kru/calendar.py`, `plugins/kru/mission_control/`, `workers/mission_control/` | `app/plugins/kru/mission-control/`, `types/mission-control.ts` |
+| **Notifications (Phase 3)** | `app/api/v1/notifications.py`, `app/services/notification_service.py`, `app/models/notification.py` | `components/layout/notification-bell.tsx`, `types/notification.ts` |
+| **GovDoc/SmartDoc (M4)** | `app/api/v1/kru/govdoc.py`, `plugins/govdoc/`, connector: `plugins/kru/mission_control/smartdoc_connector.py` | `app/plugins/kru/govdoc/`, `lib/kru-api.ts` |
 
 ---
 

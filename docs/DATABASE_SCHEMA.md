@@ -198,6 +198,85 @@ Unique constraints: `uq_timetable_entry_classroom_slot` (classroom_id, day_of_we
 | `approved_at` | DATETIME | Nullable | Approval time |
 | `is_active` | BOOLEAN | Default=True | Soft-delete flag |
 
+### 3c. Academic Mission Control Entities (M10 core — migration `mission_control_tables`)
+
+> **3-layer non-destructive stack** (ADR-0017): `academic_calendar_events` (Layer 2 overlay) → suppresses slots into `daily_schedule_instances` + `lost_teaching_periods` (deficit ledger). `teacher_action_tasks` (Layer 3) comes from GovDoc/SmartDoc or manual. **Idempotency (checkpoint #2):** the nightly generator only updates instances with `operational_status='SCHEDULED'`; manual overrides (SUBSTITUTED/CANCELLED/attendance_checked) are never overwritten.
+
+#### `academic_calendar_events` (Layer 2)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK | Event ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School |
+| `academic_year`/`term` | VARCHAR | NOT NULL | Term binding |
+| `title` | VARCHAR(255) | NOT NULL | Event title |
+| `event_type` | VARCHAR(20) | NOT NULL | `HOLIDAY`/`CEREMONY`/`EXAM_PERIOD`/`ACTIVITY` |
+| `start_date`/`end_date` | DATETIME | NOT NULL | Date range |
+| `start_period_num`/`end_period_num` | INTEGER | Nullable | NULL = whole day |
+| `affects_teaching` | BOOLEAN | Default=True | Suppresses slots |
+| `affected_grade_levels` | JSON | Nullable | Band filter (primary_low…upper_secondary) |
+| `event_metadata` | JSON | Nullable | `smartdoc_id` dedupe anchor |
+| `is_active` | BOOLEAN | Default=True | Soft-delete |
+
+#### `daily_schedule_instances` (Rolling Horizon)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK | Instance ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School |
+| `calendar_date` | DATETIME | NOT NULL | Concrete date |
+| `slot_index` | INTEGER | NOT NULL | Period 1–8 |
+| `class_id` | UUID | FK -> `classrooms.id`, NOT NULL | Classroom |
+| `subject_id` | VARCHAR(100) | Nullable | Subject area |
+| `assigned_teacher_id` | UUID | FK -> `teachers.id`, NOT NULL | Master teacher |
+| `actual_teacher_id` | UUID | FK -> `teachers.id`, Nullable | Substitute resolved |
+| `room_id` | VARCHAR(100) | Nullable | Room |
+| `operational_status` | VARCHAR(30) | Default='SCHEDULED' | SCHEDULED/SUPPRESSED_BY_EVENT/SUBSTITUTED/COMPLETED/CANCELLED |
+| `event_disruption_id` | UUID | FK -> events, Nullable | Source event |
+| `attendance_checked` | BOOLEAN | Default=False | Checked → protected from overwrite |
+
+UNIQUE(`calendar_date`, `slot_index`, `class_id`).
+
+#### `course_pacing_trackers` (Pacing + 80% Hours)
+UNIQUE(class_id, subject_id, academic_year, term). Columns: `mandated_total_periods` (40), `min_attendance_threshold_pct` (80), `total_scheduled/lost/actual_taught/made_up_periods`, `expected/actual_verified_milestone`, `pacing_status` (ON_TRACK/BEHIND/AT_RISK_HOURS). Projected Effective = Taught + Remaining − Suppressed + Make-up.
+
+#### `lost_teaching_periods` (Deficit Ledger)
+`tracker_id` FK -> course_pacing_trackers (CASCADE), `disrupted_date`, `slot_index`, `reason`, `event_id`, `is_made_up`, `make_up_date`, `make_up_slot_index`.
+
+#### `teacher_action_tasks` (Layer 3 Checklist)
+`school_id`, `teacher_id` FK -> teachers, `title`, `task_category` (PP5_SUBMISSION/EXAM_PREP/PROJECT_REPORT/DUTY), `due_datetime`, `source_smartdoc_id` (school_documents.id), `source_document_title`, `is_completed`, `completed_at`, `reminder_days_before` (3).
+
+### 3d. Notifications (Phase 3 — migration `notifications_table`)
+
+#### `notifications` (In-app hub)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK | Notification ID |
+| `user_id` | UUID | FK -> `users.id`, NOT NULL | Recipient (user-scoped) |
+| `school_id` | UUID | FK -> `schools.id`, Nullable | School context |
+| `type` | VARCHAR(30) | NOT NULL | `timetable`/`substitute`/`task`/`event`/`system` |
+| `title` | VARCHAR(255) | NOT NULL | Short title |
+| `body` | VARCHAR(2000) | Nullable | Detail |
+| `ref_type` | VARCHAR(30) | Nullable | Source kind (deep link) |
+| `ref_id` | UUID | Nullable | Source record id |
+| `read_at` | DATETIME | Nullable | Read timestamp |
+| `is_active` | BOOLEAN | Default=True | Soft-delete |
+
+### 3e. GovDoc Archive (M4 — migration `school_documents_table`)
+
+#### `school_documents` (Master Document Archive)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK | Document ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL | School |
+| `template_id` | UUID | Nullable | `document_templates` (BYOT M2 — later) |
+| `doc_number` | VARCHAR(100) | Nullable | e.g. ศธ 04001/ว 123 |
+| `doc_date` | DATETIME | Nullable | Document date |
+| `title` | VARCHAR(500) | NOT NULL | Title |
+| `signer_name`/`signer_position` | VARCHAR(200) | Nullable | Signer |
+| `status` | VARCHAR(20) | Default='draft' | draft/pending_signature/signed/archived |
+| `extracted_data` | JSON | Nullable | GovDoc canonical JSON |
+| `signed_file_url` | VARCHAR(500) | Nullable | Signed PDF |
+| `created_by` | UUID | FK -> `users.id`, Nullable | Creator |
+
 | `school_id` | UUID | FK -> `schools.id`, NOT NULL | School reference |
 | `teacher_id` | UUID | FK -> `teachers.id`, NOT NULL | Creator teacher |
 | `academic_context_id` | UUID | FK -> `academic_contexts.id` | Academic context |
