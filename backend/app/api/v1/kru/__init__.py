@@ -10,6 +10,7 @@ from .academic_context import router as academic_context_router
 from .scores import router as scores_router
 from .analytics import router as analytics_router
 from ._training_dataset import router as training_dataset_router
+from .timetable import router as timetable_router
 
 # Combine routers
 router = APIRouter(prefix="/kru", tags=["kru"])
@@ -22,3 +23,4 @@ router.include_router(academic_context_router)
 router.include_router(scores_router)
 router.include_router(analytics_router)
 router.include_router(training_dataset_router)
+router.include_router(timetable_router)
