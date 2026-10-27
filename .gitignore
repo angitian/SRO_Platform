@@ -193,4 +193,5 @@ backend/login_out.json
 /gen_resp.json
 _tmp_xlsx_dump.txt
 _tmp_xlsx_dump2.txt
-powerbi/output/_*.json
+# PowerBI report exports / raw data dumps (400MB+ — never commit)
+powerbi/output/
