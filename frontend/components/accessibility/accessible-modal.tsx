@@ -22,15 +22,22 @@ export function AccessibleModal({
 }: AccessibleModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (open) {
-      // Save the previously focused element
-      previousFocusRef.current = document.activeElement as HTMLElement;
-      
-      // Focus the modal
-      if (dialogRef.current) {
-        dialogRef.current.focus();
+      // Only grab focus on the open transition (false→true). Re-renders caused
+      // by typing in inputs would otherwise steal focus from the field on every
+      // keystroke (onOpenChange identity changes each render).
+      if (!wasOpenRef.current) {
+        wasOpenRef.current = true;
+        // Save the previously focused element
+        previousFocusRef.current = document.activeElement as HTMLElement;
+
+        // Focus the modal
+        if (dialogRef.current) {
+          dialogRef.current.focus();
+        }
       }
 
       // Trap focus within the modal
@@ -71,9 +78,10 @@ export function AccessibleModal({
       };
     } else {
       // Restore focus to the previously focused element
+      wasOpenRef.current = false;
       previousFocusRef.current?.focus();
     }
-  }, [open, onOpenChange]);
+  }, [open]);
 
   if (!open) return null;
 

@@ -431,11 +431,34 @@ async def resolve_or_create_classroom(
     ).scalar_one_or_none()
     if room:
         return room, False
+    grade_level = _grade_from_classroom_name(name)
+    if grade_level is None:
+        # Lab/special rooms carry no grade token in the name but the
+        # classrooms.grade_level column is NOT NULL — fall back to the
+        # teacher's homeroom grade for this term, else 0.
+        grade_level = (
+            await db.execute(
+                select(Classroom.grade_level)
+                .join(TeacherHomeroomAssignment, TeacherHomeroomAssignment.classroom_id == Classroom.id)
+                .join(TeacherTermAssignment, TeacherTermAssignment.id == TeacherHomeroomAssignment.term_assignment_id)
+                .where(
+                    TeacherTermAssignment.school_id == school_id,
+                    TeacherTermAssignment.teacher_id == teacher_id,
+                    TeacherTermAssignment.academic_year == academic_year,
+                    TeacherTermAssignment.term == term,
+                    Classroom.grade_level.isnot(None),
+                )
+                .order_by(Classroom.grade_level)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if grade_level is None:
+            grade_level = 0
     new = Classroom(
         school_id=school_id,
         teacher_id=teacher_id,
         name=name,
-        grade_level=_grade_from_classroom_name(name),
+        grade_level=grade_level,
         room_type=room_type,
         semester=term,
         academic_year=academic_year,
@@ -941,6 +964,11 @@ async def save_batch(
                         db, school_id, teacher, payload.academic_year, payload.term,
                         snapshot.id, department=dept, program_type=row.program_type,
                     )
+                    # Flush the fresh TA inside THIS savepoint — otherwise a
+                    # later row's autoflush would pull the still-pending TA
+                    # into its own savepoint and a soft-fail rollback there
+                    # would silently drop it (FK violation in pass 3).
+                    await db.flush()
                     ta_by_teacher[str(teacher.id)] = ta
 
                 homeroom_classroom_id = None
@@ -994,17 +1022,43 @@ async def save_batch(
                     }
 
                 planned.append({
+                    "row": idx,
                     "ta_id": str(ta.id),
                     "homeroom_classroom_id": homeroom_classroom_id,
                     "subject": subject,
                 })
         except Exception as exc:  # per-row soft-fail — savepoint rolled back
             errors.append({"row": idx, "message": str(exc)})
+            # The TA created in this row's savepoint was rolled back — drop
+            # the cached id so a later row of the same teacher builds a fresh
+            # TA instead of referencing the dead one.
+            if teacher is not None:
+                ta_by_teacher.pop(str(teacher.id), None)
         warnings.extend({"row": idx, "message": w} for w in row_warnings)
 
     # Pass 3 — replace children of every affected term assignment.
     if planned:
         ta_ids = list({p["ta_id"] for p in planned})
+        # Keep only TAs that actually persisted — a rolled-back savepoint can
+        # silently drop one, and referencing it here would 500 the batch.
+        existing_ta_ids = set(
+            (await db.execute(
+                select(TeacherTermAssignment.id).where(
+                    TeacherTermAssignment.id.in_([_u(t) for t in ta_ids])
+                )
+            )).scalars().all()
+        )
+        valid_ta_ids = {str(t) for t in existing_ta_ids}
+        skipped_rows = {
+            p["row"] for p in planned if p["ta_id"] not in valid_ta_ids
+        }
+        if skipped_rows:
+            errors.extend(
+                {"row": r, "message": "term assignment ถูกยกเลิกจากแถวก่อนหน้า — ลองนำเข้าใหม่อีกครั้ง"}
+                for r in sorted(skipped_rows)
+            )
+            planned = [p for p in planned if p["ta_id"] in valid_ta_ids]
+            ta_ids = [t for t in ta_ids if t in valid_ta_ids]
         # delete old children
         for tid in ta_ids:
             await db.execute(
@@ -1017,35 +1071,41 @@ async def save_batch(
                     TeacherSubjectAssignment.term_assignment_id == _u(tid)
                 )
             )
-        # insert new children (dedup by unique key)
+        # insert new children (deduped; per-row savepoint — a bad row
+        # soft-fails instead of 500-ing the whole batch)
         seen_home: set = set()
         seen_subj: set = set()
         for p in planned:
-            if p["homeroom_classroom_id"]:
-                key = (p["ta_id"], str(p["homeroom_classroom_id"]))
-                if key not in seen_home:
-                    seen_home.add(key)
-                    db.add(TeacherHomeroomAssignment(
-                        term_assignment_id=_u(p["ta_id"]),
-                        classroom_id=_u(p["homeroom_classroom_id"]),
-                        is_primary=True,
-                    ))
-            if p["subject"]:
-                s = p["subject"]
-                key = (p["ta_id"], str(s["classroom_id"]), s["subject_code"])
-                if key not in seen_subj:
-                    seen_subj.add(key)
-                    db.add(TeacherSubjectAssignment(
-                        term_assignment_id=_u(p["ta_id"]),
-                        subject_code=s["subject_code"],
-                        subject_name=s["subject_name"],
-                        classroom_id=_u(s["classroom_id"]),
-                        periods_per_week=s["periods_per_week"],
-                        is_double_period=s["is_double_period"],
-                        secondary_teacher_id=_u(s["secondary_teacher_id"]) if s["secondary_teacher_id"] else None,
-                        secondary_teacher_ids=s.get("secondary_teacher_ids"),
-                        lab_classroom_id=_u(s["lab_classroom_id"]) if s.get("lab_classroom_id") else None,
-                    ))
+            try:
+                async with db.begin_nested():
+                    if p["homeroom_classroom_id"]:
+                        key = (p["ta_id"], str(p["homeroom_classroom_id"]))
+                        if key not in seen_home:
+                            seen_home.add(key)
+                            db.add(TeacherHomeroomAssignment(
+                                term_assignment_id=_u(p["ta_id"]),
+                                classroom_id=_u(p["homeroom_classroom_id"]),
+                                is_primary=True,
+                            ))
+                    if p["subject"]:
+                        s = p["subject"]
+                        key = (p["ta_id"], str(s["classroom_id"]), s["subject_code"])
+                        if key not in seen_subj:
+                            seen_subj.add(key)
+                            db.add(TeacherSubjectAssignment(
+                                term_assignment_id=_u(p["ta_id"]),
+                                subject_code=s["subject_code"],
+                                subject_name=s["subject_name"],
+                                classroom_id=_u(s["classroom_id"]),
+                                periods_per_week=s["periods_per_week"],
+                                is_double_period=s["is_double_period"],
+                                secondary_teacher_id=_u(s["secondary_teacher_id"]) if s["secondary_teacher_id"] else None,
+                                secondary_teacher_ids=s.get("secondary_teacher_ids"),
+                                lab_classroom_id=_u(s["lab_classroom_id"]) if s.get("lab_classroom_id") else None,
+                            ))
+                    await db.flush()
+            except Exception as exc:  # per-row soft-fail
+                errors.append({"row": p["row"], "message": str(exc)})
 
     await db.flush()
     await sync_classroom_projection(db, school_id, payload.academic_year, payload.term)

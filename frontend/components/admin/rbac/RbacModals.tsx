@@ -472,6 +472,50 @@ export function SchoolFormModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [pickedCode, setPickedCode] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<DirectorySchool[]>([]);
+  const [suggesting, setSuggesting] = useState(false);
+  const [dirUnavailable, setDirUnavailable] = useState(false);
+
+  // Name autocomplete (create mode): guess the school from the ministry
+  // directory while the user types the name. Silent no-op when the directory
+  // DB is missing (503).
+  useEffect(() => {
+    if (isEdit || dirUnavailable) return;
+    const name = form.name.trim();
+    if (name.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    setSuggesting(true);
+    const timer = setTimeout(() => {
+      postgresApi
+        .get("/admin/school-directory/search", { params: { q: name, limit: 6 } })
+        .then((res) => {
+          if (cancelled) return;
+          setSuggestions(res.data?.items ?? []);
+        })
+        .catch((e: any) => {
+          if (cancelled) return;
+          if (e?.response?.status === 503) {
+            setDirUnavailable(true);
+            setSuggestions([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSuggesting(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [form.name, isEdit, dirUnavailable]);
+
+  const pickSuggestion = (s: DirectorySchool) => {
+    applyDirectorySchool(s);
+    setSuggestions([]);
+  };
 
   // Directory pick (create mode): autofill name/code/geo/agency — editable after
   const applyDirectorySchool = (s: DirectorySchool) => {
@@ -576,14 +620,37 @@ export function SchoolFormModal({
             <MinistryDirectoryPanel onPick={applyDirectorySchool} pickedCode={pickedCode} />
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
+            <div className="relative">
               <label className={labelCls}>ชื่อโรงเรียน *</label>
               <Input
                 className={fieldCls}
                 value={form.name}
                 onChange={(e) => set("name")(e.target.value)}
+                onBlur={() => setTimeout(() => setSuggestions([]), 150)}
                 placeholder="เช่น โรงเรียนวัดใหม่"
               />
+              {!isEdit && (suggesting || suggestions.length > 0) && (
+                <div className="absolute z-20 mt-1 w-full rounded-md border border-border bg-background shadow-lg max-h-52 overflow-y-auto divide-y divide-border">
+                  {suggesting && suggestions.length === 0 && (
+                    <div className="px-3 py-2 text-xs text-muted-foreground">กำลังค้นหา…</div>
+                  )}
+                  {suggestions.map((s) => (
+                    <button
+                      key={s.school_code}
+                      type="button"
+                      onMouseDown={() => pickSuggestion(s)}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+                    >
+                      <div className="font-medium">{s.school_name}</div>
+                      <div className="text-muted-foreground text-[11px]">
+                        {s.school_code}
+                        {s.province_name ? ` · ${s.province_name}` : ""}
+                      </div>
+                    </button>
+                  ))}
+                  {!suggesting && suggestions.length === 0 && null}
+                </div>
+              )}
             </div>
             <div>
               <label className={labelCls}>

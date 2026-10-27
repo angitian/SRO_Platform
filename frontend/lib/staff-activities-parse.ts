@@ -143,3 +143,14 @@ export function parseActivityAoa(aoa: unknown[][]): ActivityImportRow[] {
   }
   return out;
 }
+
+export const ACTIVITY_GRID_HEADERS = ["ชื่อกิจกรรม", "ช่วงชั้น", "วัน", "คาบ"] as const;
+
+/** AOA for the Excel template (header + example rows) — SheetJS writeFile. */
+export function activityTemplateAoa(): (string | number)[][] {
+  return [
+    [...ACTIVITY_GRID_HEADERS],
+    ["ลูกเสือ", "ป.4-6", "พุธ", "8"],
+    ["ชมรมวิทยาศาสตร์", "ม.1-3", "พฤหัส", "9-10"],
+  ];
+}

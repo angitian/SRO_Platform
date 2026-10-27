@@ -219,17 +219,15 @@ export default function StaffDirectoryContainer({
         </div>
         <div className="flex items-center gap-2">
           <AdminSchoolSelector />
-          <select
-            className="rounded-md border bg-transparent px-2 py-1.5 text-sm"
+          <Input
+            list="staff-years-header"
+            className="w-28 px-2 py-1.5 text-sm"
             value={year}
-            onChange={(e) => { setYear(e.target.value); setRevision(null); setRevisionLabel(null); }}
-          >
-            {["2570", "2569", "2568", "2567"].map((y) => (
-              <option key={y} value={y}>
-                ปี {y}
-              </option>
-            ))}
-          </select>
+            onChange={(e) => { setYear(e.target.value.replace(/\D/g, "").slice(0, 4)); setRevision(null); setRevisionLabel(null); }}
+          />
+          <datalist id="staff-years-header">
+            {["2570", "2569", "2568", "2567"].map((y) => <option key={y} value={y} />)}
+          </datalist>
           <select
             className="rounded-md border bg-transparent px-2 py-1.5 text-sm"
             value={term}
@@ -254,19 +252,19 @@ export default function StaffDirectoryContainer({
       </div>
       )}
 
-      {/* slim context bar — sidebar views ที่ผูกปี/เทอม (home ไม่ต้องการ) */}
-      {view && !tab3 && view !== "home" && (
+      {/* slim context bar — sidebar views ทั้งหมดที่ผูกปี/เทอม (รวมหน้าแรก ให้เห็น/เปลี่ยน scope ก่อนนำเข้า) */}
+      {view && !tab3 && (
         <div className="flex items-center gap-2">
           <AdminSchoolSelector />
-          <select
-            className="rounded-md border bg-transparent px-2 py-1.5 text-sm"
+          <Input
+            list="staff-years-bar"
+            className="w-28 px-2 py-1.5 text-sm"
             value={year}
-            onChange={(e) => { setYear(e.target.value); setRevision(null); setRevisionLabel(null); }}
-          >
-            {["2570", "2569", "2568", "2567"].map((y) => (
-              <option key={y} value={y}>ปี {y}</option>
-            ))}
-          </select>
+            onChange={(e) => { setYear(e.target.value.replace(/\D/g, "").slice(0, 4)); setRevision(null); setRevisionLabel(null); }}
+          />
+          <datalist id="staff-years-bar">
+            {["2570", "2569", "2568", "2567"].map((y) => <option key={y} value={y} />)}
+          </datalist>
           <select
             className="rounded-md border bg-transparent px-2 py-1.5 text-sm"
             value={term}
@@ -607,13 +605,21 @@ export default function StaffDirectoryContainer({
         </div>
       )}
 
-      {/* หน้าแรก (prototype view-home) — การ์ดหัวข้อ + สร้างเทอม + นำเข้า 2 ไฟล์ */}
+      {/* หน้าแรก (prototype view-home) — การ์ดหัวข้อ + สร้างเทอม + นำเข้า 3 ไฟล์ (modal) */}
       {view === "home" && (
         <StaffHomeView
           academicYear={year}
           term={term}
+          roster={roster}
           onNavigate={(v) => onViewChange?.(v)}
-          onImported={refreshAll}
+          onImported={(r) => {
+            // สลับ scope ไปเทอมปลายทางที่ import แล้ว refresh
+            setYear(r.academic_year);
+            setTerm(r.term);
+            setRevision(null);
+            setRevisionLabel(null);
+            refreshAll();
+          }}
         />
       )}
 

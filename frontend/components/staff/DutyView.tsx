@@ -14,7 +14,7 @@ interface DutyRow {
   id: string;
   teacher_name?: string | null;
   teacher_code?: string | null;
-  location_name?: string | null;
+  location?: string | null;
   time_slot?: string | null;
   day?: number | null;
   duty_date?: string | null;
@@ -31,7 +31,7 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
   const [items, setItems] = useState<DutyRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ teacher_name: "", teacher_code: "", location_name: "", day: 1, time_slot: "", notes: "" });
+  const [form, setForm] = useState({ teacher_name: "", teacher_code: "", location: "", day: 1, time_slot: "", notes: "" });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,7 +49,7 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
   useEffect(() => { load(); }, [load]);
 
   const add = async () => {
-    if (!form.teacher_name.trim() || !form.location_name.trim()) return;
+    if (!form.teacher_name.trim() || !form.location.trim()) return;
     try {
       await kruApi.saveStaffDuty({
         academic_year: academicYear,
@@ -57,13 +57,13 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
         duty: {
           teacher_code: form.teacher_code.trim() || null,
           teacher_name: form.teacher_name.trim(),
-          location_name: form.location_name.trim(),
+          location: form.location.trim(),
           day: form.day,
           time_slot: form.time_slot || null,
           notes: form.notes || null,
         },
       });
-      setForm({ teacher_name: "", teacher_code: "", location_name: "", day: 1, time_slot: "", notes: "" });
+      setForm({ teacher_name: "", teacher_code: "", location: "", day: 1, time_slot: "", notes: "" });
       load();
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? "บันทึกเวรไม่สำเร็จ");
@@ -111,8 +111,8 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
         <input
           className="w-40 rounded-md border bg-transparent px-2 py-1.5 text-sm"
           placeholder="จุดเวร เช่น ประตูหน้า"
-          value={form.location_name}
-          onChange={(e) => setForm({ ...form, location_name: e.target.value })}
+          value={form.location}
+          onChange={(e) => setForm({ ...form, location: e.target.value })}
         />
         <select
           className="rounded-md border bg-transparent px-2 py-1.5 text-sm"
@@ -163,7 +163,7 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
                     {d.teacher_name ?? "—"}
                     {d.teacher_code && <span className="ml-1 font-mono text-xs text-muted-foreground">{d.teacher_code}</span>}
                   </td>
-                  <td className="px-3 py-2">{d.location_name ?? "—"}</td>
+                  <td className="px-3 py-2">{d.location ?? "—"}</td>
                   <td className="px-3 py-2 text-muted-foreground">{d.time_slot ?? "—"}</td>
                   <td className="px-3 py-2 text-muted-foreground">{d.notes ?? ""}</td>
                   <td className="px-1 py-2">
