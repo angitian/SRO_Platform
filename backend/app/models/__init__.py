@@ -15,6 +15,20 @@ from .user_plugin_setting import UserPluginSetting
 from .notification import Notification
 from plugins.kru.models import Teacher
 from plugins.govdoc.models import SchoolDocument  # noqa: F401 — registers govdoc table
+from plugins.kru.staff.models import (  # noqa: F401 — registers staff assignment tables
+    TeacherHomeroomAssignment,
+    TeacherSubjectAssignment,
+    TeacherTermAssignment,
+    TermSnapshot,
+)
+from plugins.kru.subjects.models import (  # noqa: F401 — registers subject catalog tables
+    SchoolSubject,
+    SchoolSubjectTeacher,
+)
+from .feature_permission import (  # noqa: F401 — registers feature permission tables
+    FeaturePermission,
+    SchoolFeatureOverride,
+)
 
 __all__ = [
     "Base",

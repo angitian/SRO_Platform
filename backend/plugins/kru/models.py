@@ -137,6 +137,9 @@ class Teacher(Base):
     department = Column(String(100), nullable=True)
     program_type = Column(String(20), nullable=True)  # regular | mep | ep (sro 2.01 — MEP head scope)
     academic_rank = Column(String(100), nullable=True)
+    title = Column(String(20), nullable=True)  # คำนำหน้า: นาย | นาง | นางสาว | อื่นๆ
+    academic_roles = Column(JSON, nullable=True)  # บทบาทพิเศษ: ["หัวหน้ากลุ่มสาระ", ...]
+    status = Column(String(20), nullable=True, default="active")  # active | on_leave | seconded
     subjects = Column(JSON)  # List of subjects taught
     academic_levels = Column(JSON)  # List of academic levels taught
     years_of_experience = Column(Integer)
@@ -153,6 +156,7 @@ class Teacher(Base):
     lesson_plans = relationship("LessonPlan", back_populates="teacher")
     assessment_items = relationship("AssessmentItem", back_populates="teacher")
     classroom_assignments = relationship("TeacherClassroomAssignment", back_populates="teacher", cascade="all, delete-orphan")
+    term_assignments = relationship("TeacherTermAssignment", back_populates="teacher", cascade="all, delete-orphan")
     encryption_keys = relationship("TeacherEncryptionKey", back_populates="teacher", cascade="all, delete-orphan")
 
     @property
@@ -186,6 +190,9 @@ class AcademicContext(Base):
     
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
     owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True)
+    # Optional link to the school subject catalog (school_subjects) — set when
+    # the card's วิชา name resolves in the catalog (ไม่ auto-link แบบเดา).
+    subject_id = Column(UUID(as_uuid=True), ForeignKey("school_subjects.id", ondelete="SET NULL"), nullable=True)
     
     # Relationships
     school = relationship("School", back_populates="academic_contexts")
@@ -825,6 +832,11 @@ class Classroom(Base):
     semester = Column(String(20), nullable=False)  # "1", "2", "3"
     academic_year = Column(String(10), nullable=False)
     class_size = Column(Integer, nullable=True)
+    # kru-staff rooms registry (additive, all nullable) — ประเภทห้อง/อาคาร/ชั้น/แท็ก
+    room_type = Column(String(30), nullable=True)   # homeroom | lab | special
+    building = Column(String(50), nullable=True)
+    floor = Column(String(20), nullable=True)
+    tags = Column(JSON, nullable=True)              # ["วิทย์", "คอมพิวเตอร์"]
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -1007,10 +1019,27 @@ class TimetableLessonBlock(Base):
     subject_area = Column(String(100), nullable=False)
     periods_per_week = Column(Integer, nullable=False)
     is_double_period = Column(Boolean, default=False)
-    fixed_day = Column(Integer, nullable=True)      # 1–5 (จ–ศ), optional pre-lock
-    fixed_period = Column(Integer, nullable=True)   # 1–8
+    fixed_day = Column(Integer, nullable=True)      # 1–7, optional pre-lock (legacy single slot)
+    fixed_period = Column(Integer, nullable=True)   # 1–12
+    # Multi-slot pins (SRO_Timetable Fixed_Slots: "6,7" / "5,6,7") —
+    # [{"day": 5, "period": 6}, {"day": 5, "period": 7}]. Takes precedence over
+    # fixed_day/fixed_period when present; legacy columns stay readable.
+    fixed_slots = Column(JSON, nullable=True)
+    # Shared-activity key: blocks expanded from one activity row (e.g. ลูกเสือ
+    # over ป.1–ป.3) carry the same key → solver places them on identical slots
+    # and counts shared supervisors once (POC class-list semantics).
+    activity_group = Column(String(50), nullable=True)
+    # Lab periods/week within periods_per_week — sessions that must land in
+    # room_id (คาบแล็บ column of the real Course_Mapping file).
+    lab_periods = Column(Integer, nullable=True)
     is_homeroom = Column(Boolean, default=False)
     grade_group = Column(String(20), nullable=True)  # GradeGroup value (activity lock band)
+    # ── Facility & pedagogy flags (SRO_Timetable/logic.md constraints) ─────
+    room_id = Column(UUID(as_uuid=True), ForeignKey("rooms.id"), nullable=True)  # ห้อง/ห้องพิเศษ (lab, computer_room…)
+    is_outdoor_pe = Column(Boolean, default=False)     # พละกลางแจ้ง — ห้ามคาบ 4–6 (แดดร้อน 11:00–13:30)
+    is_heavy_subject = Column(Boolean, default=False)  # วิชาหนัก (คณิต/ฟิสิกส์/อังกฤษ) — ชอบช่วงเช้า, ≤3 วิชาหนัก/วัน
+    # Owning timetable (multiple schedules per term). NULL = legacy term scope.
+    schedule_id = Column(UUID(as_uuid=True), ForeignKey("timetable_schedules.id"), nullable=True)
 
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -1018,6 +1047,7 @@ class TimetableLessonBlock(Base):
 
     __table_args__ = (
         Index("ix_timetable_blocks_school", "school_id", "is_active"),
+        Index("ix_lesson_blocks_schedule", "schedule_id"),
     )
 
 
@@ -1034,31 +1064,32 @@ class TimetableEntry(Base):
     day_of_week = Column(Integer, nullable=False)     # 1–5 (จ–ศ)
     period_number = Column(Integer, nullable=False)   # 1–8
     lesson_block_id = Column(UUID(as_uuid=True), ForeignKey("timetable_lesson_blocks.id"), nullable=False)
+    # Owning timetable (multiple schedules per term). NULL = legacy term scope.
+    schedule_id = Column(UUID(as_uuid=True), ForeignKey("timetable_schedules.id"), nullable=True)
 
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
-        # No double-booking per classroom / per primary teacher.
+        # No double-booking per classroom — scoped per schedule so multiple
+        # timetables per term can coexist.
         UniqueConstraint(
             "classroom_id", "day_of_week", "period_number",
-            "academic_year", "semester",
+            "academic_year", "semester", "schedule_id",
             name="uq_timetable_entry_classroom_slot",
         ),
+        # One row per block per slot (idempotent re-publish). Teacher/
+        # co-teacher double-booking is enforced by the solver — a joint
+        # band activity legitimately places the same supervisor on many
+        # classrooms at the same slot, so a teacher-slot unique would be
+        # wrong here.
         UniqueConstraint(
-            "teacher_id", "day_of_week", "period_number",
-            "academic_year", "semester",
-            name="uq_timetable_entry_teacher_slot",
-        ),
-        # Single co-teacher guard (NULLs are distinct, so it only guards
-        # non-null secondary_teacher_id rows — multi-teacher class_teachers
-        # collisions are enforced by the solver, not the DB).
-        UniqueConstraint(
-            "secondary_teacher_id", "day_of_week", "period_number",
-            "academic_year", "semester",
-            name="uq_timetable_entry_secondary_slot",
+            "lesson_block_id", "day_of_week", "period_number",
+            "academic_year", "semester", "schedule_id",
+            name="uq_timetable_entry_block_slot",
         ),
         Index("ix_timetable_entries_school_term", "school_id", "academic_year", "semester"),
+        Index("ix_timetable_entries_schedule", "schedule_id"),
     )
 
     # Denormalized for solver output readability + unique-constraint columns.
@@ -1109,6 +1140,244 @@ class SubstituteLog(Base):
 
     __table_args__ = (
         Index("ix_substitute_logs_school_date", "school_id", "date"),
+    )
+
+
+class Room(Base):
+    """School rooms / facilities (capacity-aware) for timetable lesson blocks.
+
+    ``facility_type`` is a free-form tag (e.g. "lab", "computer_room", "gym")
+    matching the SRO_Timetable ``requires_facility`` concept. The solver treats
+    rooms as a unique resource per (day, period) — one room hosts at most one
+    lesson block per slot.
+    """
+    __tablename__ = "rooms"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    name = Column(String(100), nullable=False)
+    capacity = Column(Integer, default=40, nullable=False)
+    facility_type = Column(String(50), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_rooms_school", "school_id", "is_active"),
+    )
+
+
+class TimetableVariantDayStatus(str, Enum):
+    DRAFT = "draft"
+    ACTIVE = "active"
+
+
+class TimetableVariantEntryMode(str, Enum):
+    PINNED = "pinned"    # ตรึงคาบ — block ล็อกอยู่ที่ period เดิม/ที่กำหนด
+    SOLVED = "solved"    # ผลลัพธ์จาก day-solver
+    CUT = "cut"          # ตัดออกจากวันนี้ (period เป็น NULL)
+
+
+class TimetableVariantDay(Base):
+    """Per-date override of the master timetable (master stays untouched).
+
+    One row = one calendar date that deviates from the weekly master, e.g.
+    วันกีฬาสี / ครูไปอบรม / คาบกิจกรรมพิเศษ. Blocks of that weekday are
+    either PINNED (keep slot), CUT (removed) or re-SOLVED by the day solver.
+    """
+    __tablename__ = "timetable_variant_days"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    academic_year = Column(String(10), nullable=False)
+    semester = Column(String(10), nullable=False)
+    variant_date = Column(DateTime(timezone=True), nullable=False)  # วันที่ใช้ variant นี้ (00:00 UTC)
+    day_of_week = Column(Integer, nullable=False)                    # 1–5 (จ–ศ) — derived จาก variant_date
+    label = Column(String(255), nullable=True)                       # เช่น "วันกีฬาสี", "ครูไปอบรม"
+    reason = Column(Text, nullable=True)
+    status = Column(String(20), default=TimetableVariantDayStatus.DRAFT.value, nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("school_id", "variant_date", name="uq_variant_day_school_date"),
+        Index("ix_variant_days_school", "school_id", "variant_date"),
+    )
+
+
+class TimetableVariantEntry(Base):
+    """One block's placement (or removal) inside a variant day.
+
+    * PINNED / SOLVED → ``period`` 1–8 (PINNED = user-locked, SOLVED = solver output)
+    * CUT → ``period`` NULL (block is dropped from that day; the master is unchanged)
+    """
+    __tablename__ = "timetable_variant_entries"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    variant_day_id = Column(UUID(as_uuid=True), ForeignKey("timetable_variant_days.id", ondelete="CASCADE"), nullable=False)
+    block_id = Column(UUID(as_uuid=True), ForeignKey("timetable_lesson_blocks.id"), nullable=False)
+    period = Column(Integer, nullable=True)          # 1–8; NULL เมื่อ mode == cut
+    mode = Column(String(20), default=TimetableVariantEntryMode.SOLVED.value, nullable=False)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("variant_day_id", "block_id", name="uq_variant_day_block"),
+        Index("ix_variant_entries_day", "variant_day_id"),
+    )
+
+
+class TimetableShareLink(Base):
+    """Public share link for a term timetable (SRO_Timetable time_table.md §6.2/6.3).
+
+    One link per (school, academic_year, semester) — a random unguessable token
+    so the public viewer can be opened without login. The public schedule
+    exposes ONLY classroom / subject / teacher / period (no student names —
+    PDPA). Toggle ``is_active`` to revoke the link.
+    """
+    __tablename__ = "timetable_share_links"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    token = Column(String(43), nullable=False, unique=True)  # secrets.token_urlsafe(32)
+    academic_year = Column(String(10), nullable=False)
+    semester = Column(String(10), nullable=False)
+    label = Column(String(255), nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("school_id", "academic_year", "semester", name="uq_share_link_school_term"),
+        Index("ix_share_links_school", "school_id", "is_active"),
+    )
+
+
+class TimetableConstraintMode(str, Enum):
+    """Optional solver constraint strength — OFF = no constraint, SOFT =
+    objective penalty, HARD = hard CP-SAT constraint (may make the solve
+    infeasible)."""
+    OFF = "off"
+    SOFT = "soft"
+    HARD = "hard"
+
+
+class TimetableSchedule(Base):
+    """One named timetable for a (school, year, semester) — multiple per term.
+
+    Carries the schedule SHAPE (days/periods/lunch/assembly/PE-hot) and the
+    OPTIONAL solver constraints so each timetable can run with a different
+    rule set (SRO_Timetable ScheduleTemplate). Blocks/entries stay scoped to
+    (school, year, semester) — a schedule selects a slice; ``schedule_id`` on
+    blocks/entries links them to a specific timetable.
+    """
+    __tablename__ = "timetable_schedules"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    school_id = Column(UUID(as_uuid=True), ForeignKey("schools.id"), nullable=False)
+    name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    academic_year = Column(String(10), nullable=False)
+    semester = Column(String(10), nullable=False)
+
+    # ── schedule shape ──────────────────────────────────────────────────
+    days_per_week = Column(Integer, nullable=False, default=5)
+    periods_per_day = Column(Integer, nullable=False, default=8)  # 1–12
+    lunch_periods = Column(JSON, nullable=True)       # e.g. [5]
+    assembly_slots = Column(JSON, nullable=True)      # e.g. [{"day":1,"period":1}]
+    pe_hot_periods = Column(JSON, nullable=True)      # e.g. [4,5,6]
+
+    # ── optional solver constraints (off | soft | hard) ─────────────────
+    max_consecutive_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.SOFT.value)
+    max_consecutive_limit = Column(Integer, nullable=False, default=4)
+    heavy_morning_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.SOFT.value)
+
+    # ── POC parity: solver modes & rule packs (SRO_Timetable logic.md) ───
+    # fast | balanced | deep — deep enables gap clustering + heavier objective.
+    optimization_mode = Column(String(20), nullable=False, default="balanced")
+    workload_balance_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.SOFT.value)
+    subject_day_spacing_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.SOFT.value)
+    gap_clustering_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.OFF.value)
+    am_pm_free_mode = Column(String(10), nullable=False, default=TimetableConstraintMode.OFF.value)
+    # Subject day/time rules —
+    # [{"subject_area": "...", "allowed_days": [1..7], "forbidden_days": [...],
+    #   "preferred_time": "morning|afternoon|none", "grade_levels": [..],
+    #   "mode": "soft|hard"}]
+    subject_time_rules = Column(JSON, nullable=True)
+    # Per-teacher constraints (POC Teacher_Constraints sheet) —
+    # {teacher_id: {"unavailable_slots": [{"day":d,"period":p}],
+    #   "admin_role": "discipline|finance|admin", "min_periods_per_week": n,
+    #   "max_periods_per_week": n, "max_periods_per_day": n,
+    #   "no_first_period": bool, "no_last_period": bool,
+    #   "spread_free_periods": bool, "max_consecutive_teaching": n}}
+    teacher_constraints = Column(JSON, nullable=True)
+
+    # ── provenance ──────────────────────────────────────────────────────
+    source = Column(String(20), nullable=False, default="manual")  # manual|clone|excel
+    source_schedule_id = Column(UUID(as_uuid=True), ForeignKey("timetable_schedules.id"), nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    periods = relationship("TimetableSchedulePeriod", back_populates="schedule",
+                           cascade="all, delete-orphan", order_by="TimetableSchedulePeriod.period_num")
+    schedule_classrooms = relationship("TimetableScheduleClassroom", back_populates="schedule",
+                                       cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_timetable_schedules_term", "school_id", "academic_year", "semester"),
+    )
+
+
+class TimetableSchedulePeriod(Base):
+    """Per-schedule period definition — maps period_num → time + type."""
+    __tablename__ = "timetable_schedule_periods"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    schedule_id = Column(UUID(as_uuid=True), ForeignKey("timetable_schedules.id", ondelete="CASCADE"), nullable=False)
+    period_num = Column(Integer, nullable=False)
+    start_time = Column(String(5), nullable=True)   # "08:30"
+    end_time = Column(String(5), nullable=True)     # "09:20"
+    period_type = Column(String(20), nullable=False, default="class")  # class|break|lunch|assembly
+    label = Column(String(100), nullable=True)
+
+    schedule = relationship("TimetableSchedule", back_populates="periods")
+
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "period_num", name="uq_schedule_period_num"),
+        Index("ix_schedule_periods_schedule", "schedule_id"),
+    )
+
+
+class TimetableScheduleClassroom(Base):
+    """Classroom snapshot for one schedule — reuse central classrooms OR add
+    term-specific extras (``is_extra=True``) without touching central data."""
+    __tablename__ = "timetable_schedule_classrooms"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    schedule_id = Column(UUID(as_uuid=True), ForeignKey("timetable_schedules.id", ondelete="CASCADE"), nullable=False)
+    classroom_id = Column(UUID(as_uuid=True), ForeignKey("classrooms.id"), nullable=True)
+    name = Column(String(100), nullable=False)
+    grade_level = Column(Integer, nullable=True)
+    is_extra = Column(Boolean, default=False, nullable=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    schedule = relationship("TimetableSchedule", back_populates="schedule_classrooms")
+    classroom = relationship("Classroom")
+
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "classroom_id", name="uq_schedule_classroom"),
+        Index("ix_schedule_classrooms_schedule", "schedule_id"),
     )
 
 
