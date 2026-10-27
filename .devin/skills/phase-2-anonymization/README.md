@@ -1,4 +1,5 @@
 ---
+name: phase-2-anonymization
 description: Phase 2: Student Anonymization & PDPA - ปกป้องข้อมูลนักเรียนด้วยระบบ encryption และ anonymization
 ---
 

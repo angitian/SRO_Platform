@@ -9,7 +9,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Project Audit — SRO App V2
@@ -31,7 +30,7 @@ The project root is `C:\Users\admin\Downloads\Project\SRO_app_V2`. It is a Thai 
    - `backend/plugins/{base,kru}` — note that `kru` is the primary domain plugin
    - `frontend/app/{admin,agents,analysis,dashboard,documents,login,onboarding,plugins,settings,upload}`
    - `frontend/components/{kru,ui,layout,...}`, `frontend/lib/`, `frontend/__tests__/`, `frontend/e2e/`
-   - `docs/`, `.devin/workflows/`, `.agents/`
+   - `docs/`, `.devin/skills/`, `.agents/`
 
 3. **Trace the data flow** for the core pipeline:
    - Document upload (`/upload`) → `documents` table → KRU extraction pipeline (`backend/plugins/kru/document_processor.py`, `lesson_plan_parser.py`) → `LessonPlan`, `LearningObjective`, `AssessmentItem` models → OBEC curriculum binding (`obec_db.py`, `curriculum_importer.py`) → analytics (`analytics_engine.py`, `performance_tracker.py`) → PDF report (`pdf_exporter.py`).

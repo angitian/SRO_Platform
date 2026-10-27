@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Architecture Review — Pre-Implementation Gate

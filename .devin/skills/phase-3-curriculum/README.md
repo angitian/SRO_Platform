@@ -1,4 +1,5 @@
 ---
+name: phase-3-curriculum
 description: Phase 3: Curriculum Standards Import - สร้างท่อเชื่อม import มาตรฐานหลักสูตรจากหน่วยงานภายนอก
 ---
 

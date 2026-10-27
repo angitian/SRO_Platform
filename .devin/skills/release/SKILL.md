@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Release — Versioned Ship Workflow

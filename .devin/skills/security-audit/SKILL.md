@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Security Audit — OWASP Top 10 + STRIDE

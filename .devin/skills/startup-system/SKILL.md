@@ -1,4 +1,5 @@
 ---
+name: startup-system
 description: ขั้นตอนการเริ่มรันระบบ SRO App (Frontend + Backend)
 ---
 
@@ -159,6 +160,16 @@ echo "Press Ctrl+C to stop both servers"
 trap "kill $BACKEND_PID $FRONTEND_PID" EXIT
 wait
 ```
+
+## โหมดทำงานหลายรอบต่อเนื่อง (Token-Lean Iteration)
+
+เมื่อแก้ไขหลายรอบติด ๆ กัน อย่าเริ่ม/หยุดระบบทุกรอบ — นี่คือต้นตอ token เสียที่ใหญ่ที่สุดอย่างหนึ่ง:
+
+1. **เปิด server ค้างไว้ข้ามรอบ** — backend (uvicorn `--reload` อยู่แล้ว) และ frontend เปิดทิ้งไว้ระหว่าง session ทั้งหมด ไม่ต้อง `npm run dev:prod` ซ้ำทุกรอบ (`next build` กินเวลาหลายนาที + output เยอะ)
+2. **`npm run build` ครั้งเดียวปลายงาน** — ระหว่าง iterate ใช้ dev server; สร้าง production build แค่ตอนจะ push/deploy (หรือปล่อยให้ CI ทำ)
+3. **Playwright ใช้ server เดิม** — `playwright.config.ts` ตั้ง `reuseExistingServer: !isCI` อยู่แล้ว อย่า kill server ระหว่างรอบ e2e
+4. **รอบที่แก้ UI ล้วน ๆ ไม่ต้องแตะ backend** — frontend dev server พอ; ไม่ต้องเปิด uvicorn เพิ่ม ไม่ต้องรัน pytest
+5. **เช็ก server รันอยู่ก่อน start ใหม่** — `Get-NetTCPConnection -LocalPort 8000 -State Listen` / `:3000` (ดู AGENTS.md ข้อ 14 — uvicorn สองตัว port เดียว = data stale)
 
 ## สรุปคำสั่งหลัก
 

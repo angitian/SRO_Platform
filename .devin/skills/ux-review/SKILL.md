@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # UX Review — Pre-Implementation Design Gate
@@ -18,12 +17,12 @@ Adapted from gstack's `/plan-design-review`. Run this skill **before** implement
 ## Source Material in This Project
 
 Read these before reviewing:
-- `UX_UI_ARCHITECTURE_DOCUMENTATION.md` — state-event matrix, processing states, KRU plugin status flow
+- `docs/archive/UX_UI_ARCHITECTURE_DOCUMENTATION.md` — state-event matrix, processing states, KRU plugin status flow
 - `docs/ANALYTICS_DASHBOARD_UX_BLUEPRINT.md` — page architecture, 3-column workspace layout, DB table mapping
 - `docs/ANALYTICS_DASHBOARD_V2_PLAN.md` — dashboard v2 plan
 - `docs/KRU_ANALYTICS_ARCHITECTURE.md` — analytics architecture
 - `frontend-mockup/` — HTML mockups (`analytics.html`, `classroom-report.html`, `courses.html`, `dashboard_v2.html`, `executive.html`, `workspace.html`, `index.html`)
-- `kru_ui_mockup.html` — KRU workspace mockup
+- `docs/archive/kru_ui_mockup.html` — KRU workspace mockup
 - `frontend/components/accessibility/` — existing accessibility components (accessible-form, accessible-modal, accessible-notification, accessible-table, focus-visible-provider, high-contrast-toggle, keyboard-trap, screen-reader-only, skip-navigation)
 - `frontend/components/kru/` — implemented KRU components
 - `frontend/lib/i18n/` — internationalization setup
@@ -38,7 +37,7 @@ For each dimension, explain what a 10 looks like, then score the proposed design
 
 ### 2. Workflow & Task Flow (0-10)
 - **10**: The user completes the core task (upload lesson plan → see OBEC alignment → export report) without backtracking, and every state transition (`UPLOADED → PROCESSING → COMPLETED/FAILED`) has a clear UI signal.
-- Check: trace the user's path through the app. Are loading states, error states, and empty states all designed? Reference the state-event matrix in `UX_UI_ARCHITECTURE_DOCUMENTATION.md`.
+- Check: trace the user's path through the app. Are loading states, error states, and empty states all designed? Reference the state-event matrix in `docs/archive/UX_UI_ARCHITECTURE_DOCUMENTATION.md`.
 
 ### 3. Accessibility (0-10)
 - **10**: WCAG 2.1 AA compliant; keyboard-navigable; screen-reader friendly; high-contrast mode works; Thai text scales without breaking layout.
@@ -61,7 +60,7 @@ Score the design separately for each segment, because the same page may serve al
 
 ### 7. Error & Edge-Case States (0-10)
 - **10**: Every failure mode (LLM extraction fails, OBEC binding unmatched, encryption key missing, file too large, network offline) has a specific, actionable UI state — not a generic "something went wrong".
-- Check: list the failure modes from `UX_UI_ARCHITECTURE_DOCUMENTATION.md` and confirm each has a designed state.
+- Check: list the failure modes from `docs/archive/UX_UI_ARCHITECTURE_DOCUMENTATION.md` and confirm each has a designed state.
 
 ### 8. Mobile/Responsive (0-10)
 - **10**: The core flow (upload, view alignment, export) works on a tablet (768px) and a phone (375px), even if advanced analytics are desktop-only.

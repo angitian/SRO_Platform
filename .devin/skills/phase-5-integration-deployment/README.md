@@ -1,4 +1,5 @@
 ---
+name: phase-5-integration-deployment
 description: Phase 5: Integration Testing & Deployment - ทดสอบระบบทั้งหมดและเตรียม deployment
 ---
 

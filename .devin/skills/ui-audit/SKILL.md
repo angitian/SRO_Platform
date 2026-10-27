@@ -9,7 +9,6 @@ allowed-tools:
   - edit
 triggers:
   - user
-  - model
 ---
 
 # UI Audit — Live-Site Visual & UX Audit + Fix Loop
@@ -79,7 +78,7 @@ For each issue found:
 
 After fixes, re-check against:
 - `docs/ANALYTICS_DASHBOARD_UX_BLUEPRINT.md` — does the fixed page match the blueprint layout?
-- `UX_UI_ARCHITECTURE_DOCUMENTATION.md` — are all state transitions still signaled in the UI?
+- `docs/archive/UX_UI_ARCHITECTURE_DOCUMENTATION.md` — are all state transitions still signaled in the UI?
 - `frontend-mockup/` — does the implemented page match the mockup intent (deviations are OK if justified, but should be noted)?
 
 ## Step 5 — Do Not Introduce Regressions

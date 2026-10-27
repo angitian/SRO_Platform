@@ -20,7 +20,7 @@ Read these before any change:
 - `.agents/AGENTS.md` — rules 3 (Zero-Knowledge Student), 4 (Soft Delete & Scope Isolation), 6 (Zero-Data-Loss Migration)
 - `docs/DATA_RETENTION_POLICY.md`
 - `docs/v2/plans/STUDENT_ANONYMIZATION_PDPA_PLAN.md`
-- `CTO_Consulting_Security_PDPA_Cryptographic_Flow.txt`
+- `docs/archive/CTO_Consulting_Security_PDPA_Cryptographic_Flow.txt`
 - `docs/KEY_RECOVERY.md`
 
 ## Mandatory Rules

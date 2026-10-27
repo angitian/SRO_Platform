@@ -1,4 +1,5 @@
 ---
+name: phase-0-prerequisites
 description: Phase 0: Prerequisites & Foundation Fix - แก้โครงสร้างพื้นฐานก่อนเริ่ม Phase 1-5
 ---
 

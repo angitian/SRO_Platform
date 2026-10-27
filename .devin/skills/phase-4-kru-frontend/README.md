@@ -1,4 +1,5 @@
 ---
+name: phase-4-kru-frontend
 description: Phase 4: KRU Frontend Mockup Adaptation - ปรับปรุง frontend KRU plugin ให้สอดคล้องกับ mockup
 ---
 

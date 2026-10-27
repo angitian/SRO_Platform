@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Code Review — Pre-Merge Gate
@@ -72,7 +71,7 @@ Check every changed file against these rules. Any violation is a blocking review
 
 Beyond the rules, check for:
 
-1. **Async/sync mismatch** — SQLAlchemy async session used with sync calls, or vice versa. This project uses async DB patterns (see `.devin/workflows/phase-0-prerequisites.md`).
+1. **Async/sync mismatch** — SQLAlchemy async session used with sync calls, or vice versa. This project uses async DB patterns (see the `phase-0-prerequisites` skill under `.devin/skills/`).
 2. **Missing `await`** — common in async service code; CI does not catch this if the test path doesn't exercise it.
 3. **N+1 queries** — new endpoints that loop over records and query inside the loop.
 4. **Unbounded queries** — `query.all()` on a table that can grow large; should be paginated.

@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Retro — Version Retrospective & Knowledge Capture
@@ -37,8 +36,8 @@ Categorize the commits:
 
 Review:
 - `backend/logs/` for errors during the version period.
-- `backend_logs.txt` at repo root.
-- Any `BUG_FIX_PLAN.md` or `docs/BUG_AUDIT_REPORT.md` entries created during the version.
+- `docs/archive/backend_logs.txt`.
+- Any `docs/archive/BUG_FIX_PLAN.md` or `docs/BUG_AUDIT_REPORT.md` entries created during the version.
 - Failed `qa` runs that were fixed mid-version.
 
 For each breakage, capture:

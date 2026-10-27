@@ -1,4 +1,5 @@
 ---
+name: phase-1-rbac
 description: Phase 1: RBAC + School Mode - สร้างระบบสิทธิ์และโหมดโรงเรียนเป็นพื้นฐาน (v2 - fixed)
 ---
 

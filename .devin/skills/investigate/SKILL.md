@@ -19,7 +19,7 @@ Adapted from gstack's `/investigate`. Use this skill whenever a bug, error, or u
 
 - Get the exact steps, input, environment, and error message from the user or the report.
 - Reproduce locally. If you cannot reproduce, do not guess — gather more info (logs, browser console, DB state).
-- For backend issues: check `backend/logs/` and `backend_logs.txt` at repo root.
+- For backend issues: check `backend/logs/` and `docs/archive/backend_logs.txt`.
 - For frontend issues: check browser console and `frontend/lib/logger.ts` output.
 
 ## Step 2 — Trace the Code Path

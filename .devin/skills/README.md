@@ -49,6 +49,21 @@ Inspired by [gstack](https://github.com/garrytan/gstack) but adapted to this pro
 |-------|----------|-------------|
 | `db_migration` | `.agents/skills/db_migration/` | Safe Alembic migration workflow (backup → autogenerate → review → upgrade). |
 
+### Legacy Phase Workflows (migrated from `.devin/workflows/`)
+| Skill | Description |
+|-------|-------------|
+| `/phase-0-prerequisites` | Phase 0: Prerequisites & Foundation Fix — แก้โครงสร้างพื้นฐานก่อนเริ่ม Phase 1-5 |
+| `/phase-1-rbac` | Phase 1: RBAC + School Mode — สร้างระบบสิทธิ์และโหมดโรงเรียนเป็นพื้นฐาน |
+| `/phase-2-anonymization` | Phase 2: Student Anonymization & PDPA — ปกป้องข้อมูลนักเรียน |
+| `/phase-3-curriculum` | Phase 3: Curriculum Standards Import — import มาตรฐานหลักสูตร |
+| `/phase-4-kru-frontend` | Phase 4: KRU Frontend Mockup Adaptation |
+| `/phase-5-integration-deployment` | Phase 5: Integration Testing & Deployment |
+| `/startup-system` | ขั้นตอนการเริ่มรันระบบ SRO App (Frontend + Backend) |
+
+> หมายเหตุ: ไฟล์เดิมใน `.devin/workflows/` ถูกลบแล้ว (ผ่าน `devin migrate workflows`). Skill เหล่านี้เป็น legacy build-phase docs — invoke เฉพาะเมื่อทำงานย้อนหลังกับ phase เก่า.
+>
+> Token-lean: `SKILL.md` ของ phase skills เป็น stub แล้ว — **เนื้อหาขั้นตอนเต็มอยู่ใน `README.md` ของแต่ละ skill** (เช่น `.devin/skills/phase-2-anonymization/README.md`) อ่านไฟล์นั้นเมื่อถูก invoke เพื่อไม่ให้ inflate context ทุกครั้ง.
+
 ## Recommended Workflow
 
 For a new version or major feature:

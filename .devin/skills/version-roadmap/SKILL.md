@@ -8,7 +8,6 @@ allowed-tools:
   - exec
 triggers:
   - user
-  - model
 ---
 
 # Version Roadmap — Education Platform Evolution
@@ -20,8 +19,8 @@ Use this skill to plan the sequence of versions that take SRO App V2 from its cu
 Read these to understand where the project is today:
 - `docs/README.md` (phase status — note it is stale, dated April 2024)
 - `docs/v2/plans/COMPREHENSIVE_IMPLEMENTATION_PLAN.md`
-- `.devin/workflows/phase-0-prerequisites.md` through `phase-5-integration-deployment.md`
-- `CTO_Consulting_Product_Business_Context.txt`
+- The `phase-0-prerequisites` through `phase-5-integration-deployment` skills under `.devin/skills/`
+- `docs/archive/CTO_Consulting_Product_Business_Context.txt`
 - `docs/OBEC_INTEGRATION_DESIGN.md`
 - `docs/COMPETITIVE_MOAT_ANALYSIS_REPORT.md` (if present)
 
@@ -49,14 +48,14 @@ The platform should mature segment-by-segment. Use this matrix to sequence versi
    - Affected files/modules (best guess, to be confirmed by `architecture-review`)
    - Dependency on prior versions
    - Acceptance criteria (testable)
-4. **Phases within the version** — break into 2-4 phases mirroring the existing `.devin/workflows/phase-N-*.md` style.
+4. **Phases within the version** — break into 2-4 phases mirroring the existing `.devin/skills/phase-N-*/SKILL.md` style.
 5. **Milestones** — demoable checkpoints.
 6. **Risks & mitigations** — top 3.
 7. **What is explicitly deferred** to a later version.
 
 ## Step 4 — Update the Workflow Files
 
-For each phase defined above, create or update a `.devin/workflows/phase-N-<theme>.md` file following the existing format (frontmatter `description`, then Overview, Prerequisites, Steps with code blocks). This keeps the project's execution convention consistent.
+For each phase defined above, create or update a `.devin/skills/phase-N-<theme>/SKILL.md` file following the existing format (frontmatter `name` + `description`, then Overview, Prerequisites, Steps with code blocks). This keeps the project's execution convention consistent.
 
 ## Step 5 — Output
 
