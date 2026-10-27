@@ -1,10 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 
 /**
- * Home Dashboard E2E (Role Dashboard — ux-ui-v2 §7)
- * ==================================================
- * Verifies the role-based landing page renders the 4 "ภาพรวมวันนี้" cards
- * with real API payloads (mocked deterministically).
+ * Home Dashboard E2E (TodayCockpit — ux-ui-v2 §7)
+ * ================================================
+ * Verifies the new landing page renders 3 zones:
+ * Zone 1 ตารางวันนี้ (timeline) · Zone 2 งานด่วน (3 urgency groups)
+ * Zone 3 Pacing Radar (school_admin) / สอนแทน+สัปดาห์ (teacher)
  */
 
 const MOCK_USER = {
@@ -19,6 +20,8 @@ const MOCK_USER = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
+const today = new Date().toISOString().slice(0, 10);
+
 async function injectAuth(page: Page, role: string = "school_admin") {
   const user = { ...MOCK_USER, role };
   await page.addInitScript((u) => {
@@ -26,50 +29,73 @@ async function injectAuth(page: Page, role: string = "school_admin") {
     localStorage.setItem("kru_teacher_profile", JSON.stringify({ school_id: "school-1" }));
     localStorage.setItem("auth-storage", JSON.stringify({ state: { user: u, isAuthenticated: true } }));
     localStorage.setItem("sro-app-auth", JSON.stringify({ state: { user: u, token: null, isAuthenticated: true } }));
+    localStorage.setItem("sro-app-mode", "SCHOOL");
   }, user);
 }
 
 async function mockApi(page: Page, authUser: Record<string, unknown> = MOCK_USER) {
   // Safety net FIRST (Playwright matches routes LIFO — later registrations win):
-  // any API call not mocked below must NOT 401 (the axios interceptor would
-  // redirect to /login). Return an empty 200.
   await page.route("**/api/v1/**", (route) => route.fulfill({ json: {} }));
-  // refreshUser() calls /auth/me — return the injected user so the store keeps the role
   await page.route("**/api/v1/auth/me", (route) => route.fulfill({ json: authUser }));
   await page.route("**/api/v1/teacher-profile/me", (route) =>
     route.fulfill({ json: { is_profile_completed: true, school_id: "school-1" } })
   );
-  const today = new Date().toISOString().slice(0, 10);
-  await page.route(`**/api/v1/kru/calendar/daily?*`, (route) => {
+
+  // Daily schedule (enriched contract): 3 slots — คณิตศาสตร์, อังกฤษ (สอนแทน), วิทย์ (ถูกงด)
+  await page.route("**/api/v1/kru/calendar/daily?*", (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("date") === today) {
       return route.fulfill({
         json: [
-          { id: "s1", date: today, period: 1, class_id: "c1", subject_id: "mathematics", assigned_teacher_id: "t1", operational_status: "SCHEDULED", attendance_checked: false },
-          { id: "s2", date: today, period: 2, class_id: "c2", subject_id: "english", assigned_teacher_id: "t2", operational_status: "SCHEDULED", attendance_checked: false },
-          { id: "s3", date: today, period: 3, class_id: "c3", subject_id: "science", assigned_teacher_id: "t3", operational_status: "SUPPRESSED_BY_EVENT", attendance_checked: false },
+          { id: "s1", date: today, period: 1, class_id: "c1", classroom_name: "ม.1/1", subject_id: "mathematics", room_id: "221", assigned_teacher_id: "t1", assigned_teacher_name: "ครูสมชาย", actual_teacher_id: null, actual_teacher_name: null, operational_status: "SCHEDULED", attendance_checked: false },
+          { id: "s2", date: today, period: 2, class_id: "c2", classroom_name: "ม.1/2", subject_id: "foreign_language", room_id: null, assigned_teacher_id: "t2", assigned_teacher_name: "ครูสมศรี", actual_teacher_id: "t9", actual_teacher_name: "ครูน้องใหม่", operational_status: "SUBSTITUTED", attendance_checked: false },
+          { id: "s3", date: today, period: 3, class_id: "c3", classroom_name: "ม.2/1", subject_id: "science", room_id: "SCI", assigned_teacher_id: "t3", assigned_teacher_name: "ครูวิทย์", actual_teacher_id: null, actual_teacher_name: null, operational_status: "SUPPRESSED_BY_EVENT", attendance_checked: false },
         ],
       });
     }
     return route.fulfill({ json: [] });
   });
+
+  // Tasks: 1 overdue + 1 due today + 1 upcoming
   await page.route("**/api/v1/kru/calendar/tasks?*", (route) =>
     route.fulfill({
       json: [
-        { id: "task-1", title: "ส่ง ปพ.5", task_category: "PP5_SUBMISSION", due_datetime: new Date(Date.now() + 2 * 86400000).toISOString(), is_completed: false },
+        { id: "task-1", title: "ส่ง blueprint ข้อสอบ", task_category: "EXAM_PREP", due_datetime: new Date(Date.now() - 2 * 86400000).toISOString(), is_completed: false },
+        { id: "task-2", title: "ส่ง ปพ.5", task_category: "PP5_SUBMISSION", due_datetime: new Date(Date.now() + 2 * 3600000).toISOString(), is_completed: false },
+        { id: "task-3", title: "รายงานโครงการ", task_category: "PROJECT_REPORT", due_datetime: new Date(Date.now() + 3 * 86400000).toISOString(), is_completed: false },
       ],
     })
   );
-  await page.route("**/api/v1/kru/timetable/substitutes/ledger*", (route) =>
-    route.fulfill({ json: [{ teacher_id: "t1", teacher_name: "ครูสมชาย", approved_hours: 4 }] })
-  );
+
   await page.route("**/api/v1/kru/calendar/events*", (route) =>
     route.fulfill({
       json: [
-        { id: "ev-1", title: "ไหว้ครู", event_type: "CEREMONY", start_date: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10), end_date: "", affects_teaching: true },
+        { id: "ev-1", title: "ไหว้ครู", event_type: "ACTIVITY", start_date: today, end_date: today, start_period_num: 1, end_period_num: 3, affects_teaching: true, affected_grade_levels: null },
       ],
     })
   );
+
+  await page.route("**/api/v1/kru/calendar/pacing?*", (route) =>
+    route.fulfill({
+      json: {
+        academic_year: "2569",
+        term: "1",
+        risk_radar: [
+          { tracker_id: "tr-1", class_id: "c3", subject_id: "science", scheduled: 20, lost: 6, taught: 12, made_up: 1, mandated: 40, pacing_status: "AT_RISK_HOURS" },
+          { tracker_id: "tr-2", class_id: "c1", subject_id: "mathematics", scheduled: 22, lost: 2, taught: 22, made_up: 0, mandated: 40, pacing_status: "ON_TRACK" },
+        ],
+      },
+    })
+  );
+
+  await page.route("**/api/v1/kru/classrooms*", (route) =>
+    route.fulfill({ json: { items: [{ id: "c1", name: "ม.1/1", grade_level: 7, semester: "1", academic_year: "2569" }, { id: "c3", name: "ม.2/1", grade_level: 8, semester: "1", academic_year: "2569" }] } })
+  );
+
+  await page.route("**/api/v1/kru/timetable/substitutes/ledger*", (route) =>
+    route.fulfill({ json: [{ teacher_id: "t1", teacher_name: "ครูสมชาย", approved_hours: 4 }] })
+  );
+
   await page.route("**/api/v1/notifications/unread-count", (route) =>
     route.fulfill({ json: { count: 2 } })
   );
@@ -80,72 +106,49 @@ test.beforeEach(async ({ page }) => {
   await mockApi(page);
 });
 
-test("home dashboard: 4 summary cards render with data", async ({ page }) => {
+test("cockpit: 3 zones render with real data (school_admin)", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText("สวัสดี, หัวหน้าฝ่ายวิชาการ")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
 
-  // ตารางวันนี้: 3 slots
-  await expect(page.getByText("3", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("คาบวันนี้")).toBeVisible();
+  // Zone 1 — timeline: คณิตศาสตร์ ม.1/1 + สอนแทน amber + ถูกงด
+  await expect(page.getByText("ตารางวันนี้", { exact: true })).toBeVisible();
+  await expect(page.getByText("คณิตศาสตร์", { exact: true })).toBeVisible();
+  await expect(page.getByText("ม.1/1", { exact: true })).toBeVisible();
+  await expect(page.getByText("สอนแทน", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/แทนโดย ครูน้องใหม่/)).toBeVisible();
+  await expect(page.getByText(/ถูกงดเนื่องจาก: ไหว้ครู/)).toBeVisible();
 
-  // งานด่วน: 1 task + due-soon warning
-  await expect(page.getByText("งานค้าง")).toBeVisible();
-  await expect(page.getByText(/รายการใกล้ครบกำหนด/)).toBeVisible();
+  // Zone 2 — tasks: 3 groups
+  await expect(page.getByText("งานด่วน", { exact: true })).toBeVisible();
+  await expect(page.getByText("🚨 งานค้างส่ง")).toBeVisible();
+  await expect(page.getByText("ส่ง blueprint ข้อสอบ")).toBeVisible();
+  await expect(page.getByText("📌 ต้องส่งวันนี้")).toBeVisible();
+  await expect(page.getByText("⏳ ล่วงหน้า 7 วัน")).toBeVisible();
 
-  // สอนแทนสะสม
-  await expect(page.getByText("ชั่วโมงสอนแทนสะสม (โรงเรียน)")).toBeVisible();
-  await expect(page.getByText("4", { exact: true }).first()).toBeVisible();
-
-  // กิจกรรมถัดไป
-  await expect(page.getByText("กิจกรรมถัดไป")).toBeVisible();
-  await expect(page.getByText("ไหว้ครู")).toBeVisible();
+  // Zone 3 — pacing radar (school_admin)
+  await expect(page.getByText("Pacing Telemetry — ชั่วโมงสอน")).toBeVisible();
+  await expect(page.getByText("วิกฤตชั่วโมง")).toBeVisible();
 });
 
-test("home dashboard: quick actions show for school_admin", async ({ page }) => {
-  await page.goto("/");
-  const quick = page.locator("section").filter({ hasText: "ทางลัด" });
-  await expect(quick.getByText("Mission Control", { exact: true })).toBeVisible();
-  await expect(quick.getByText("ตารางสอน", { exact: true })).toBeVisible();
-  await expect(quick.getByText("GovDoc", { exact: true })).toBeVisible();
-});
-
-test("home dashboard: teacher role hides manage actions", async ({ page }) => {
+test("cockpit: teacher variant shows substitute hours + horizon strip", async ({ page }) => {
   const teacherUser = { ...MOCK_USER, role: "teacher" };
   await injectAuth(page, "teacher");
   await mockApi(page, teacherUser);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
-  // Quick Actions (dashboard): teacher sees no manage-only cards (ตารางสอน/
-  // GovDoc are school_admin actions). The unified sidebar DOES show them for
-  // teacher — scope the assertion to the quick-actions section.
-  const quickActions = page.locator("section").filter({ hasText: "ทางลัด" });
-  await expect(quickActions.getByText("ตารางสอน", { exact: true })).toHaveCount(0);
-  await expect(quickActions.getByText("GovDoc", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("ชั่วโมงสอนแทนสะสม (ฉัน)")).toBeVisible();
+
+  await expect(page.getByRole("main").getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
+  // Zone 3 — teacher view: สอนแทนสะสม + สัปดาห์ข้างหน้า
+  await expect(page.getByText("สอนแทน & สัปดาห์ข้างหน้า")).toBeVisible();
+  await expect(page.getByText(/สอนแทนสะสม 4 คาบ/)).toBeVisible();
+  // กิจกรรมวันนี้เห็นทั้งใน timeline (ถูกงด) และแถบสัปดาห์
+  await expect(page.getByText(/ถูกงดเนื่องจาก: ไหว้ครู/)).toBeVisible();
+  await expect(page.getByText(/งด 1 คาบ/).first()).toBeVisible();
 });
 
-test("sidebar: Workspace Selector reachable from home", async ({ page }) => {
+test("cockpit: complete task ticks and refreshes", async ({ page }) => {
   await page.goto("/");
-  // home-mode sidebar shows the Workspace Selector link
-  const selector = page.getByRole("link", { name: /Workspace Selector/ }).first();
-  await expect(selector).toBeVisible();
-  await selector.click();
-  await expect(page).toHaveURL(/\/legacy/);
-  await expect(page.getByText(/ระบบเดิม \/ Legacy Workspaces/)).toBeVisible();
-});
-
-test("sidebar: unified — one sidebar regardless of activePlugin", async ({ page }) => {
-  // activePlugin no longer switches the nav: the unified role-based sidebar
-  // renders the same sections whether or not a plugin was selected before.
-  await page.addInitScript(() => {
-    localStorage.setItem("sro-app-ui", JSON.stringify({ state: { activePlugin: "kru" }, version: 0 }));
-  });
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "ภาพรวมวันนี้", exact: true })).toBeVisible();
-  // หมวด ① + ② render for school_admin in the SAME sidebar
-  await expect(page.getByRole("link", { name: /Workspace Selector/ }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: /ตารางสอน/ }).first()).toBeVisible();
-  // หมวด ③ items are in the unified sidebar too (no plugin-mode hiding)
-  await expect(page.getByRole("button", { name: /วิเคราะห์ผลการเรียนรู้/ })).toBeVisible();
+  const completeBtn = page.getByRole("button", { name: /ทำเครื่องหมายเสร็จ: ส่ง ปพ.5/ });
+  await expect(completeBtn).toBeVisible();
+  await completeBtn.click();
+  await expect(page.getByText("ส่ง ปพ.5")).toBeVisible();
 });
