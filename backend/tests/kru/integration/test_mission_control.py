@@ -311,3 +311,8 @@ async def test_daily_schedule_view(
     assert len(daily) == 1
     assert daily[0]["period"] == 1
     assert daily[0]["operational_status"] == DailyScheduleStatus.SCHEDULED.value
+    # Enriched display fields (cockpit timeline renders these directly)
+    assert daily[0]["classroom_name"] == mc_fixtures["classroom"].name
+    assert daily[0]["assigned_teacher_name"] == mc_fixtures["teacher"].full_name
+    assert daily[0]["actual_teacher_id"] is None
+    assert daily[0]["actual_teacher_name"] is None
