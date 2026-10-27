@@ -40,6 +40,8 @@ interface Course {
   scores: number;
   projectId?: string;
   color: string;
+  /** ทะเบียนวิชาเรียน link — renders a "วิชา" chip → /plugins/kru/subjects. */
+  subjectId?: string | null;
   /** Source table — "classrooms" or "academic_contexts". Drives which CRUD
    * endpoint the card routes to (deleteClassroom vs deleteAcademicContext). */
   source?: "classrooms" | "academic_contexts";
@@ -92,6 +94,7 @@ function mapUnifiedCourse(item: UnifiedCourse, idx: number): Course {
     scores: raw.student_performances_count || 0,
     projectId: item.project_id,
     color: COURSE_COLORS[idx % COURSE_COLORS.length] ?? "#3b82f6",
+    subjectId: item.subject_id ?? null,
     source: item.source,
   };
 }
@@ -407,8 +410,19 @@ export default function CourseLibraryPage() {
                       <p className="text-xs text-slate-700 font-semibold">
                         {/* V2.x: classroom cards are subject-agnostic — show "ห้องเรียน" instead of a subject. */}
                         {course.source === "classrooms" ? "ห้องเรียน" : (SUBJECT_TH[course.subject] || course.subject)} · {course.grade}
+                        {/* ทะเบียนวิชาเรียน link — chip ไปหน้าจัดการวิชาเรียน */}
+                        {course.subjectId && (
+                          <a
+                            href="/plugins/kru/subjects"
+                            onClick={(e) => e.stopPropagation()}
+                            title="วิชานี้อยู่ในทะเบียนวิชาเรียน — เปิดจัดการวิชาเรียน"
+                            className="ml-1.5 inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 hover:bg-blue-100"
+                          >
+                            📋 วิชา
+                          </a>
+                        )}
                       </p>
-                      
+
                       <Badge className={`text-xs font-semibold px-2 py-0.5 rounded-full border flex items-center gap-1 shadow-sm ${status.bg} ${status.color}`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${status.dot} ${status.label === "กำลังดำเนินการ" ? "animate-pulse" : ""}`} />
                         {status.label}

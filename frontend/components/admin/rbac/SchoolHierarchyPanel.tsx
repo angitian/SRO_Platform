@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
+import Link from "next/link";
 import { postgresApi } from "@/lib/api";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { useDebounce } from "@/lib/hooks/use-debounce";
@@ -18,10 +19,16 @@ import {
   X,
   ArrowUp,
   ArrowDown,
+  Plus,
 } from "lucide-react";
 import { sortRows, toggleSortState, type SortState } from "@/lib/sort-utils";
 import { SchoolOverviewTable } from "./SchoolOverviewTable";
-import { LinkUserModal, MoveSchoolModal, AssignClassroomModal } from "./RbacModals";
+import {
+  LinkUserModal,
+  MoveSchoolModal,
+  SchoolFormModal,
+  SchoolAdminsModal,
+} from "./RbacModals";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -33,6 +40,7 @@ interface SchoolItem {
   school_mode_enabled: boolean;
   teacher_count: number;
   linked_user_count: number;
+  admin_count: number;
 }
 
 interface TeacherItem {
@@ -69,6 +77,7 @@ export function SchoolHierarchyPanel({
 }) {
   const userRole = useAuthStore((state) => state.user?.role);
   const isSchoolAdmin = userRole === "school_admin";
+  const isSuperAdmin = userRole === "admin";
 
   const [selectedSchool, setSelectedSchool] = useState<SchoolItem | null>(null);
 
@@ -85,8 +94,12 @@ export function SchoolHierarchyPanel({
   // Modal state
   const [linkModalTeacher, setLinkModalTeacher] = useState<TeacherItem | null>(null);
   const [moveModalTeacher, setMoveModalTeacher] = useState<TeacherItem | null>(null);
-  const [assignModalTeacher, setAssignModalTeacher] = useState<TeacherItem | null>(null);
   const [unlinkConfirmTeacher, setUnlinkConfirmTeacher] = useState<TeacherItem | null>(null);
+  // School create/edit + per-school admin management (super admin only)
+  const [schoolForm, setSchoolForm] = useState<
+    { mode: "create" | "edit"; school: SchoolItem | null } | null
+  >(null);
+  const [adminsSchool, setAdminsSchool] = useState<SchoolItem | null>(null);
 
   // Search state — overview (school name/code) + drill-down (teacher fields)
   const [schoolSearch, setSchoolSearch] = useState("");
@@ -259,31 +272,43 @@ export function SchoolHierarchyPanel({
           </div>
         )}
 
-        {/* Title + school search on the same line (matches /admin/users density) */}
+        {/* Title + school search + add-school on the same line */}
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <h2 className="text-base font-semibold text-slate-800 dark:text-slate-200">
             ภาพรวมโรงเรียน ({filteredSchools.length})
           </h2>
-          <div className="relative w-72 max-w-full">
-            <Input
-              type="text"
-              value={schoolSearch}
-              onChange={(e) => setSchoolSearch(e.target.value)}
-              placeholder="ค้นหาโรงเรียน..."
-              className="pr-8"
-              aria-label="ค้นหาโรงเรียน"
-            />
-            {schoolSearch && (
+          <div className="flex items-center gap-3 flex-wrap">
+            {isSuperAdmin && (
               <button
                 type="button"
-                onClick={() => setSchoolSearch("")}
-                className="absolute right-2 text-muted-foreground hover:text-foreground transition-colors"
-                title="ล้างการค้นหา"
-                aria-label="ล้างการค้นหา"
+                onClick={() => setSchoolForm({ mode: "create", school: null })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 transition-colors"
               >
-                <X className="w-4 h-4" />
+                <Plus className="w-4 h-4" aria-hidden />
+                เพิ่มโรงเรียน
               </button>
             )}
+            <div className="relative w-72 max-w-full">
+              <Input
+                type="text"
+                value={schoolSearch}
+                onChange={(e) => setSchoolSearch(e.target.value)}
+                placeholder="ค้นหาโรงเรียน..."
+                className="pr-8"
+                aria-label="ค้นหาโรงเรียน"
+              />
+              {schoolSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSchoolSearch("")}
+                  className="absolute right-2 text-muted-foreground hover:text-foreground transition-colors"
+                  title="ล้างการค้นหา"
+                  aria-label="ล้างการค้นหา"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -294,7 +319,44 @@ export function SchoolHierarchyPanel({
           onSelectSchool={setSelectedSchool}
           searchValue={schoolSearch}
           onSearchChange={setSchoolSearch}
+          isSuperAdmin={isSuperAdmin}
+          onEditSchool={(s) => setSchoolForm({ mode: "edit", school: s })}
+          onManageAdmins={setAdminsSchool}
         />
+
+        {/* Create / edit school popup */}
+        {schoolForm && (
+          <SchoolFormModal
+            school={schoolForm.school}
+            onClose={() => setSchoolForm(null)}
+            onSaved={(saved) => {
+              const wasCreate = schoolForm.mode === "create";
+              setSchoolForm(null);
+              refreshSchools();
+              // สร้างใหม่ → ต่อด้วยเพิ่ม admin ให้โรงเรียนนั้นได้ทันที
+              if (wasCreate && saved) {
+                setAdminsSchool({
+                  id: saved.id,
+                  name: saved.name,
+                  code: saved.code,
+                  school_mode_enabled: saved.school_mode_enabled,
+                  teacher_count: 0,
+                  linked_user_count: 0,
+                  admin_count: 0,
+                });
+              }
+            }}
+          />
+        )}
+
+        {/* จัดการ admin ต่อโรงเรียน */}
+        {adminsSchool && (
+          <SchoolAdminsModal
+            school={adminsSchool}
+            onClose={() => setAdminsSchool(null)}
+            onChanged={refreshSchools}
+          />
+        )}
       </div>
     );
   }
@@ -360,6 +422,15 @@ export function SchoolHierarchyPanel({
             <h3 className="text-lg font-semibold">
               ครูในโรงเรียน ({filteredTeachers.length}{teacherQuery && `/${teachers.length}`})
             </h3>
+            {/* ห้องประจำชั้น/ภาระงาน จัดการที่ทะเบียนบุคลากร (แหล่งเดียว + มีประวัติเทอม) */}
+            <Link
+              href="/plugins/kru/staff"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+              title="จัดการห้องประจำชั้นและภาระงานที่ทะเบียนบุคลากร"
+            >
+              <BookOpen className="w-3 h-3" aria-hidden />
+              ภาระงาน (ทะเบียนบุคลากร)
+            </Link>
           </div>
           {/* Teacher search (drill-down) */}
           <div className="relative flex items-center max-w-xs w-full">
@@ -508,19 +579,6 @@ export function SchoolHierarchyPanel({
                           <ArrowRightLeft className="w-3 h-3" aria-hidden />
                           ย้าย
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearActionMessages();
-                            setAssignModalTeacher(t);
-                          }}
-                          disabled={actionLoading}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-border hover:bg-muted transition-colors disabled:opacity-50"
-                          title="กำหนดห้องเรียน"
-                        >
-                          <BookOpen className="w-3 h-3" aria-hidden />
-                          ห้องเรียน
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -551,14 +609,6 @@ export function SchoolHierarchyPanel({
           onClose={() => setMoveModalTeacher(null)}
           onMove={(schoolId) => handleMoveSchool(moveModalTeacher, schoolId)}
           loading={actionLoading}
-        />
-      )}
-
-      {/* Assign classroom modal (reuses existing form) */}
-      {assignModalTeacher && (
-        <AssignClassroomModal
-          teacherName={assignModalTeacher.full_name}
-          onClose={() => setAssignModalTeacher(null)}
         />
       )}
 

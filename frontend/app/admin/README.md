@@ -38,25 +38,32 @@ Sidebar (`components/layout/sidebar.tsx`) ใช้ `ADMIN_NAV_GROUPS` — 4 ก
 - `usage/page.tsx` — รวม 10 ส่วนข้อมูล (7 เดิม + 3 ใหม่: time-series, file-activity-summary, auth-audit-summary) — มี auto-retry บางส่วน + กราฟในทุก tab (Area/Donut/Bar+drill-down+FilterChip/Line)
 - `users/page.tsx` — CRUD + stat chips + Export CSV + **คอลัมน์โรงเรียน + filter ตามโรงเรียน** (RBAC redesign — แสดง user↔school relationship ผ่าน Teacher join)
 - `health/page.tsx` — service cards + ResourceSparkline (localStorage sampling) + QueueDonut (school_admin เห็นเฉพาะ banner + queues)
-- `rbac-management/page.tsx` — **3 tabs** (โครงสร้างโรงเรียน / การกำหนดครู-ห้องเรียน / โหมดโรงเรียน) + scope badge
+- `rbac-management/page.tsx` — **3 tabs** (โครงสร้างโรงเรียน landing → โหมดโรงเรียน → สิทธิ์ฟีเจอร์) + scope badge + deep-link ทะเบียนบุคลากร; เพิ่มโรงเรียน/จัดการ admin เป็น popup ในแท็บโครงสร้าง (แท็บ Onboarding ถูกลบ — รวมเข้าหน้าเดียว)
 - `key-management/page.tsx`, `curriculum-import/page.tsx`
 
-### RBAC Management — โครงสร้าง 3 Tabs (RBAC Redesign)
-หน้า `/admin/rbac-management` (rename เป็น "โครงสร้างและสิทธิ์ / Structure & Access") ปรับเป็น 3 tabs เพื่อแสดง hierarchy จากใหญ่→เล็ก:
+### RBAC Management — โครงสร้าง 3 Tabs (flow ปรับใหม่)
+หน้า `/admin/rbac-management` ("โครงสร้างและสิทธิ์ / Structure & Access") — flow: **landing = ภาพรวมโรงเรียน (N)** → โหมดโรงเรียน → สิทธิ์ฟีเจอร์; **เพิ่มโรงเรียน + จัดการ admin โรงเรียนเป็น popup ในหน้าเดียวกัน** (super admin only)
 
-1. **โครงสร้างโรงเรียน (School Hierarchy)** — `components/admin/rbac/SchoolHierarchyPanel.tsx`
-   - ภาพรวม: title "ภาพรวมโรงเรียน (N)" + search "ค้นหาโรงเรียน..." อยู่บรรทัดเดียวกัน (`justify-between`) + ตารางทุกโรงเรียน (ชื่อ, รหัส, โหมด pill, จำนวนครู, จำนวนที่ผูก user) — sortable
-   - **UNASSIGNED school** = แถวพิเศษ + Warning Badge สีส้ม/เหลือง (เตือนให้จัดสังกัดครู)
-   - school_admin: เห็นแค่โรงเรียนตัวเอง + notice banner "เฉพาะโรงเรียนของคุณ"
+1. **โครงสร้างโรงเรียน (School Hierarchy)** — `components/admin/rbac/SchoolHierarchyPanel.tsx` (default landing)
+   - ภาพรวม: title "ภาพรวมโรงเรียน (N)" + ปุ่ม **"+ เพิ่มโรงเรียน"** (super admin) + search "ค้นหาโรงเรียน..." อยู่บรรทัดเดียวกัน + ตารางทุกโรงเรียน (ชื่อ, รหัส, โหมด pill, จำนวนครู, ผูก user, **admin**, actions) — sortable
+   - **"+ เพิ่มโรงเรียน"** → `SchoolFormModal` (popup): ชื่อ*, รหัสโรงเรียน (เลข 10 หลักจากเว็บกระทรวง หรือเว้น = auto `STU####`), สังกัด/ประเภท, จังหวัด, อำเภอ/เขต, ที่อยู่, ติดต่อ (อีเมล/โทร/เว็บ), เปิดโหมดทันที → `POST /admin/schools` → สร้างเสร็จเปิด modal admin ต่อได้เลย
+   - **ค้นหาจากข้อมูลกระทรวง (MinistryDirectoryPanel — create mode เท่านั้น):** panel เหนือฟอร์ม ค้น 58k โรงเรียนทั่วประเทศ — input รหัส/ชื่อ + filter จังหวัด→อำเภอ (dependent)+สังกัด → `GET /admin/school-directory/search`; คลิกแถว → autofill ชื่อ/รหัส/จังหวัด/อำเภอ/สังกัด (แก้ต่อได้); ไม่มี `master_edu.db` (503) → panel ซ่อน ใช้กรอกมือเดิม
+   - ต่อแถว (super admin): **แก้ไข** (SchoolFormModal — `GET /admin/schools/{id}` prefill + `PUT /admin/schools/{id}`) · **จัดการ admin** (`SchoolAdminsModal`: list admin โรงเรียน → `GET /admin/schools/{id}/admins`; เพิ่ม → `POST /admin/school-admins`; รีเซ็ตรหัส → `POST /admin/school-admins/{id}/reset-password`; ลบ → `DELETE /admin/school-admins/{id}` = ลดบทบาทเป็น viewer — temp password แสดงครั้งเดียวเท่านั้น)
+   - **UNASSIGNED school** = แถวพิเศษ + Warning Badge สีส้ม/เหลือง (เตือนให้จัดสังกัดครู) — ไม่มีปุ่มจัดการ
+   - school_admin: เห็นแค่โรงเรียนตัวเอง + notice banner "เฉพาะโรงเรียนของคุณ" — ไม่เห็นปุ่มเพิ่ม/จัดการ admin
    - คลิกโรงเรียน (หรือ Enter/Space — keyboard-navigable) → drill-down (breadcrumb + FilterChip) → ตารางครูในโรงเรียน
-   - ตารางครู: ชื่อ, อีเมล, ชื่อผู้ใช้ (หรือ pill "ยังไม่ผูก"), สถานะ pill, ปุ่ม ผูก/เลิกผูก/ย้าย/กำหนดห้องเรียน — sortable
-   - Modals: `LinkUserModal`, `MoveSchoolModal`, `AssignClassroomModal` (ใน `RbacModals.tsx` — ใช้ `AccessibleModal` สำหรับ focus trap/ESC/aria-modal); `ConfirmDialog.tsx` สำหรับยืนยันเลิกผูก
-2. **การกำหนดครู-ห้องเรียน (Assignments)** — `components/admin/rbac/AssignmentListPanel.tsx`
-   - Management surface: search (ครู/โรงเรียน/ห้อง) + school filter (admin) + sortable headers + Export CSV + CTA "เพิ่มการกำหนด" (AccessibleModal + `TeacherClassroomAssignmentForm`)
-   - ตาราง assignment ทั้งหมด (ครู, โรงเรียน, ห้อง, ระดับชั้น, ปี/เทอม, ประจำชั้น pill) + ปุ่มลบ (ใช้ `ConfirmDialog`)
-3. **ตั้งค่าโหมดโรงเรียน (School Mode)** — `components/SchoolModeSettings.tsx`
+   - ตารางครู: ชื่อ, อีเมล, ชื่อผู้ใช้ (หรือ pill "ยังไม่ผูก"), สถานะ pill, ปุ่ม ผูก/เลิกผูก/ย้าย — sortable + ลิงก์ "ภาระงาน (ทะเบียนบุคลากร)" → `/plugins/kru/staff`
+   - Modals: `LinkUserModal`, `MoveSchoolModal`, `SchoolFormModal`, `SchoolAdminsModal` (ใน `RbacModals.tsx` — ใช้ `AccessibleModal` สำหรับ focus trap/ESC/aria-modal); `ConfirmDialog.tsx` สำหรับยืนยันเลิกผูก/ลบ admin/รีเซ็ตรหัส
+2. **ตั้งค่าโหมดโรงเรียน (School Mode)** — `components/SchoolModeSettings.tsx`
    - search ค้นหาโรงเรียน + grid 2 คอลัมน์บน desktop (`grid-cols-1 lg:grid-cols-2`)
    - pill badge (emerald "School Mode เปิด" / slate "Default Mode") + toggle switch
+3. **สิทธิ์ฟีเจอร์รายระดับ (Feature Permissions)** — `components/admin/rbac/FeaturePermissionPanel.tsx`
+
+> **ข้อมูลกระทรวง = reference DB แยก (แบบ OBEC):** `powerbi/master_edu.db` (58,223 รร. — ศูนย์ ICT สป.ศธ., snapshot รายปี) bind-mount `:ro` เข้า backend (docker-compose.yml, เหมือน `obec_curriculum.db`) → `plugins/kru/school_directory.py` + `GET /admin/school-directory/*` (admin only) → `MinistryDirectoryPanel` autofill ฟอร์มเพิ่มโรงเรียน; Postgres `schools` ยังเป็น source of truth ของ operation — ไม่ import catalog เข้า main DB; refresh รายปี = swap ไฟล์ + restart (pipeline ใน `powerbi/README.md` / `sro_powerbi_kit`)
+
+**Deep-link ทะเบียนบุคลากร:** header มีปุ่ม "ทะเบียนบุคลากร & ภาระงาน" → `/plugins/kru/staff` (ทั้ง admin + school_admin) — การกำหนดห้องประจำชั้น/ภาระงานสอนจัดการที่ทะเบียนบุคลากรเป็นแหล่งเดียว (ADR-0020: `teacher_homeroom_assignments` + `teacher_subject_assignments` + `term_snapshots` มีประวัติรายเทอม + audit)
+
+**ตาราง `teacher_classroom_assignments` เป็นกลไกภายในเท่านั้น:** solver ตารางสอน (`auto_assign.py`) เขียน output + RBAC classroom scope (`app/api/dependencies/rbac.py` `classroom_checker`) — **ไม่มี UI จัดการโดยตรงแล้ว** (ลบแท็บ Assignments + `AssignmentListPanel.tsx` + `TeacherClassroomAssignmentForm.tsx` ออก — ไม่มีประวัติ โดน solver เขียนทับ ซ้ำกับทะเบียนบุคลากร); endpoints `GET/POST/DELETE /admin/teacher-classroom-assignments` ยังอยู่เพื่อ compat + tests
 
 ### Layout polish (RBAC UI)
 - Page container: `w-full px-6 py-6 space-y-4` — เต็มความกว้างเท่า `/admin/users` (ไม่มี breadcrumb/description ซ้ำในหน้า — top nav มีอยู่แล้ว)
@@ -68,9 +75,15 @@ Sidebar (`components/layout/sidebar.tsx`) ใช้ `ADMIN_NAV_GROUPS` — 4 ก
 - ปุ่ม action ตารางครู: 1 บรรทัด compact (`gap-1.5`, `px-2.5 py-1`) ไม่ wrap
 
 ### Backend endpoints ใหม่ (RBAC Redesign)
-- `GET /admin/schools` — เพิ่ม `teacher_count`, `linked_user_count` (ใน `hierarchy.py`)
+- `GET /admin/schools` — เพิ่ม `teacher_count`, `linked_user_count`, `admin_count` (ใน `hierarchy.py`)
+- `POST /admin/schools` — รับ field ครบ: name/code/address/district/province/school_type(สังกัด)/contact_*/website/mode
+- `GET /admin/schools/{id}` — full detail สำหรับ prefill ฟอร์มแก้ไข · `PUT /admin/schools/{id}` — แก้ไขรายละเอียดโรงเรียน (admin only)
+- `GET /admin/schools/{id}/admins` — list school_admin ของโรงเรียน (admin only)
+- `DELETE /admin/school-admins/{user_id}` — **ลบ admin = ลดบทบาทเป็น viewer** (ไม่ลบ user, Teacher binding คงอยู่ — กัน own-role และ super-admin)
+- `POST /admin/school-admins/{user_id}/reset-password` — temp password ใหม่ แสดงครั้งเดียว
 - `GET /admin/teachers?school_id=X` — เพิ่ม filter + scope school_admin
-- `GET /admin/teacher-classroom-assignments` — ใหม่ (list + enriched names)
+- `GET/POST/DELETE /admin/teacher-classroom-assignments` — internal-only แล้ว (UI ถูกลบ — solver + RBAC scope ใช้; compat + tests)
+- `GET /admin/school-directory/search` — ค้น directory กระทรวง (q=รหัส prefix/ชื่อ contains + filter จังหวัด/อำเภอ/สังกัด, limit ≤100) — admin only; `GET /admin/school-directory/filters?province=` — options จังหวัด 77/สังกัด/อำเภอ; `GET /admin/school-directory/schools/{code}` — exact 10 หลัก; 503 เมื่อ `master_edu.db` ไม่ถูก mount
 - `POST /admin/teachers` — ผูก user↔ครู (create or relocate)
 - `PUT /admin/teachers/{id}` — เลิกผูก (`user_id: null`) / ย้ายโรงเรียน (`school_id`)
 - `GET /admin/users` — เพิ่ม `school_id`, `school_name` (join Teacher→School); **school_admin** เห็นเฉพาะ user ในโรงเรียนตัวเอง (scoped via `_resolve_school_filter`; scope None → คืน `[]` กัน leak); mutations (create/edit/delete/role) ยัง admin-only

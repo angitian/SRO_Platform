@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import { User, authApi } from "../api/auth";
+import type { UserRole } from "@/types/app-context";
 
 import { clearAuthData } from "../auth";
 
@@ -10,6 +11,10 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
+  // Dev role preview (super admin only) — บทบาทที่ใช้แสดงผล v2 shell
+  // โดยไม่ต้อง login/logout (ดู ADR-0019). เฉพาะ role จริง = admin ที่มีผล.
+  roleOverride: UserRole | null;
+  setRoleOverride: (role: UserRole | null) => void;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   register: (userData: any) => Promise<void>;
@@ -57,6 +62,9 @@ export const useAuthStore = create<AuthState>()(
         isAuthenticated: false,
         isLoading: false,
         error: null,
+        roleOverride: null,
+
+        setRoleOverride: (role) => set({ roleOverride: role }),
 
         login: async (email: string, password: string) => {
           set({ isLoading: true, error: null });
@@ -95,6 +103,7 @@ export const useAuthStore = create<AuthState>()(
               token: null,
               isAuthenticated: false,
               isLoading: false,
+              roleOverride: null,
             });
             clearAuthData();
           }
@@ -142,6 +151,7 @@ export const useAuthStore = create<AuthState>()(
           user: state.user,
           token: state.token,
           isAuthenticated: state.isAuthenticated,
+          roleOverride: state.roleOverride,
         }),
       }
     ),
@@ -153,3 +163,14 @@ export const useAuthStore = create<AuthState>()(
 export const selectUser = (state: AuthState) => state.user;
 export const selectIsAuthenticated = (state: AuthState) => state.isAuthenticated;
 export const selectToken = (state: AuthState) => state.token;
+
+/**
+ * บทบาทที่ใช้แสดงผลจริงใน v2 shell (sidebar/cockpit/pacing/apps/mode):
+ * - role จริง = admin (super admin) → ใช้ roleOverride ถ้าตั้งไว้ (dev preview)
+ * - บทบาทอื่น → ใช้ role จริงเสมอ (override ถูกละเว้น — กัน non-admin สลับเอง)
+ */
+export const selectEffectiveRole = (state: AuthState): UserRole | null => {
+  const real = (state.user?.role as UserRole | undefined) ?? null;
+  if (real === "admin" && state.roleOverride) return state.roleOverride;
+  return real;
+};

@@ -1,38 +1,39 @@
 "use client";
 
-import { useState, useEffect } from "react";
+/**
+ * AppHeader — breadcrumb + mode switcher + theme/font/locale + notification + user menu.
+ * (แยกออกจาก app-shell เดิม — เพิ่ม ModeSwitcher สำหรับโหมด SCHOOL/STANDALONE)
+ */
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { Sidebar } from "./sidebar";
-import { Footer } from "./footer";
-import { NotificationBell } from "./notification-bell";
-import { Button } from "@/components/ui/button";
 import {
-  Moon,
-  Sun,
-  User,
+  ArrowLeft,
   ChevronDown,
   LogOut,
+  Moon,
   Settings,
   Shield,
-  Menu,
-  X,
-  ArrowLeft,
+  Sun,
+  User,
 } from "lucide-react";
-import { isAuthenticated, getUser, clearAuthData } from "@/lib/auth";
+import { cn } from "@/lib/utils";
+import { getUser, clearAuthData } from "@/lib/auth";
 import { postgresApi } from "@/lib/api";
-import { useAuthStore } from "@/lib/store/auth-store";
 import { useFontSize } from "@/lib/accessibility/font-size-provider";
 import { useUIStore } from "@/lib/store/ui-store";
 import { useLocale } from "@/lib/i18n/locale-provider";
-import { localeNames } from "@/lib/i18n/config";
-
-const PUBLIC_ROUTES = ["/login", "/register"];
+import { useAppMode } from "@/lib/context/app-mode-context";
+import { Button } from "@/components/ui/button";
+import { NotificationBell } from "./notification-bell";
+import { ModeSwitcher } from "./mode-switcher";
+import { RoleSwitcher } from "./role-switcher";
 
 // Thai breadcrumb map + parent chain (design: ทุกหน้าเข้าถึงได้จาก sidebar,
 // breadcrumb = เส้นทางกลับชัดเจน). parent=null → root ของ breadcrumb.
 const BREADCRUMB_MAP: Record<string, { label: string; parent: string | null }> = {
   "/": { label: "ภาพรวมวันนี้", parent: null },
+  "/apps": { label: "คลังแอปพลิเคชัน", parent: "/" },
   "/legacy": { label: "Workspace Selector", parent: "/" },
   "/upload": { label: "อัปโหลดเอกสาร", parent: "/" },
   "/documents": { label: "คลังเอกสาร", parent: "/" },
@@ -40,9 +41,12 @@ const BREADCRUMB_MAP: Record<string, { label: string; parent: string | null }> =
   "/analysis": { label: "วิเคราะห์", parent: "/" },
   "/agents": { label: "AI Agents", parent: "/" },
   "/dashboard": { label: "Dashboard", parent: "/" },
+  "/academic/pacing-telemetry": { label: "Pacing Telemetry", parent: "/" },
   "/plugins/kru": { label: "KRU Platform", parent: "/" },
   "/plugins/kru/timetable": { label: "ตารางสอน", parent: "/plugins/kru" },
+  "/plugins/kru/timetable/admin": { label: "จัดตารางสอนกลาง", parent: "/plugins/kru/timetable" },
   "/plugins/kru/mission-control": { label: "Mission Control", parent: "/plugins/kru" },
+  "/plugins/kru/mission-control/calendar": { label: "กิจกรรมและแจ้งเตือน", parent: "/plugins/kru/mission-control" },
   "/plugins/kru/govdoc": { label: "GovDoc", parent: "/plugins/kru" },
   "/plugins/kru/analytics": { label: "วิเคราะห์ผลการเรียนรู้", parent: "/plugins/kru" },
   "/plugins/kru/gradebook": { label: "สมุดคะแนน", parent: "/plugins/kru" },
@@ -93,8 +97,7 @@ function getBreadcrumbs(pathname: string): { label: string; href: string }[] {
   return chain;
 }
 
-
-function AppHeader() {
+export function AppHeader() {
   const { systemScale, setSystemScale, contentScale, setContentScale } = useFontSize();
   const [fontMenuOpen, setFontMenuOpen] = useState(false);
   const { theme: storedTheme, setTheme: setStoredTheme } = useUIStore();
@@ -104,6 +107,7 @@ function AppHeader() {
   const [showProfileAlert, setShowProfileAlert] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
+  const { refreshProfile } = useAppMode();
   const breadcrumbs = getBreadcrumbs(pathname);
   const pageTitle = breadcrumbs[breadcrumbs.length - 1]?.label ?? "ภาพรวมวันนี้";
   // ปุ่มย้อนกลับ → crumb ก่อนหน้า (root "/" ไม่มีปุ่มกลับ)
@@ -119,20 +123,19 @@ function AppHeader() {
   }, [pathname]);
 
   useEffect(() => {
-    if (PUBLIC_ROUTES.includes(pathname)) return;
-
     async function syncProfile() {
-      const stored = localStorage.getItem('kru_teacher_profile');
+      const stored = localStorage.getItem("kru_teacher_profile");
       if (stored) {
         try {
           const profile = JSON.parse(stored);
-          setShowProfileAlert(!profile.school_id || profile.school_id.trim() === '');
+          setShowProfileAlert(!profile.school_id || profile.school_id.trim() === "");
+          refreshProfile();
           return;
         } catch {
           // ignore
         }
       }
-      
+
       // If not stored in localStorage, try fetching from backend
       try {
         const res = await postgresApi.get("/teacher-profile/me");
@@ -145,8 +148,9 @@ function AppHeader() {
             department: res.data.department || "",
             academic_rank: res.data.academic_rank || "",
           };
-          localStorage.setItem('kru_teacher_profile', JSON.stringify(fetchedProfile));
-          setShowProfileAlert(!fetchedProfile.school_id || fetchedProfile.school_id.trim() === '');
+          localStorage.setItem("kru_teacher_profile", JSON.stringify(fetchedProfile));
+          setShowProfileAlert(!fetchedProfile.school_id || fetchedProfile.school_id.trim() === "");
+          refreshProfile();
           return;
         }
       } catch (err) {
@@ -155,10 +159,12 @@ function AppHeader() {
       setShowProfileAlert(true);
     }
     syncProfile();
-  }, [pathname]);
+  }, [pathname, refreshProfile]);
 
   useEffect(() => {
-    const isDark = storedTheme === "dark" || (storedTheme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const isDark =
+      storedTheme === "dark" ||
+      (storedTheme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.classList.toggle("dark", isDark);
   }, [storedTheme]);
 
@@ -205,6 +211,12 @@ function AppHeader() {
 
       {/* Actions */}
       <div className="flex items-center gap-2">
+        {/* Dev role switcher — super admin เท่านั้น */}
+        <RoleSwitcher />
+
+        {/* Mode switcher — SCHOOL ⇄ STANDALONE */}
+        <ModeSwitcher />
+
         {/* Locale switcher — TH/EN toggle */}
         <Button
           variant="ghost"
@@ -219,17 +231,8 @@ function AppHeader() {
 
         <NotificationBell />
 
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={toggleTheme}
-          aria-label="Toggle theme"
-        >
-          {storedTheme === "dark" ? (
-            <Sun className="h-4 w-4" />
-          ) : (
-            <Moon className="h-4 w-4" />
-          )}
+        <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
+          {storedTheme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </Button>
 
         {/* Accessibility Font Size Control */}
@@ -247,10 +250,7 @@ function AppHeader() {
 
           {fontMenuOpen && (
             <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setFontMenuOpen(false)}
-              />
+              <div className="fixed inset-0 z-40" onClick={() => setFontMenuOpen(false)} />
               <div className="absolute right-0 mt-2 w-72 bg-background border rounded-lg shadow-xl p-4 z-50 space-y-4">
                 <div>
                   <h4 className="text-xs font-bold text-muted-foreground mb-2">
@@ -264,11 +264,12 @@ function AppHeader() {
                           setSystemScale(level);
                           setFontMenuOpen(false);
                         }}
-                        className={`py-1 rounded-sm transition-all font-medium ${
+                        className={cn(
+                          "py-1 rounded-sm transition-all font-medium",
                           systemScale === level
                             ? "bg-background text-foreground shadow-sm font-semibold"
                             : "text-muted-foreground hover:text-foreground"
-                        }`}
+                        )}
                       >
                         {level === "normal" && "ปกติ"}
                         {level === "large" && "ใหญ่"}
@@ -290,11 +291,12 @@ function AppHeader() {
                           setContentScale(level);
                           setFontMenuOpen(false);
                         }}
-                        className={`py-1 rounded-sm transition-all font-medium ${
+                        className={cn(
+                          "py-1 rounded-sm transition-all font-medium",
                           contentScale === level
                             ? "bg-background text-foreground shadow-sm font-semibold"
                             : "text-muted-foreground hover:text-foreground"
-                        }`}
+                        )}
                       >
                         {level === "normal" && "ปกติ"}
                         {level === "large" && "ใหญ่"}
@@ -325,10 +327,7 @@ function AppHeader() {
 
           {userMenuOpen && (
             <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setUserMenuOpen(false)}
-              />
+              <div className="fixed inset-0 z-40" onClick={() => setUserMenuOpen(false)} />
               <div className="absolute right-0 mt-2 w-48 bg-background border rounded-md shadow-lg z-50">
                 <div className="p-1">
                   <Link
@@ -374,125 +373,5 @@ function AppHeader() {
         </div>
       </div>
     </header>
-  );
-}
-
-export function AppShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
-  const router = useRouter();
-  const isPublic = PUBLIC_ROUTES.includes(pathname);
-  const { systemScaleValue } = useFontSize();
-  const setActivePlugin = useUIStore((s) => s.setActivePlugin);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-
-  // The dashboard (home "/") always shows the home-mode sidebar (Plugin
-  // Workspaces + Workspace Selector). activePlugin is only reset at login —
-  // clicking a workspace card leaves it set, which would keep the sidebar in
-  // plugin mode even back on the home page (no way to reach the workspace
-  // selector). Reset it whenever we land on "/".
-  useEffect(() => {
-    if (pathname === "/") setActivePlugin(null);
-  }, [pathname, setActivePlugin]);
-
-  // Keep the zustand auth store in sync with the cached localStorage user.
-  // Login/register flows hydrate the store directly, but on a page reload the
-  // persisted store may be empty while `sro_user` is still in localStorage.
-  // Without this, role-gated UI (e.g. the sidebar "Administration" section)
-  // never renders until the next full login. We refresh from /auth/me so the
-  // role is authoritative (in case it changed server-side) and fall back to
-  // the cached profile if the network call fails.
-  const storeUser = useAuthStore((s) => s.user);
-  useEffect(() => {
-    if (isPublic) return;
-    if (storeUser) return; // already populated
-    if (!isAuthenticated()) return;
-
-    // Optimistically hydrate from localStorage so the UI renders immediately,
-    // then refresh from the backend for an authoritative role.
-    const cached = getUser();
-    if (cached) {
-      useAuthStore.setState({
-        user: cached as any,
-        isAuthenticated: true,
-        isLoading: false,
-        error: null,
-      });
-    }
-    useAuthStore.getState().refreshUser().catch(() => {
-      // Network/auth failure — leave the cached profile in place; the API
-      // client's 401 interceptor will redirect to /login if needed.
-    });
-  }, [isPublic, storeUser]);
-
-  useEffect(() => {
-    if (!isPublic && !isAuthenticated()) {
-      router.replace("/login");
-    }
-  }, [isPublic, router]);
-
-  // Close mobile sidebar on route change
-  useEffect(() => {
-    setMobileSidebarOpen(false);
-  }, [pathname]);
-
-  if (isPublic) {
-    return <>{children}</>;
-  }
-
-  return (
-    <div
-      className="flex h-screen overflow-hidden bg-muted/30"
-      style={{ "--text-scale": systemScaleValue } as React.CSSProperties}
-    >
-      {/* Desktop sidebar — always visible on md+ */}
-      <div className="hidden md:flex">
-        <Sidebar />
-      </div>
-
-      {/* Mobile sidebar drawer — overlay on < md */}
-      {mobileSidebarOpen && (
-        <>
-          <div
-            className="fixed inset-0 bg-black/50 z-40 md:hidden"
-            onClick={() => setMobileSidebarOpen(false)}
-            aria-hidden="true"
-          />
-          <div
-            className="fixed inset-y-0 left-0 z-50 md:hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-label="เมนูนำทาง"
-          >
-            <div className="relative h-full">
-              <Sidebar />
-              <button
-                onClick={() => setMobileSidebarOpen(false)}
-                className="absolute top-2 right-2 z-10 rounded-lg p-1.5 bg-background border border-border text-muted-foreground hover:text-foreground"
-                aria-label="ปิดเมนู"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </>
-      )}
-
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Mobile menu button — visible only on < md */}
-        <div className="md:hidden flex items-center gap-2 px-4 py-2 border-b border-border bg-background">
-          <button
-            onClick={() => setMobileSidebarOpen(true)}
-            className="rounded-lg p-2 hover:bg-accent text-foreground"
-            aria-label="เปิดเมนูนำทาง"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
-          <span className="text-sm font-medium text-foreground">SRO Platform</span>
-        </div>
-        <AppHeader />
-        <main className="flex-1 min-h-0 overflow-y-auto p-4 md:p-6">{children}</main>
-        <Footer />
-      </div>
-    </div>
   );
 }

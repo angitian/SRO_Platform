@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { kruApi } from "@/lib/kru-api";
+import { useAdminSchool } from "@/lib/context/admin-school-context";
+import { AdminSchoolGate, AdminSchoolSelector } from "@/components/admin/AdminSchoolSelector";
 import {
   ActionTask,
   CalendarEvent,
@@ -22,6 +24,7 @@ import {
 } from "@/types/mission-control";
 
 export default function MissionControlPage() {
+  const { adminSchoolId, needsSchoolSelection } = useAdminSchool();
   const [year, setYear] = useState("2569");
   const [term, setTerm] = useState("1");
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -61,8 +64,9 @@ export default function MissionControlPage() {
   }, [year, term]);
 
   useEffect(() => {
+    if (needsSchoolSelection) return;
     load();
-  }, [load]);
+  }, [load, adminSchoolId, needsSchoolSelection]);
 
   const loadDaily = useCallback(async () => {
     try {
@@ -74,8 +78,9 @@ export default function MissionControlPage() {
   }, [dailyDate]);
 
   useEffect(() => {
+    if (needsSchoolSelection) return;
     loadDaily();
-  }, [loadDaily]);
+  }, [loadDaily, adminSchoolId, needsSchoolSelection]);
 
   const addEvent = async () => {
     setError(null);
@@ -136,6 +141,7 @@ export default function MissionControlPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <AdminSchoolSelector />
           <input className="w-20 rounded border px-2 py-1 text-sm" value={year} onChange={(e) => setYear(e.target.value)} aria-label="ปีการศึกษา" />
           <select className="rounded border px-2 py-1 text-sm" value={term} onChange={(e) => setTerm(e.target.value)}>
             <option value="1">เทอม 1</option>
@@ -146,6 +152,9 @@ export default function MissionControlPage() {
           </button>
         </div>
       </div>
+
+      {/* admin must pick a school before the school-bound content loads */}
+      <AdminSchoolGate>
 
       {notice && (
         <div className="flex items-center justify-between rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
@@ -302,6 +311,8 @@ export default function MissionControlPage() {
       </div>
 
       {loading && <div className="text-sm text-slate-400">กำลังโหลด...</div>}
+
+      </AdminSchoolGate>
     </div>
   );
 }

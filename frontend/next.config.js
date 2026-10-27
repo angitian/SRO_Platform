@@ -39,6 +39,10 @@ const nextConfig = {
   },
   experimental: {
     optimizePackageImports: ["lucide-react"],
+    // Timetable generation can run a CP-SAT solve for >30s — the default
+    // rewrite proxy timeout (~30s) would 500 long /api calls before the
+    // backend answers.
+    proxyTimeout: 300000,
   },
   images: {
     domains: ["localhost"],

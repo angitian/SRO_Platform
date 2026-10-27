@@ -1,4 +1,4 @@
-import { postgresApi } from "./api";
+import { postgresApi, publicApi } from "./api";
 
 export interface BulkStudentItem {
   anonymized_id: string;
@@ -370,7 +370,9 @@ export const kruApi = {
     }),
 
   analyzeExam: (formData: FormData) =>
-    postgresApi.post('kru/exam-analyze', formData),
+    postgresApi.post('kru/exam-analyze', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
 
   scanAssessmentWave2: (
     formData: FormData,
@@ -913,10 +915,55 @@ export const kruApi = {
       headers: { 'X-Cache': 'false' },
     }),
 
+  // ── Timetable schedules (multiple named timetables per term) ──
+  getTimetableSchedules: (params: { academic_year: string; semester: string }) =>
+    postgresApi.get('kru/timetable/schedules', { params }),
+  createTimetableSchedule: (payload: Record<string, unknown>) =>
+    postgresApi.post('kru/timetable/schedules', payload),
+  cloneTimetableSchedule: (scheduleId: string, payload: {
+    name: string;
+    academic_year?: string;
+    semester?: string;
+    description?: string;
+  }) =>
+    postgresApi.post(`kru/timetable/schedules/${scheduleId}/clone`, payload),
+  updateTimetableSchedule: (scheduleId: string, payload: Record<string, unknown>) =>
+    postgresApi.patch(`kru/timetable/schedules/${scheduleId}`, payload),
+  deleteTimetableSchedule: (scheduleId: string) =>
+    postgresApi.delete(`kru/timetable/schedules/${scheduleId}`),
+  populateScheduleClassrooms: (scheduleId: string) =>
+    postgresApi.post(`kru/timetable/schedules/${scheduleId}/populate-classrooms`),
+  addScheduleClassroom: (scheduleId: string, payload: {
+    classroom_id?: string | null;
+    name: string;
+    grade_level?: number | null;
+    is_extra?: boolean;
+  }) =>
+    postgresApi.post(`kru/timetable/schedules/${scheduleId}/classrooms`, payload),
+  removeScheduleClassroom: (scheduleId: string, rowId: string) =>
+    postgresApi.delete(`kru/timetable/schedules/${scheduleId}/classrooms/${rowId}`),
+  getScheduleRooms: (scheduleId: string) =>
+    postgresApi.get(`kru/timetable/schedules/${scheduleId}/rooms`),
+  getScheduleConstraints: (scheduleId: string) =>
+    postgresApi.get(`kru/timetable/schedules/${scheduleId}/constraints`),
+  putScheduleConstraints: (scheduleId: string, constraints: Record<string, unknown>) =>
+    postgresApi.put(`kru/timetable/schedules/${scheduleId}/constraints`, constraints),
+  importScheduleExcel: (scheduleId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postgresApi.post(`kru/timetable/schedules/${scheduleId}/import`, fd, {
+      timeout: 120000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
   // ── Timetable (M5/M6) — routes mirror app/api/v1/kru/timetable.py ──
-  getTimetableBlocks: (classroomId?: string) =>
+  getTimetableBlocks: (classroomId?: string, scheduleId?: string) =>
     postgresApi.get('kru/timetable/blocks', {
-      params: classroomId ? { classroom_id: classroomId } : {},
+      params: {
+        ...(classroomId ? { classroom_id: classroomId } : {}),
+        ...(scheduleId ? { schedule_id: scheduleId } : {}),
+      },
     }),
 
   createTimetableBlock: (payload: Record<string, unknown>) =>
@@ -931,6 +978,7 @@ export const kruApi = {
     return postgresApi.post('kru/timetable/blocks/import', fd, {
       params: { academic_year: academicYear, semester },
       timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
 
@@ -938,8 +986,17 @@ export const kruApi = {
     academic_year: string;
     semester: string;
     block_ids?: string[] | null;
+    schedule_id?: string | null;
     time_limit_seconds?: number;
   }) => postgresApi.post('kru/timetable/generate', payload, { timeout: 120000 }),
+
+  // POC preflight — deterministic feasibility check WITHOUT solving.
+  runPreflight: (payload: {
+    academic_year: string;
+    semester: string;
+    schedule_id?: string | null;
+    block_ids?: string[] | null;
+  }) => postgresApi.post('kru/timetable/preflight', payload),
 
   validateTimetableMove: (payload: { block_id: string; day: number; period: number }) =>
     postgresApi.post('kru/timetable/validate-move', payload),
@@ -948,6 +1005,7 @@ export const kruApi = {
     academic_year: string;
     semester: string;
     result_status: string;
+    schedule_id?: string | null;
     assignments: { block_id: string; day: number; period: number }[];
   }) => postgresApi.post('kru/timetable/publish', payload, { timeout: 60000 }),
 
@@ -956,6 +1014,7 @@ export const kruApi = {
     semester?: string;
     classroom_id?: string;
     teacher_id?: string;
+    schedule_id?: string;
   }) =>
     postgresApi.get('kru/timetable', {
       params,
@@ -981,6 +1040,61 @@ export const kruApi = {
 
   rejectSubstitute: (logId: string) =>
     postgresApi.post(`kru/timetable/substitutes/${logId}/reject`),
+
+  // ── Timetable Studio — rooms (facilities) ──
+  getTimetableRooms: () => postgresApi.get('kru/timetable/rooms'),
+  createTimetableRoom: (payload: { name: string; capacity?: number; facility_type?: string }) =>
+    postgresApi.post('kru/timetable/rooms', payload),
+  deleteTimetableRoom: (roomId: string) =>
+    postgresApi.delete(`kru/timetable/rooms/${roomId}`),
+
+  // ── Timetable Studio — variant days (master-safe per-date overrides) ──
+  getTimetableVariants: (params?: { academic_year?: string; semester?: string }) =>
+    postgresApi.get('kru/timetable/variants', { params }),
+  createTimetableVariant: (payload: {
+    academic_year: string;
+    semester: string;
+    variant_date: string;
+    label?: string;
+    reason?: string;
+  }) => postgresApi.post('kru/timetable/variants', payload),
+  getTimetableVariant: (variantId: string) =>
+    postgresApi.get(`kru/timetable/variants/${variantId}`),
+  deleteTimetableVariant: (variantId: string) =>
+    postgresApi.delete(`kru/timetable/variants/${variantId}`),
+  pinTimetableVariantBlock: (variantId: string, blockId: string, period: number) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/pin`, { block_id: blockId, period }),
+  cutTimetableVariantBlock: (variantId: string, blockId: string) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/cut`, { block_id: blockId }),
+  revertTimetableVariantBlock: (variantId: string, blockId: string) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/revert`, { block_id: blockId }),
+  solveTimetableVariant: (variantId: string, timeLimitSeconds = 10, scheduleId?: string) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/solve`, {
+      time_limit_seconds: timeLimitSeconds,
+      ...(scheduleId ? { schedule_id: scheduleId } : {}),
+    }, { timeout: 120000 }),
+  activateTimetableVariant: (variantId: string) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/activate`),
+  deactivateTimetableVariant: (variantId: string) =>
+    postgresApi.post(`kru/timetable/variants/${variantId}/deactivate`),
+
+  // ── Timetable Studio Phase 2 — teacher workload ──
+  getTimetableWorkload: (params: { academic_year: string; semester: string; schedule_id?: string }) =>
+    postgresApi.get('kru/timetable/workload', { params }),
+
+  // ── Timetable Studio Phase 2 — public share links ──
+  createTimetableShare: (payload: { academic_year: string; semester: string; label?: string }) =>
+    postgresApi.post('kru/timetable/share', payload),
+  getTimetableShares: () =>
+    postgresApi.get('kru/timetable/share'),
+  deleteTimetableShare: (linkId: string) =>
+    postgresApi.delete(`kru/timetable/share/${linkId}`),
+
+  // ── Public schedule viewer (no-auth — /api/v1/public/*) ──
+  getPublicSchedule: (token: string) =>
+    publicApi.get(`public/schedules/${token}`),
+  getPublicScheduleMeta: (token: string) =>
+    publicApi.get(`public/schedules/${token}/meta`),
 
   // ── Mission Control (M10 core) — routes mirror app/api/v1/kru/calendar.py ──
   getCalendarEvents: (params?: { from_date?: string; to_date?: string }) =>
@@ -1030,7 +1144,10 @@ export const kruApi = {
   extractGovdoc: (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    return postgresApi.post('kru/govdoc/extract', fd, { timeout: 60000 });
+    return postgresApi.post('kru/govdoc/extract', fd, {
+      timeout: 60000,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
   },
 
   getGovdocDocuments: (statusFilter?: string) =>
@@ -1050,4 +1167,126 @@ export const kruApi = {
     postgresApi.post(`kru/govdoc/documents/${docId}/sign`, {
       signed_file_url: signedFileUrl,
     }),
+
+  // ── Staff Directory & Term Assignments (ADR-0020 — ทะเบียนบุคลากรฯ) ──
+  // Routes mirror app/api/v1/kru/staff_assignments.py; NO trailing slashes
+  // (AGENTS 7) — RBAC: school_admin / academic_head / admin.
+  getStaffTeachers: (params?: { q?: string; academic_year?: string; term?: string }) =>
+    postgresApi.get("kru/staff/teachers", { params }),
+
+  getStaffAssignments: (params: { academic_year: string; term: string; revision_no?: number | null }) =>
+    postgresApi.get("kru/staff/assignments", { params }),
+
+  getStaffTerms: () =>
+    postgresApi.get("kru/staff/assignments/terms", { headers: { "X-Cache": "false" } }),
+
+  saveStaffBatch: (payload: {
+    academic_year: string;
+    term: string;
+    rows: Array<Record<string, unknown>>;
+  }) => postgresApi.post("kru/staff/assignments/batch-save", payload, { timeout: 60000 }),
+
+  cloneStaffTerm: (payload: {
+    source_year: string;
+    source_term: string;
+    target_year: string;
+    target_term: string;
+  }) => postgresApi.post("kru/staff/assignments/clone-term", payload),
+
+  saveStaffSingle: (payload: Record<string, unknown>) =>
+    postgresApi.post("kru/staff/assignments/single", payload),
+
+  // ── two-tier entry flow: Step 1 profile / Step 2 assignments ──────────────
+  saveStaffProfile: (payload: Record<string, unknown>) =>
+    postgresApi.post("kru/staff/teachers/profile", payload),
+
+  saveTeacherAssignments: (teacherId: string, payload: Record<string, unknown>) =>
+    postgresApi.post(`kru/staff/teachers/${teacherId}/assignments`, payload),
+
+  mergeStaffTeachers: (payload: {
+    target_teacher_id: string;
+    source_teacher_ids: string[];
+  }) => postgresApi.post("kru/staff/teachers/merge", payload),
+
+  deactivateStaffTeacher: (teacherId: string) =>
+    postgresApi.post(`kru/staff/teachers/${teacherId}/deactivate`),
+
+  deleteStaffTeacher: (teacherId: string) =>
+    postgresApi.delete(`kru/staff/teachers/${teacherId}`),
+
+  // ── ตารางครูเวร (teacher duties — contract v6) ──────────────────────────
+  getStaffDuties: (params: { academic_year: string; term: string }) =>
+    postgresApi.get("kru/staff/duties", { params }),
+
+  saveStaffDuty: (payload: {
+    academic_year: string;
+    term: string;
+    duty: Record<string, unknown>;
+  }) => postgresApi.post("kru/staff/duties", payload),
+
+  bulkCreateStaffDuties: (payload: {
+    academic_year: string;
+    term: string;
+    items: Array<Record<string, unknown>>;
+  }) => postgresApi.post("kru/staff/duties/bulk", payload),
+
+  deleteStaffDuty: (dutyId: string) =>
+    postgresApi.delete(`kru/staff/duties/${dutyId}`),
+
+  // ── ทะเบียนห้องเรียน (rooms registry → classrooms shared table) ──────────
+  getStaffRooms: (params: { academic_year: string; term: string }) =>
+    postgresApi.get("kru/staff/rooms", { params }),
+
+  saveStaffRoom: (payload: {
+    academic_year: string;
+    term: string;
+    room: Record<string, unknown>;
+  }) => postgresApi.post("kru/staff/rooms", payload),
+
+  deleteStaffRoom: (roomId: string) =>
+    postgresApi.delete(`kru/staff/rooms/${roomId}`),
+
+  // ── กิจกรรมพิเศษ & คาบล็อก (school_activities) ──────────────────────────
+  getStaffActivities: (params: { academic_year: string; term: string }) =>
+    postgresApi.get("kru/staff/activities", { params }),
+
+  saveStaffActivity: (payload: {
+    academic_year: string;
+    term: string;
+    activity: Record<string, unknown>;
+  }) => postgresApi.post("kru/staff/activities", payload),
+
+  deleteStaffActivity: (activityId: string) =>
+    postgresApi.delete(`kru/staff/activities/${activityId}`),
+
+  // ── Subject Catalog (ทะเบียนวิชาเรียน — หน้าจัดการวิชาเรียน) ──
+  // Routes mirror app/api/v1/kru/subjects.py — same "staff-directory" feature.
+  getSubjects: (params?: { include_inactive?: boolean }) =>
+    postgresApi.get("kru/subjects", { params }),
+
+  createSubject: (payload: {
+    name: string;
+    subject_code?: string | null;
+    subject_area?: string | null;
+    grade_levels?: number[];
+    teacher_ids?: string[];
+    tags?: string[];
+  }) => postgresApi.post("kru/subjects", payload),
+
+  updateSubject: (
+    subjectId: string,
+    payload: {
+      name?: string;
+      subject_code?: string | null;
+      subject_area?: string | null;
+      grade_levels?: number[];
+      is_active?: boolean;
+      auto_created?: boolean;
+      teacher_ids?: string[];
+      tags?: string[];
+    },
+  ) => postgresApi.patch(`kru/subjects/${subjectId}`, payload),
+
+  deleteSubject: (subjectId: string) =>
+    postgresApi.delete(`kru/subjects/${subjectId}`),
 };

@@ -7,7 +7,9 @@ import { SkipNavigation } from "@/components/accessibility/skip-navigation";
 import { WebVitalsReporter } from "@/lib/performance/web-vitals";
 import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { FontSizeProvider } from "@/lib/accessibility/font-size-provider";
-import { AppShell } from "@/components/layout/app-shell";
+import { AppShell } from "@/components/layout/AppShell";
+import { AppModeProvider } from "@/lib/context/app-mode-context";
+import { AdminSchoolProvider } from "@/lib/context/admin-school-context";
 import { GoogleAuthProvider } from "@/components/providers/google-auth-provider";
 import SessionTimeoutWarning from "@/components/SessionTimeoutWarning";
 import { SentryErrorBoundary } from "@/components/sentry-error-boundary";
@@ -52,7 +54,11 @@ export default function RootLayout({
           <LocaleProvider>
             <FontSizeProvider>
               <GoogleAuthProvider>
-                <AppShell>{children}</AppShell>
+                <AppModeProvider>
+                  <AdminSchoolProvider>
+                    <AppShell>{children}</AppShell>
+                  </AdminSchoolProvider>
+                </AppModeProvider>
               </GoogleAuthProvider>
             </FontSizeProvider>
           </LocaleProvider>

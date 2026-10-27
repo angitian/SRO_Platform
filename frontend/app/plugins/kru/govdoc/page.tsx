@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, FileUp, FileText, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { kruApi } from "@/lib/kru-api";
+import { useAdminSchool } from "@/lib/context/admin-school-context";
+import { AdminSchoolGate, AdminSchoolSelector } from "@/components/admin/AdminSchoolSelector";
 
 interface GovDoc {
   id: string;
@@ -23,6 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export default function GovDocPage() {
+  const { adminSchoolId, needsSchoolSelection } = useAdminSchool();
   const [docs, setDocs] = useState<GovDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -45,8 +48,9 @@ export default function GovDocPage() {
   }, []);
 
   useEffect(() => {
+    if (needsSchoolSelection) return;
     load();
-  }, [load]);
+  }, [load, adminSchoolId, needsSchoolSelection]);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -101,6 +105,7 @@ export default function GovDocPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <AdminSchoolSelector />
           <label className="cursor-pointer rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">
             <FileUp className="mr-1 inline h-4 w-4" />
             {extracting ? "กำลังสกัด..." : "อัปโหลด .docx"}
@@ -117,6 +122,9 @@ export default function GovDocPage() {
           </button>
         </div>
       </div>
+
+      {/* admin must pick a school before the school-bound content loads */}
+      <AdminSchoolGate>
 
       {notice && (
         <div className="flex items-center justify-between rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
@@ -179,6 +187,8 @@ export default function GovDocPage() {
       </div>
 
       {loading && <div className="text-sm text-slate-400">กำลังโหลด...</div>}
+
+      </AdminSchoolGate>
     </div>
   );
 }

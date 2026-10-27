@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { kruApi } from "@/lib/kru-api";
+import { useAdminSchool } from "@/lib/context/admin-school-context";
+import { AdminSchoolGate, AdminSchoolSelector } from "@/components/admin/AdminSchoolSelector";
 import {
   DAY_LABELS,
   GenerateResponse,
@@ -33,7 +35,7 @@ const STATUS_CLS: Record<string, string> = {
 function gradeGroupBadge(b: LessonBlock) {
   if (!b.grade_group) return null;
   return (
-    <span className="ml-1 rounded bg-violet-100 px-1 text-[10px] text-violet-600">
+    <span className="ml-1 rounded bg-violet-100 px-1 text-xs text-violet-600">
       {GRADE_GROUP_LABELS[b.grade_group] ?? b.grade_group}
     </span>
   );
@@ -41,6 +43,9 @@ function gradeGroupBadge(b: LessonBlock) {
 
 // ── page ────────────────────────────────────────────────────────────────────
 export default function TimetablePage() {
+  // Super admin must pick the school they are operating on (?school_id=);
+  // changing it reloads every school-scoped query below.
+  const { adminSchoolId, needsSchoolSelection } = useAdminSchool();
   const [year, setYear] = useState("2569");
   const [semester, setSemester] = useState("1");
   const [blocks, setBlocks] = useState<LessonBlock[]>([]);
@@ -80,8 +85,9 @@ export default function TimetablePage() {
   }, [year, semester]);
 
   useEffect(() => {
+    if (needsSchoolSelection) return;
     load();
-  }, [load]);
+  }, [load, adminSchoolId, needsSchoolSelection]);
 
   const classrooms = useMemo(() => {
     const map = new Map<string, string>();
@@ -274,29 +280,31 @@ export default function TimetablePage() {
   };
 
   useEffect(() => {
+    if (needsSchoolSelection) return;
     loadLedger();
-  }, [year, semester]);
+  }, [year, semester, adminSchoolId, needsSchoolSelection]);
 
   // ── render ────────────────────────────────────────────────────────────────
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-800">ตารางสอน (Timetable)</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-bold text-slate-800">ตารางสอน (Timetable)</h1>
+          <p className="text-base text-slate-500">
             จัดตารางอัตโนมัติด้วย OR-Tools CP-SAT · ลาก-วางเพื่อปรับคาบ · เผยแพร่เพื่อ auto-assign
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <AdminSchoolSelector />
           <input
-            className="rounded border px-2 py-1 text-sm"
+            className="rounded border px-2 py-1 text-base"
             value={year}
             onChange={(e) => setYear(e.target.value)}
             aria-label="ปีการศึกษา"
             placeholder="ปีการศึกษา"
           />
           <select
-            className="rounded border px-2 py-1 text-sm"
+            className="rounded border px-2 py-1 text-base"
             value={semester}
             onChange={(e) => setSemester(e.target.value)}
             aria-label="ภาคเรียน"
@@ -304,7 +312,7 @@ export default function TimetablePage() {
             <option value="1">ภาคเรียนที่ 1</option>
             <option value="2">ภาคเรียนที่ 2</option>
           </select>
-          <label className="cursor-pointer rounded border px-2 py-1 text-sm text-slate-600 hover:bg-slate-50">
+          <label className="cursor-pointer rounded border px-2 py-1 text-base text-slate-600 hover:bg-slate-50">
             <FileSpreadsheet className="mr-1 inline h-4 w-4" />
             นำเข้า Excel
             <input
@@ -316,7 +324,7 @@ export default function TimetablePage() {
             />
           </label>
           <button
-            className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
+            className="rounded bg-blue-600 px-3 py-1.5 text-base text-white hover:bg-blue-700 disabled:opacity-50"
             onClick={handleGenerate}
             disabled={generating}
           >
@@ -324,7 +332,7 @@ export default function TimetablePage() {
             {generating ? "กำลังจัด..." : "จัดตารางอัตโนมัติ"}
           </button>
           <button
-            className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white hover:bg-emerald-700 disabled:opacity-50"
+            className="rounded bg-emerald-600 px-3 py-1.5 text-base text-white hover:bg-emerald-700 disabled:opacity-50"
             onClick={handlePublish}
             disabled={publishing}
           >
@@ -334,30 +342,33 @@ export default function TimetablePage() {
         </div>
       </div>
 
+      {/* admin must pick a school before the school-bound content loads */}
+      <AdminSchoolGate>
+
       {notice && (
-        <div className="flex items-center justify-between rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+        <div className="flex items-center justify-between rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-base text-emerald-700">
           <span>{notice}</span>
           <button onClick={() => setNotice(null)} aria-label="ปิด">×</button>
         </div>
       )}
       {error && (
-        <div className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        <div className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-base text-red-700">
           <AlertTriangle className="mr-1 inline h-4 w-4" />
           {error}
         </div>
       )}
 
       {lastGen && (
-        <div className={cn("rounded border px-3 py-2 text-sm", STATUS_CLS[lastGen.status])}>
+        <div className={cn("rounded border px-3 py-2 text-base", STATUS_CLS[lastGen.status])}>
           สถานะ solver: <b>{lastGen.status}</b> · objective {lastGen.objective} ·{" "}
           {lastGen.assignments.length} คาบ
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm text-slate-600">ห้องเรียน:</label>
+        <label className="text-base text-slate-600">ห้องเรียน:</label>
         <select
-          className="rounded border px-2 py-1 text-sm"
+          className="rounded border px-2 py-1 text-base"
           value={selectedClassroom}
           onChange={(e) => setSelectedClassroom(e.target.value)}
         >
@@ -367,14 +378,14 @@ export default function TimetablePage() {
             </option>
           ))}
         </select>
-        <button className="text-sm text-blue-600 hover:underline" onClick={load}>
+        <button className="text-base text-blue-600 hover:underline" onClick={load}>
           <RefreshCw className="mr-1 inline h-3.5 w-3.5" /> รีโหลด
         </button>
       </div>
 
       {/* 5×8 grid */}
       <div className="overflow-x-auto rounded-lg border bg-white">
-        <table className="w-full border-collapse text-sm">
+        <table className="w-full border-collapse text-base">
           <thead>
             <tr>
               <th className="border-b border-r bg-slate-50 p-2 text-left text-slate-500">คาบ</th>
@@ -409,7 +420,7 @@ export default function TimetablePage() {
                             draggable
                             onDragStart={() => setDragBlockId(c.block_id)}
                             className={cn(
-                              "cursor-grab rounded border px-1.5 py-1 text-xs",
+                              "cursor-grab rounded border px-1.5 py-1 text-sm",
                               c.is_homeroom
                                 ? "border-violet-200 bg-violet-50 text-violet-700"
                                 : "border-blue-200 bg-blue-50 text-blue-800"
@@ -417,7 +428,7 @@ export default function TimetablePage() {
                             title={`${c.subject_area} · ${c.teacher_name}`}
                           >
                             <div className="font-medium">{c.subject_area}</div>
-                            <div className="truncate text-[10px] opacity-70">{c.teacher_name}</div>
+                            <div className="truncate text-xs opacity-70">{c.teacher_name}</div>
                           </div>
                         ))
                       )}
@@ -433,7 +444,7 @@ export default function TimetablePage() {
       {/* unplaced blocks for this classroom */}
       {unplacedBlocks.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-          <div className="mb-2 text-sm font-medium text-amber-700">
+          <div className="mb-2 text-base font-medium text-amber-700">
             บล็อกที่ยังไม่ได้วาง ({classroomName}):
           </div>
           <div className="flex flex-wrap gap-2">
@@ -442,14 +453,14 @@ export default function TimetablePage() {
                 key={b.id}
                 draggable
                 onDragStart={() => setDragBlockId(b.id)}
-                className="cursor-grab rounded border border-amber-300 bg-white px-2 py-1 text-xs text-slate-700"
+                className="cursor-grab rounded border border-amber-300 bg-white px-2 py-1 text-sm text-slate-700"
               >
                 {b.subject_area} · {b.periods_per_week} คาบ/สัปดาห์
                 {gradeGroupBadge(b)}
               </div>
             ))}
           </div>
-          <p className="mt-1 text-[11px] text-amber-600">
+          <p className="mt-1 text-xs text-amber-600">
             ลากบล็อกไปวางในช่องว่างของตาราง (ตรวจสอบการชนกับตารางทั้งโรงเรียนอัตโนมัติ)
           </p>
         </div>
@@ -458,18 +469,18 @@ export default function TimetablePage() {
       {/* substitutes + ledger */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-lg border bg-white p-3">
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-700">
+          <div className="mb-2 flex items-center gap-2 text-base font-medium text-slate-700">
             <UserCheck className="h-4 w-4" /> หาครูสอนแทน
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="date"
-              className="rounded border px-2 py-1 text-sm"
+              className="rounded border px-2 py-1 text-base"
               value={subDate}
               onChange={(e) => setSubDate(e.target.value)}
             />
             <select
-              className="rounded border px-2 py-1 text-sm"
+              className="rounded border px-2 py-1 text-base"
               value={subPeriod}
               onChange={(e) => setSubPeriod(Number(e.target.value))}
             >
@@ -477,21 +488,21 @@ export default function TimetablePage() {
                 <option key={p} value={i + 1}>{p}</option>
               ))}
             </select>
-            <button className="rounded bg-slate-700 px-3 py-1 text-sm text-white" onClick={findSubs}>
+            <button className="rounded bg-slate-700 px-3 py-1 text-base text-white" onClick={findSubs}>
               ค้นหา
             </button>
           </div>
           {subCandidates.length > 0 && (
             <ul className="mt-2 space-y-1">
               {subCandidates.map((c) => (
-                <li key={c.teacher_id} className="flex items-center justify-between rounded border px-2 py-1 text-sm">
+                <li key={c.teacher_id} className="flex items-center justify-between rounded border px-2 py-1 text-base">
                   <span>
                     {c.teacher_name}{" "}
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-xs text-slate-400">
                       {c.subject_areas.join(", ")} · สะสม {c.ledger_hours} คาบ
                     </span>
                   </span>
-                  <span className={cn("rounded px-1.5 text-[10px]", c.free ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600")}>
+                  <span className={cn("rounded px-1.5 text-xs", c.free ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600")}>
                     {c.free ? "ว่าง" : "ไม่ว่าง"}
                   </span>
                 </li>
@@ -501,15 +512,15 @@ export default function TimetablePage() {
         </div>
 
         <div className="rounded-lg border bg-white p-3">
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-700">
+          <div className="mb-2 flex items-center gap-2 text-base font-medium text-slate-700">
             <CalendarRange className="h-4 w-4" /> Ledger สอนแทนสะสม (เทอมนี้)
           </div>
           {ledger.length === 0 ? (
-            <p className="text-sm text-slate-400">ยังไม่มีชั่วโมงสอนแทนที่อนุมัติ</p>
+            <p className="text-base text-slate-400">ยังไม่มีชั่วโมงสอนแทนที่อนุมัติ</p>
           ) : (
             <ul className="space-y-1">
               {ledger.slice(0, 10).map((r) => (
-                <li key={r.teacher_id} className="flex items-center justify-between rounded border px-2 py-1 text-sm">
+                <li key={r.teacher_id} className="flex items-center justify-between rounded border px-2 py-1 text-base">
                   <span>{r.teacher_name}</span>
                   <span className="font-medium text-emerald-700">{r.approved_hours} คาบ</span>
                 </li>
@@ -519,7 +530,9 @@ export default function TimetablePage() {
         </div>
       </div>
 
-      {loading && <div className="text-sm text-slate-400">กำลังโหลด...</div>}
+      {loading && <div className="text-base text-slate-400">กำลังโหลด...</div>}
+
+      </AdminSchoolGate>
     </div>
   );
 }

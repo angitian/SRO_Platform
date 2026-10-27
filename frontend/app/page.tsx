@@ -1,10 +1,10 @@
 import { Suspense } from "react";
-import { RoleDashboard } from "@/components/home/role-dashboard";
+import { TodayCockpit } from "@/components/cockpit/TodayCockpit";
 
 export default function HomePage() {
   return (
     <Suspense fallback={<div className="p-6 text-center">กำลังโหลดภาพรวม...</div>}>
-      <RoleDashboard />
+      <TodayCockpit />
     </Suspense>
   );
 }

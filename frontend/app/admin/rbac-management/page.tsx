@@ -1,19 +1,20 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { postgresApi } from "@/lib/api";
 import { useAuthStore } from "@/lib/store/auth-store";
 import { SchoolModeSettings } from "@/components/SchoolModeSettings";
 import { SchoolHierarchyPanel } from "@/components/admin/rbac/SchoolHierarchyPanel";
-import { AssignmentListPanel } from "@/components/admin/rbac/AssignmentListPanel";
-import { ShieldCheck, Building2, ListChecks, Settings2 } from "lucide-react";
+import { FeaturePermissionPanel } from "@/components/admin/rbac/FeaturePermissionPanel";
+import { ShieldCheck, Building2, ListChecks, Settings2, KeyRound } from "lucide-react";
 
-type Tab = "hierarchy" | "assignments" | "school-mode";
+type Tab = "hierarchy" | "school-mode" | "feature-permissions";
 
 const TABS: { id: Tab; label: string; sublabel: string; icon: typeof Building2 }[] = [
   { id: "hierarchy", label: "โครงสร้างโรงเรียน", sublabel: "School Hierarchy", icon: Building2 },
-  { id: "assignments", label: "การกำหนดครู-ห้องเรียน", sublabel: "Assignments", icon: ListChecks },
   { id: "school-mode", label: "ตั้งค่าโหมดโรงเรียน", sublabel: "School Mode", icon: Settings2 },
+  { id: "feature-permissions", label: "สิทธิ์ฟีเจอร์รายระดับ", sublabel: "Feature Permissions", icon: KeyRound },
 ];
 
 interface SchoolItem {
@@ -23,6 +24,7 @@ interface SchoolItem {
   school_mode_enabled: boolean;
   teacher_count: number;
   linked_user_count: number;
+  admin_count: number;
 }
 
 export default function RBACManagementPage() {
@@ -92,10 +94,19 @@ export default function RBACManagementPage() {
               </span>
             </>
           )}
+
+          {/* Deep-link: ภาระงานครู/ห้องประจำชั้นจัดการที่ทะเบียนบุคลากร (มีประวัติรายเทอม) */}
+          <Link
+            href="/plugins/kru/staff"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
+          >
+            <ListChecks className="w-3.5 h-3.5" aria-hidden />
+            ทะเบียนบุคลากร &amp; ภาระงาน
+          </Link>
         </div>
       </div>
 
-      {/* Tab navigation */}
+      {/* Tab navigation — การเพิ่มโรงเรียน/จัดการ admin อยู่ในแท็บโครงสร้างโรงเรียน (popup) */}
       <div className="flex gap-1 border-b border-border" role="tablist">
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -132,7 +143,6 @@ export default function RBACManagementPage() {
             refreshSchools={fetchSchools}
           />
         )}
-        {activeTab === "assignments" && <AssignmentListPanel />}
         {activeTab === "school-mode" && (
           <div className="bg-card rounded-xl p-6 shadow-sm border border-border">
             <div className="flex items-center gap-2 mb-4">
@@ -140,6 +150,15 @@ export default function RBACManagementPage() {
               <h2 className="text-lg font-semibold">ตั้งค่าโหมดโรงเรียน (School Mode)</h2>
             </div>
             <SchoolModeSettings />
+          </div>
+        )}
+        {activeTab === "feature-permissions" && (
+          <div className="bg-card rounded-xl p-6 shadow-sm border border-border">
+            <div className="flex items-center gap-2 mb-4">
+              <KeyRound className="w-5 h-5 text-indigo-600" aria-hidden />
+              <h2 className="text-lg font-semibold">สิทธิ์การเข้าถึงฟีเจอร์รายระดับ</h2>
+            </div>
+            <FeaturePermissionPanel />
           </div>
         )}
       </div>

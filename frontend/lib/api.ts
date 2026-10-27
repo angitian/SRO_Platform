@@ -47,6 +47,17 @@ export const postgresApi = axios.create({
   withCredentials: true, // Phase 2.1: send/receive httpOnly auth cookies
 });
 
+// Public no-auth client — ONLY for /api/v1/public/* (timetable share viewer).
+// No auth/CSRF interceptors, no credentials: the schedule is gated by an
+// unguessable share token, not by the session (ADR-0023).
+export const publicApi = axios.create({
+  baseURL: POSTGRES_API_BASE_URL,
+  headers: {
+    "Content-Type": "application/json",
+  },
+  timeout: 15000,
+});
+
 // PostgreSQL error codes
 const POSTGRES_ERROR_CODES = {
   CONNECTION_FAILURE: "08000",
@@ -129,6 +140,15 @@ async function tryRefreshOrLogout(): Promise<string> {
   }
 }
 
+// ── Admin school scope ──────────────────────────────────────────────────────
+// โรงเรียนที่ super admin เลือกทำงานอยู่ (AdminSchoolContext) — แนบเป็น
+// ?school_id= ให้ทุก request ของ postgresApi; backend honors it for
+// role=admin เท่านั้น (non-admin ถูก ignore ที่ resolver).
+let adminSchoolScope: string | null = null;
+export function setAdminSchoolScope(schoolId: string | null): void {
+  adminSchoolScope = schoolId;
+}
+
 // Request interceptor with caching
 apiClient.interceptors.request.use(
   (config) => {
@@ -162,6 +182,12 @@ postgresApi.interceptors.request.use(
     if (CSRF_METHODS.has((config.method || "get").toLowerCase())) {
       const csrf = readCsrfCookie();
       if (csrf) config.headers["X-CSRF-Token"] = csrf;
+    }
+    // Admin school scope: propagate the selected school (?school_id=) to all
+    // school-bound endpoints. Never overrides an explicitly-passed school_id.
+    const params = config.params as Record<string, unknown> | undefined;
+    if (adminSchoolScope && (!params || params.constructor === Object) && !params?.school_id) {
+      config.params = { ...(params ?? {}), school_id: adminSchoolScope };
     }
     return config;
   },

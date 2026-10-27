@@ -34,6 +34,8 @@ export interface UnifiedCourse {
   project_id?: string;
   /** Academic level code (academic_contexts only). Undefined for classrooms. */
   academic_level?: string;
+  /** ทะเบียนวิชาเรียน link (academic_contexts only) — subject catalog row id. */
+  subject_id?: string | null;
   /** Source table — useful for debugging / contract drift detection. */
   source: "classrooms" | "academic_contexts";
   /** Raw record from the source table (for callers needing extra fields). */
@@ -155,6 +157,7 @@ function normalizeAcademicContext(c: any): UnifiedCourse {
     student_count: null,
     project_id: c.project_id,
     academic_level: c.academic_level,
+    subject_id: c.subject_id ?? null,
     source: "academic_contexts",
     raw: c,
   };
