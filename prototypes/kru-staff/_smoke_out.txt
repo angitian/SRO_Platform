@@ -1,0 +1,214 @@
+PASS home renders Kru Studio
+PASS home bootstrap panel
+PASS home term-setup card
+PASS term-setup card sits above bootstrap
+PASS roster has teachers
+PASS grid title
+PASS teacher lens is default
+PASS grid manage dropdown in title row
+PASS no clone button in top bar
+PASS grid unified toolbar
+PASS view-mode seg in toolbar
+PASS workload summary chips
+PASS workload chips exception-first
+PASS toolbar actions + search
+PASS vibrant badge classes
+PASS workload popover lists teachers
+PASS workload popover closes
+PASS homeroom sky badge in teacher lens
+PASS grid search filters rows
+PASS grid search cleared
+PASS manage menu 6 items + divider
+PASS export submenu: all + filtered counts
+PASS exportGrid runs (xlsx/tsv download)
+PASS compact grid: 7 headers
+PASS compact grid: no horizontal scroll hack
+PASS compact grid: master columns removed
+PASS compact grid: combobox pickers render
+PASS compact grid: teacher meta badges
+PASS compact grid: co-teacher chips
+PASS table mode keeps same lean middle row
+PASS ingestion: 13-col positional parse
+PASS ingestion: enrich teacher from roster
+PASS ingestion: enrich subject name from code
+PASS multi co-teacher save
+PASS upload error notice shows ✕ dismiss
+PASS dismissNotice clears banner
+PASS refresh clears notice
+PASS empty term card mode shows add CTA
+PASS populated term card mode has no add CTA
+PASS dept lens renders
+PASS band lens renders
+PASS teacher lens renders
+PASS error-jump banner
+PASS jumpToGridError cycles safely
+PASS revision banner read-only
+PASS revision inputs disabled
+PASS revision save disabled
+PASS rooms view
+PASS rooms action dropdown in title row
+PASS rooms menu standard items
+PASS room card ป.4/1
+PASS lab room type badge
+PASS homeroom section
+PASS facilities section
+PASS band group ประถมฯตอนต้น
+PASS band group มัธยมฯตอนปลาย
+PASS building row
+PASS previous-names tooltip
+PASS usage chip
+PASS table headers
+PASS filter pills render
+PASS pill active state
+PASS delete disabled on used room
+PASS band pill filters groups
+PASS facilities pill hides homerooms
+PASS ทั้งหมด pill restores all
+PASS collapse-all hides rows
+PASS expand-all restores rows
+PASS room tag seed ม.1/1
+PASS room tag badges render
+PASS tag filter pill row
+PASS allRoomTags helper
+PASS tag pill filters rooms
+PASS tag pill restore
+PASS unified toolbar
+PASS group-by segmented renders
+PASS zero-count band pill hidden
+PASS building lens groups
+PASS building floors sorted
+PASS tag lens groups
+PASS flat lens: no accordion + sortable heads
+PASS flat sort by name
+PASS flat sort usage toggles
+PASS band lens restored
+PASS tag dropdown opens
+PASS tag dropdown OR-filter
+PASS clear tag filter
+PASS subjects view
+PASS subjects action dropdown in title row
+PASS subjects menu standard items
+PASS subject pills render (short labels)
+PASS subject empty-area pills hidden
+PASS subject table headers
+PASS subject accordion groups (full names)
+PASS subject area pill filters
+PASS subject pill restore
+PASS subjects unified toolbar
+PASS subject tag seed
+PASS subject tag badges
+PASS subjects group-by seg
+PASS subject tag dropdown opens
+PASS subject tag OR-filter
+PASS subject tags cleared
+PASS subject tag lens
+PASS subject area lens restored
+PASS subjects add-menu dropdown (in-page, not top bar)
+PASS subject paste modal
+PASS activities view
+PASS activities action dropdown in title row
+PASS activities menu standard items
+PASS exportRooms/Subjects/Activities run
+PASS activity seed scout
+PASS activity table headers
+PASS activity fixed badge
+PASS activity day-period text
+PASS activities unified toolbar
+PASS activities band pills
+PASS activities band filter
+PASS activities band filter restore
+PASS activity tag seed
+PASS activity tag badges
+PASS activities group-by seg
+PASS activity tag dropdown opens
+PASS activity tag OR-filter
+PASS activity tag lens
+PASS activity band lens restored
+PASS activities add-menu dropdown (in-page, not top bar)
+PASS activity paste modal
+PASS history view
+PASS history snapshot button
+PASS history clone button (relocated)
+PASS snapshot modal
+PASS profile modal
+PASS chained action btn
+PASS room modal
+PASS room paste import modal
+PASS activity modal
+PASS activity fixed toggle
+PASS drawer renders
+PASS drawer has lab field
+PASS chained drawer on new teacher
+PASS createRoom returns room
+PASS saveSpecialActivity returns activity
+PASS duplicate room name rejected
+PASS createRoom keeps building/floor
+PASS createRoom auto-derives band/level
+PASS rename records previous_names
+PASS bulkCreateRooms creates+skips+errors
+PASS parseRoomCsv positional
+PASS parseRoomCsv header-mapped
+PASS early_childhood band
+PASS parseActivityCsv 7-col
+PASS activity import preview
+PASS bulkCreateActivities skip/create/error
+PASS parseSubjectCsv header-mapped
+PASS parseSubjectCsv positional+range
+PASS bulkCreateSubjects skip/create/error
+PASS saveStaffBatch auto-creates subject
+PASS saveStaffBatch labeled snapshot
+PASS createSnapshot appends revision
+PASS unstaffedSubjectsByDept
+PASS createSubject keeps tags
+PASS updateSubject tags
+PASS saveSpecialActivity keeps tags
+PASS createRoom keeps tags
+PASS updateRoom tags
+PASS allRoomTags includes new tag
+PASS getRooms searches tags
+PASS create-term modal renders
+PASS create-term clone options
+PASS create-term clone CTA
+PASS create-term clean CTA
+PASS createTerm clean slate
+PASS duplicate term rejected
+PASS bad year rejected
+PASS clone without source rejected
+PASS failed clone leaves no term
+PASS createTerm clone staff-only
+PASS createTerm clones activities
+PASS clone creates snapshot
+PASS createTerm full clone
+PASS sel-year rebuilt from terms
+PASS submitCreateTerm requires clone source
+PASS duty view renders
+PASS duty action bar
+PASS duty view-mode seg
+PASS duty matrix default
+PASS duty_locations seed
+PASS duty filters
+PASS duty seeded rows
+PASS duty template 5 headers
+PASS downloadDutyTemplate runs
+PASS parseDutyCsv header-mapped
+PASS parseDutyCsv positional
+PASS enrichDutyRowsFromMaster
+PASS duty paste modal
+PASS duty paste preview
+PASS duty import saved
+PASS duty import auto matrix
+PASS teacher lens renders
+PASS teacher lens none filter
+PASS teacher lens multi filter
+PASS matrix cell add
+PASS duty day filter
+PASS duty location filter
+PASS duty edit modal
+PASS duty delete arms confirm
+PASS duty delete soft-deletes
+PASS bulkCreateDuties skip/error/create
+PASS bulk auto-creates location
+PASS saveDuty update
+PASS roster shows duty widget
+PASS drawer duty widget
+DONE

@@ -1,0 +1,4 @@
+# SRO Power BI Extraction Kit — minimal deps
+# Python 3.11+
+requests==2.34.2     # powerbi_extract.py (API client)
+pandas==3.0.5        # optimize_master_db.py (นำมาด้วย numpy)

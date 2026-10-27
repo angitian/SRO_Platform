@@ -332,6 +332,89 @@ UNIQUE(class_id, subject_id, academic_year, term). Columns: `mandated_total_peri
 
 ---
 
+### 3f. Staff Assignment Entities (ADR-0020 — migration `staff_assignment_tables`, ทะเบียนบุคลากรและภาระงานสอน)
+
+Dual-layer: master roster = `teachers` (Single Teacher Profile Rule) + per-term
+snapshot 3 ตารางด้านล่าง — `academic_year`/`term` เป็น `String(10)` เดียวกับ
+classrooms/timetable (เช่น "2569"/"1").
+
+#### `teacher_term_assignments` (Per-Teacher Per-Term Workload Snapshot)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Snapshot ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL, Index | School |
+| `teacher_id` | UUID | FK -> `teachers.id`, NOT NULL, Index | Teacher |
+| `academic_year` | VARCHAR(10) | NOT NULL | e.g. "2569" |
+| `term` | VARCHAR(10) | NOT NULL | "1" / "2" |
+| `department` | VARCHAR(100) | Nullable | กลุ่มสาระ |
+| `program_type` | VARCHAR(50) | Default='regular' | regular / mep / ep |
+| `max_weekly_periods` | INTEGER | Default=22 | Workload ceiling |
+| `is_active` | BOOLEAN | Default=True | Soft-delete flag |
+| `created_at` / `updated_at` | DATETIME | Default=now() | Timestamps |
+| **UNIQUE** | — | `uq_teacher_term` | (school_id, teacher_id, academic_year, term) |
+
+#### `teacher_homeroom_assignments` (Homeroom Duty ประจำชั้น)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Assignment ID |
+| `term_assignment_id` | UUID | FK -> `teacher_term_assignments.id`, NOT NULL, Index | Parent snapshot |
+| `classroom_id` | UUID | FK -> `classrooms.id`, NOT NULL | Classroom (scoped by year/term) |
+| `is_primary` | BOOLEAN | Default=True | Primary homeroom |
+| **UNIQUE** | — | `uq_homeroom_term_classroom` | (term_assignment_id, classroom_id) |
+
+#### `teacher_subject_assignments` (Subject Teaching Block)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Block ID |
+| `term_assignment_id` | UUID | FK -> `teacher_term_assignments.id`, NOT NULL, Index | Parent snapshot |
+| `subject_code` | VARCHAR(50) | NOT NULL | e.g. ค21101 |
+| `subject_name` | VARCHAR(200) | NOT NULL | e.g. คณิตศาสตร์พื้นฐาน |
+| `classroom_id` | UUID | FK -> `classrooms.id`, NOT NULL | Taught classroom |
+| `periods_per_week` | INTEGER | Default=3 | Weekly periods |
+| `is_double_period` | BOOLEAN | Default=False | คาบคู่ |
+| `secondary_teacher_id` | UUID | FK -> `teachers.id`, Nullable | ครูร่วมสอน |
+| **UNIQUE** | — | `uq_subject_term_classroom_code` | (term_assignment_id, classroom_id, subject_code) |
+
+> **Ingestion:** batch-save ใช้ per-row savepoint (soft-fail) + แทนที่ children ของ
+> เทอม (grid = source of truth); clone-term resolve classroom ใหม่ใน target term
+> และข้ามครู soft-delete / target ที่มีอยู่ (ADR-0020)
+
+---
+
+### 3g. Feature Permission Registry (ADR-0021 — migration `feature_permission_tables`)
+
+จัดการ "บทบาทไหนใช้ฟีเจอร์ไหนได้" — global (platform) + per-school override.
+ลำดับ resolve: **school override → global row → built-in default** (default
+mirror ของ `require_role`/`APP_ACCESS` เดิม — registry ว่าง = พฤติกรรมเดิม)
+
+#### `feature_permissions` (Global Rules)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Rule ID |
+| `feature_key` | VARCHAR(100) | NOT NULL, Index | e.g. `staff-directory`, `gradebook` |
+| `role` | VARCHAR(20) | NOT NULL | 1 ใน 7 roles (RBAC v2) |
+| `allowed` | BOOLEAN | NOT NULL | Grant/deny (ไม่มี row = inherit default) |
+| `updated_by` | UUID | Nullable | User.id (audit) |
+| **UNIQUE** | — | `uq_feature_permission_key_role` | (feature_key, role) |
+
+#### `school_feature_overrides` (Per-School Rules)
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | UUID | PK, default=uuid4 | Override ID |
+| `school_id` | UUID | FK -> `schools.id`, NOT NULL, Index | School |
+| `feature_key` | VARCHAR(100) | NOT NULL, Index | Feature |
+| `role` | VARCHAR(20) | NOT NULL | Role |
+| `allowed` | BOOLEAN | NOT NULL | Grant/deny (ไม่มี row = inherit global/default) |
+| `updated_by` | UUID | Nullable | User.id (audit) |
+| **UNIQUE** | — | `uq_school_feature_override` | (school_id, feature_key, role) |
+
+> **Authority (ADR-0021):** `PUT /permissions/global` = admin เท่านั้น;
+> `PUT /permissions/school` = admin หรือ school_admin ของโรงเรียนนั้น
+> (บังคับ scope ADR-0009); backend dependency `require_feature(feature_key)`
+> เป็นตัวบังคับจริง — FE gate (`/permissions/effective`) เป็น UI เท่านั้น
+
+---
+
 ## � Migration Strategy (2026-08-24)
 
 **Alembic is the ONLY path for schema changes (AGENTS rule 6).**

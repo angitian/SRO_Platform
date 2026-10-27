@@ -26,6 +26,12 @@
 | [ADR-0011](ADR-0011-timetable-auto-assign.md) | Timetable auto-assign (union กับ manual) + N-ครู activity blocks (class_teachers) | Accepted | 2026-10-13 |
 | [ADR-0017](ADR-0017-academic-mission-control.md) | Mission Control: 3 ชั้น non-destructive + rolling horizon idempotent + pacing = telemetry | Accepted | 2026-10-13 |
 | [ADR-0018](ADR-0018-govdoc-placement.md) | GovDoc placement `plugins/govdoc/` + SmartDoc connector dedupe (smartdoc_id) | Accepted | 2026-10-13 |
+| [ADR-0019](ADR-0019-ux-v2-shell-app-mode.md) | UX/UI v2 shell: App Mode (SCHOOL/STANDALONE) frontend-only + sidebar 4 กลุ่ม + enrichment daily endpoint | Accepted | 2026-10-14 |
+| [ADR-0020](ADR-0020-staff-assignments.md) | Staff Directory & Term Assignments: dual-layer (roster + term snapshot) 3 ตารางใหม่ + clone-term + deterministic matching | Accepted | 2026-10-14 |
+| [ADR-0022](ADR-0022-timetable-studio.md) | Timetable Studio: full-screen workspace + variant days (master-safe) + solver constraints จาก SRO_Timetable/logic.md (rooms/PE แดด/กระจายวิชา/cognitive load) | Accepted | 2026-10-15 |
+| [ADR-0021](ADR-0021-feature-permission-registry.md) | Feature Permission Registry: global + per-school override, require_feature dependency, FE gate data-driven (tab 4 rbac-management) | Accepted | 2026-10-14 |
+| [ADR-0023](ADR-0023-timetable-public-share.md) | Timetable public share links: no-login viewer `/s/{token}` + QR/PDF, token สุ่ม, ไม่เปิดชื่อนักเรียน (PDPA) | Accepted | 2026-10-16 |
+| [ADR-0025](ADR-0025-admin-school-switcher.md) | Admin school switcher `?school_id=`: super admin จัดการหลายโรงเรียนโดยไม่ผูก Teacher profile (non-admin ignore เสมอ) | Accepted | 2026-10-20 |
 
 > หมายเหตุ: ADR-0001–0010 เป็นการ **backfill** จากหลักฐานที่มีอยู่ (git log, docs/FINAL_REPORT.md, .agents/AGENTS.md, โค้ด) — วันที่ในตารางคือวันที่บันทึก ไม่ใช่วันที่ตัดสินใจจริง (ส่วนใหญ่เกิดขึ้นระหว่าง พ.ค.–ส.ค. 2026)
 

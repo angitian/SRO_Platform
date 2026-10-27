@@ -1,0 +1,420 @@
+/* Prototype helpers — small button/badge/tab classes that map 1:1 to the
+   production components/ui button variants. Tailwind CDN covers layout. */
+
+.btn-primary {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  height: 2.25rem; padding: 0 0.75rem; border-radius: 0.375rem;
+  font-size: 0.875rem; font-weight: 500;
+  background: #4f46e5; color: #fff; /* v4 a11y — indigo-600 (was #6366f1, 4.47:1 on white) */
+}
+.btn-primary:hover { background: #4338ca; }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-outline {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  height: 2.25rem; padding: 0 0.75rem; border-radius: 0.375rem;
+  font-size: 0.875rem; font-weight: 500;
+  border: 1px solid #cbd5e1; background: transparent; color: #0f172a;
+}
+.btn-outline:hover { background: #f1f5f9; }
+
+.btn-ghost {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  height: 2rem; padding: 0 0.5rem; border-radius: 0.375rem;
+  font-size: 0.75rem; color: #0f172a;
+}
+.btn-ghost:hover { background: #f1f5f9; }
+
+.btn-destructive {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  height: 2rem; padding: 0 0.5rem; border-radius: 0.375rem;
+  font-size: 0.75rem; background: #dc2626; color: #fff; /* v4 a11y — red-600 (was #ef4444, 3.76:1) */
+}
+.btn-destructive:hover { background: #b91c1c; }
+/* v4 a11y — overrides Tailwind CDN `text-destructive` (#ef4444 → #dc2626) */
+.text-destructive { color: #dc2626; }
+
+.btn-kru-sm {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  height: 1.75rem; padding: 0 0.5rem; border-radius: 0.375rem;
+  font-size: 0.75rem; background: #4f46e5; color: #fff; /* v4 a11y — indigo-600 */
+}
+
+/* tab buttons — match production tab styles */
+.tab-btn {
+  display: flex; align-items: center; gap: 0.375rem;
+  border-bottom: 2px solid transparent;
+  padding: 0.5rem 0.75rem; font-size: 0.875rem; font-weight: 500;
+  color: #64748b;
+}
+.tab-btn:hover { color: #0f172a; }
+.tab-active { border-color: #6366f1; color: #6366f1; }
+
+/* badge variants — map to production Badge */
+.badge-default    { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #4f46e5; color: #fff; }
+.badge-secondary  { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #e2e8f0; color: #0f172a; }
+.badge-outline    { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; border: 1px solid #cbd5e1; color: #0f172a; }
+.badge-destructive{ display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #dc2626; color: #fff; } /* v4 a11y — red-600 */
+.badge-success    { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #047857; color: #fff; } /* v4 a11y — emerald-700 (was #16a34a, 3.30:1) */
+.badge-warning    { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #b45309; color: #fff; } /* v4 a11y — amber-700 */
+.badge-amber      { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; border: 1px solid rgba(245,158,11,.5); color: #b45309; }
+/* v2.5 — room registry: lab = blue, special = light gray */
+.badge-info       { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #2563eb; color: #fff; } /* v4 a11y — blue-600 (was #3b82f6, 3.68:1) */
+.badge-muted      { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; background: #f1f5f9; color: #475569; } /* v4 a11y — slate-600 (was #64748b, 4.34:1) */
+/* v2.8 — room special-program tags (MEP/EP/Gifted…): indigo/violet tone
+   v4   — vibrant violet: bg-violet-100 text-violet-700 border-violet-200 font-medium */
+.badge-tag        { display: inline-flex; align-items: center; gap: 0.125rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 500; background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }
+
+/* v4 — vibrant badge system (map to Tailwind utility classes):
+   badge-homeroom  = bg-sky-100 text-sky-700 border-sky-200
+   badge-overload  = bg-rose-100 text-rose-700 border-rose-200 font-semibold
+   badge-normal    = bg-emerald-100 text-emerald-700 border-emerald-200
+   badge-underload = bg-slate-100 text-slate-600 border-slate-200
+   badge-fixed     = bg-amber-100 text-amber-800 border-amber-300 font-medium */
+.badge-homeroom   { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 500; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.badge-overload   { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 600; background: #ffe4e6; color: #be123c; border: 1px solid #fecdd3; }
+.badge-normal     { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 500; background: #d1fae5; color: #047857; border: 1px solid #a7f3d0; }
+.badge-underload  { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 500; background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+.badge-fixed      { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 0.625rem; font-weight: 500; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+
+/* dropdown menu items (top-bar "＋ เพิ่มห้อง ▾") */
+.menu-item {
+  display: flex; width: 100%; align-items: center; gap: 0.5rem;
+  border-radius: 0.375rem; padding: 0.375rem 0.625rem;
+  font-size: 0.8125rem; text-align: left; color: #0f172a;
+}
+.menu-item:hover { background: #f1f5f9; }
+
+/* room usage popover — absolute inside the relative usage cell */
+.room-popover {
+  position: absolute; left: 0.75rem; right: 0.75rem; top: 100%; margin-top: 0.25rem;
+  z-index: 30; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: #fff;
+  padding: 0.5rem 0.75rem; box-shadow: 0 8px 24px rgba(0,0,0,.12);
+  max-height: 12rem; overflow-y: auto;
+}
+.room-popover-right { left: auto; right: 0; min-width: 17rem; width: max-content; max-width: 22rem; }
+.room-usage-link { color: #4f46e5; text-decoration: underline; text-underline-offset: 2px; }
+.room-usage-link:hover { color: #4338ca; }
+
+/* ── v2.6 rooms: quick filter pills ─────────────────────────────────────── */
+.pill {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  border: 1px solid #cbd5e1; border-radius: 9999px;
+  background: transparent; padding: 0.25rem 0.75rem;
+  font-size: 0.75rem; color: #475569; white-space: nowrap;
+}
+.pill:hover { background: #f1f5f9; }
+.pill-count { font-size: 0.625rem; color: #475569; } /* v4 a11y — slate-600 (was #94a3b8, 2.56:1) */
+.pill-active {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  border: 1px solid #1d4ed8; border-radius: 9999px;
+  background: #1d4ed8; padding: 0.25rem 0.75rem;
+  font-size: 0.75rem; color: #fff; white-space: nowrap;
+}
+.pill-active .pill-count { color: #bfdbfe; }
+
+/* ── v3 unified toolbar: compact pills + group-by segmented + tag dropdown ── */
+.pill-sm {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  border: 1px solid #cbd5e1; border-radius: 9999px;
+  background: transparent; padding: 0.25rem 0.625rem; /* py-1 px-2.5 */
+  font-size: 0.75rem; font-weight: 500;               /* text-xs font-medium */
+  color: #475569; white-space: nowrap;
+}
+.pill-sm:hover { background: #f1f5f9; }
+.pill-sm.pill-active { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
+.pill-sm.pill-active .pill-count { color: #bfdbfe; }
+.pill-clear {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.25rem; height: 1.25rem; border-radius: 9999px;
+  font-size: 0.625rem; color: #64748b;
+}
+.pill-clear:hover { background: #fee2e2; color: #b91c1c; }
+
+/* group-by segmented control (rooms lens selector) */
+.seg {
+  border-radius: 0.25rem; padding: 0.125rem 0.5rem;
+  font-size: 0.75rem; color: #475569; white-space: nowrap; /* v4 a11y — slate-600 */
+}
+.seg:hover { color: #0f172a; }
+.seg-active { background: #fff; color: #4f46e5; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+/* tag multi-select dropdown panel (rooms toolbar) */
+.tag-dd {
+  position: absolute; top: 100%; left: 0; z-index: 40; margin-top: 0.25rem;
+  min-width: 12rem; border: 1px solid #e2e8f0; border-radius: 0.375rem;
+  background: #fff; padding: 0.25rem; box-shadow: 0 8px 24px rgba(0,0,0,.12);
+  max-height: 14rem; overflow-y: auto;
+}
+.tag-dd-item {
+  display: flex; align-items: center; gap: 0.5rem;
+  border-radius: 0.25rem; padding: 0.375rem 0.5rem;
+  font-size: 0.75rem; cursor: pointer; color: #0f172a;
+}
+.tag-dd-item:hover { background: #f1f5f9; }
+
+/* sortable table header (rooms flat lens) */
+.th-sort {
+  display: inline-flex; align-items: center; gap: 0.125rem;
+  font: inherit; color: inherit; padding: 0; border: 0; background: none; cursor: pointer;
+}
+.th-sort:hover { color: #4f46e5; }
+.th-sort.th-sort-active { color: #4f46e5; }
+
+/* ── v2.6 rooms: compact row/table layout ───────────────────────────────── */
+.room-table-wrap { overflow-x: auto; }
+.room-row-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 56rem;
+  grid-template-columns: 5.5rem minmax(8rem,1.5fr) 8.5rem 8.5rem minmax(7rem,1.2fr) 9.5rem 7rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+.room-row-head {
+  padding-top: 0.375rem; padding-bottom: 0.375rem;
+  font-size: 0.6875rem; font-weight: 600; color: #64748b;
+  border-bottom: 1px solid #e2e8f0; background: #f8fafc;
+}
+/* subjects table — 6 cols | activities table — 5 cols (same density as rooms) */
+.subj-row-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 52rem;
+  grid-template-columns: 5.5rem minmax(9rem,1.6fr) 9.5rem minmax(9rem,1.4fr) 7.5rem 6.5rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+.act-row-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 46rem;
+  grid-template-columns: minmax(11rem,1.7fr) 9rem 5.5rem minmax(9rem,1.5fr) 6.5rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+/* duty roster table — 6 cols (ครู·สถานที่·เวลา·วัน·หมายเหตุ·จัดการ) */
+.duty-row-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 50rem;
+  grid-template-columns: minmax(11rem,1.6fr) minmax(10rem,1.5fr) minmax(8rem,1.2fr) 7.5rem minmax(7rem,1.2fr) 5.5rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+/* weekly-matrix duty chip (inside loc×day cells) */
+.duty-chip {
+  display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100%;
+  border-radius: 0.375rem; background: #ede9fe; color: #5b21b6;
+  border: 1px solid #ddd6fe; padding: 0.125rem 0.375rem;
+  font-size: 0.6875rem; font-weight: 500; margin: 0 0.125rem 0.25rem 0;
+}
+.duty-chip-name { max-width: 6.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.duty-chip-x { font-weight: 700; color: #7c3aed; line-height: 1; }
+.duty-chip-x:hover { color: #dc2626; }
+.duty-chip-slot { font-size: 0.625rem; font-weight: 400; color: #7c3aed; }
+.duty-chip-armed { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+.duty-chip-armed .duty-chip-x { color: #b91c1c; }
+.duty-chip-confirm { font-size: 0.625rem; }
+.duty-cell { position: relative; min-width: 7.5rem; }
+.duty-cell:hover .duty-cell-add { opacity: 1; }
+.duty-cell-add {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.125rem; height: 1.125rem; border-radius: 9999px;
+  border: 1px dashed #cbd5e1; color: #94a3b8; font-size: 0.6875rem;
+  line-height: 1; opacity: 0; transition: opacity .12s;
+}
+.duty-cell-add:hover { border-color: #6366f1; color: #6366f1; opacity: 1; }
+.duty-picker {
+  position: absolute; left: 0; top: 100%; z-index: 40; width: 13rem;
+  border: 1px solid #e2e8f0; border-radius: 0.375rem; background: #fff;
+  box-shadow: 0 10px 25px rgba(15,23,42,.15); padding: 0.375rem;
+}
+.duty-picker-q { font-size: 0.75rem; margin-bottom: 0.25rem; }
+.duty-picker-list { max-height: 11rem; overflow-y: auto; }
+/* teacher lens rows */
+.duty-lens-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 56rem;
+  grid-template-columns: 5rem minmax(9rem,1.2fr) minmax(8rem,1fr) minmax(14rem,2.4fr) 6.5rem 1.5rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+.duty-lens-row {
+  display: contents; cursor: pointer; text-align: left;
+}
+.duty-lens-row:hover > * { background: #f8fafc; }
+/* by-location coverage grid — 1 loc + slot + 5 days + chevron */
+.duty-loc-grid {
+  display: grid; align-items: center; gap: 0.5rem; min-width: 52rem;
+  grid-template-columns: minmax(12rem,1.8fr) minmax(9rem,1.2fr) repeat(5, 5rem) 1.5rem;
+  padding-left: 0.75rem; padding-right: 0.75rem;
+}
+.duty-cell-add { width: auto; padding: 0 0.375rem; white-space: nowrap; }
+/* checkbox chips (กะเวลา / จุดเวร suggestions) */
+.slot-chip {
+  display: inline-flex; align-items: center; gap: 0.25rem; cursor: pointer;
+  border: 1px solid #e2e8f0; border-radius: 0.375rem; background: #f8fafc;
+  color: #64748b; padding: 0.125rem 0.5rem; font-size: 0.6875rem; white-space: nowrap;
+}
+.slot-chip:hover { border-color: #6366f1; color: #4338ca; }
+.slot-on { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; font-weight: 600; }
+/* duty-add calendar day cells */
+.duty-cal-d {
+  padding: 0.25rem 0; font-size: 0.6875rem; border-radius: 0.25rem;
+  color: #334155; text-align: center;
+}
+.duty-cal-d:hover { background: #ede9fe; color: #5b21b6; }
+.duty-cal-on { background: #7c3aed; color: #fff; font-weight: 700; }
+/* add-duty modal — form sections + day/slot pills + custom link + preview */
+.duty-form-sec { padding-bottom: 0.25rem; }
+.duty-form-sec + .duty-form-sec { border-top: 1px dashed #f1f5f9; padding-top: 0.75rem; }
+.duty-day-pill {
+  min-width: 3rem; padding: 0.3rem 0.625rem; border-radius: 0.5rem;
+  border: 1px solid #e2e8f0; background: #f8fafc; color: #64748b;
+  font-size: 0.75rem; text-align: center; transition: all .12s;
+}
+.duty-day-pill:hover { border-color: #6366f1; color: #4338ca; }
+.duty-day-on { background: #6366f1; color: #fff; border-color: #6366f1; font-weight: 700; }
+.duty-day-shortcut { font-size: 0.6875rem; }
+.duty-custom-link {
+  border: none; background: none; padding: 0; cursor: pointer;
+  font-size: 0.75rem; color: #6366f1; text-decoration: underline;
+}
+.duty-custom-link:hover { color: #4338ca; }
+.duty-range-preview {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem; color: #5b21b6; font-weight: 600;
+}
+.duty-preview {
+  border-radius: 0.5rem; padding: 0.5rem 0.75rem; font-size: 0.75rem;
+  background: #f8fafc; color: #94a3b8; border: 1px dashed #e2e8f0;
+}
+.duty-preview-on { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+.room-row {
+  min-height: 2.5rem; padding-top: 0.25rem; padding-bottom: 0.25rem;
+  border-bottom: 1px solid #f1f5f9; font-size: 0.875rem;
+}
+.room-row:last-child { border-bottom: none; }
+.room-row:hover { background: #f8fafc; }
+.code-chip {
+  display: inline-block; border-radius: 0.25rem; background: #f1f5f9;
+  padding: 0.0625rem 0.375rem; font-family: ui-monospace, monospace;
+  font-size: 0.6875rem; color: #475569; /* v4 a11y — slate-600 */
+}
+.usage-chip {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  border-radius: 9999px; background: #eff6ff; padding: 0.125rem 0.5rem;
+  font-size: 0.6875rem; font-weight: 500; color: #2563eb;
+}
+.usage-chip:hover { background: #dbeafe; }
+.btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* table input cells — match production inputCls */
+.cell-input {
+  width: 100%; border: 1px solid #cbd5e1; border-radius: 0.25rem;
+  background: transparent; padding: 0.25rem 0.5rem;
+  font-size: 0.875rem; outline: none;
+}
+/* v4 — grid edit-table inputs bumped +1 (row text is text-base) */
+.grid-edit-table .cell-input { font-size: 1rem; }
+.cell-input:focus { box-shadow: 0 0 0 1px #6366f1; }
+.cell-input.cell-error { border-color: #ef4444; background: #fef2f2; color: #7f1d1d; }
+
+/* notice banners */
+.notice-ok  { display: flex; align-items: center; gap: 0.5rem; border-radius: 0.375rem; border: 1px solid #6ee7b7; background: #ecfdf5; color: #065f46; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+.notice-err { display: flex; align-items: center; gap: 0.5rem; border-radius: 0.375rem; border: 1px solid #fecaca; background: #fef2f2; color: #7f1d1d; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+.row-error-focus { outline: 2px solid #ef4444; outline-offset: -2px; animation: errFlash 0.4s ease-in-out 3; }
+@keyframes errFlash { 50% { background: #fee2e2; } }
+.notice-amber { border-radius: 0.375rem; border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; padding: 0.5rem 0.75rem; font-size: 0.875rem; }
+
+/* modal / drawer backdrops */
+.overlay-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.overlay-modal { background: #fff; border-radius: 0.5rem; box-shadow: 0 10px 30px rgba(0,0,0,.15); max-height: 90vh; overflow-y: auto; max-width: calc(100vw - 2rem); } /* v4 a11y — keep modals inside narrow viewports (WCAG 1.4.10) */
+.overlay-drawer-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 50; display: flex; justify-content: flex-end; }
+.overlay-drawer { background: #fff; height: 100vh; width: 100%; max-width: 42rem; box-shadow: -10px 0 30px rgba(0,0,0,.1); display: flex; flex-direction: column; overflow-y: auto; }
+
+/* TagInput chips */
+.tag-chip { display: inline-flex; align-items: center; gap: 0.25rem; border-radius: 0.375rem; background: #e2e8f0; padding: 0.125rem 0.5rem; font-size: 0.75rem; }
+.tag-chip button { color: #334155; font-weight: 700; } /* v4 a11y — slate-700 (was #64748b, 3.86:1 on chip bg) */
+.tag-input { display: flex; flex-wrap: wrap; gap: 0.375rem; border: 1px solid #cbd5e1; border-radius: 0.375rem; padding: 0.375rem; }
+.tag-input input { flex: 1; min-width: 8rem; border: 0; outline: 0; font-size: 0.875rem; background: transparent; }
+
+/* v5 — Combobox (searchable select) for the compact grid: grouped options,
+ *  two-line items, code+name search — replaces <datalist> which can't group. */
+.combo { position: relative; }
+.combo-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 40;
+  max-height: 15rem; overflow-y: auto;
+  background: #fff; border: 1px solid #cbd5e1; border-radius: 0.375rem;
+  box-shadow: 0 8px 24px rgba(15,23,42,.12);
+}
+.combo-pop-up { top: auto; bottom: calc(100% + 2px); }
+.combo-group {
+  position: sticky; top: 0; background: #f1f5f9; color: #475569;
+  padding: 0.25rem 0.5rem; font-size: 0.625rem; font-weight: 600;
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.combo-item {
+  display: flex; align-items: baseline; gap: 0.5rem;
+  padding: 0.375rem 0.5rem; font-size: 0.875rem; cursor: pointer;
+}
+.combo-item:hover, .combo-item.combo-hi { background: #eef2ff; }
+.combo-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-sub { margin-left: auto; flex-shrink: 0; font-size: 0.625rem; color: #64748b; }
+.combo-empty { padding: 0.5rem; font-size: 0.75rem; color: #64748b; }
+.combo-chips {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem;
+  border: 1px solid #cbd5e1; border-radius: 0.25rem; padding: 0.125rem 0.25rem;
+  min-height: 1.75rem;
+}
+.combo-chips:focus-within { box-shadow: 0 0 0 1px #6366f1; }
+.combo-chips input { flex: 1; min-width: 5rem; border: 0; outline: 0; font-size: 0.875rem; background: transparent; padding: 0.125rem; }
+.combo-disabled { opacity: 0.6; background: #f8fafc; }
+.combo-meta { font-size: 0.625rem; color: #64748b; line-height: 1.2; }
+
+/* grade-level checkbox chip (SubjectModal) */
+.grade-chip { display: flex; cursor: pointer; align-items: center; gap: 0.25rem; border-radius: 0.375rem; border: 1px solid #cbd5e1; padding: 0.25rem 0.5rem; font-size: 0.75rem; color: #64748b; }
+.grade-chip input { display: none; }
+.grade-chip.on { border-color: #6366f1; background: rgba(99,102,241,.1); font-weight: 500; color: #0f172a; }
+
+/* ══════ Studio Workspace shell ══════ */
+.nav-group-label {
+  padding: 0 0.75rem; font-size: 11px; font-weight: 600;
+  letter-spacing: 0.04em; text-transform: uppercase; color: #475569; /* v4 a11y — slate-600 (was #94a3b8, 2.56:1) */
+}
+.nav-item {
+  display: flex; align-items: center; gap: 0.5rem;
+  border-radius: 0.375rem; padding: 0.375rem 0.625rem;
+  font-size: 0.875rem; color: #334155; text-decoration: none;
+}
+.nav-item:hover { background: #f1f5f9; }
+.nav-item.nav-active { background: rgba(99,102,241,.1); color: #4f46e5; font-weight: 600; }
+#side-nav { transition: width .15s ease; }
+#side-nav.collapsed { width: 3rem; }
+#side-nav.collapsed .nav-label,
+#side-nav.collapsed .nav-group-label { display: none; }
+#side-nav.collapsed .nav-item { justify-content: center; }
+
+/* Lens view cards (department / grade-band pivot) */
+.lens-card { border: 1px solid #e2e8f0; border-radius: 0.5rem; background: #fff; }
+.lens-card .lens-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 0.75rem; border-bottom: 1px solid #f1f5f9; }
+.lens-bar { height: 0.375rem; border-radius: 9999px; background: #e2e8f0; overflow: hidden; }
+.lens-bar > i { display: block; height: 100%; background: #6366f1; }
+
+/* home section cards */
+.home-card { display: flex; flex-direction: column; gap: 0.25rem; border-radius: 0.5rem; border: 1px solid #e2e8f0; background: #fff; padding: 1rem; text-decoration: none; color: inherit; }
+.home-card:hover { border-color: #6366f1; box-shadow: 0 1px 4px rgba(99,102,241,.15); }
+
+/* v2.10 — home term-setup CTA: large primary button for "สร้างภาคเรียนใหม่ / โคลนเทอมเดิม" */
+.btn-cta {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  height: 2.75rem; padding: 0 1.5rem; border-radius: 0.5rem;
+  font-size: 0.9375rem; font-weight: 600;
+  background: #4f46e5; color: #fff; box-shadow: 0 2px 8px rgba(99,102,241,.35); /* v4 a11y — indigo-600 */
+}
+.btn-cta:hover { background: #4338ca; }
+.btn-cta:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* v4 a11y — skip link: visually hidden until focused (keyboard users) */
+.skip-link {
+  position: absolute; left: -9999px; top: 0.5rem; z-index: 100;
+  background: #4f46e5; color: #fff; padding: 0.5rem 0.75rem;
+  border-radius: 0 0 0.375rem 0.375rem; font-size: 0.875rem;
+}
+.skip-link:focus { left: 0.5rem; }
+
+/* v2.10 — highlight the bootstrap import panel after clean-slate term creation */
+.bootstrap-highlight { outline: 2px solid #6366f1; outline-offset: 2px; border-radius: 0.5rem; animation: bootFlash 1s ease-in-out 2; }
+@keyframes bootFlash { 50% { background: #eef2ff; } }
+
+.spin { display: inline-block; width: 1rem; height: 1rem; border: 2px solid #cbd5e1; border-top-color: #6366f1; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.hidden { display: none !important; }

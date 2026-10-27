@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kru Studio — ฐานข้อมูลโรงเรียน & ภาระงาน (Prototype)</title>
+<!-- Tailwind CDN — class names match the production app (components/ui + Tailwind) -->
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          primary:   { DEFAULT: '#6366f1', foreground: '#ffffff' },
+          kru:       { DEFAULT: '#6366f1', foreground: '#ffffff' },
+          muted:     { DEFAULT: '#f1f5f9', foreground: '#64748b' },
+          accent:    { DEFAULT: '#f1f5f9', foreground: '#0f172a' },
+          secondary: { DEFAULT: '#e2e8f0', foreground: '#0f172a' },
+          destructive: { DEFAULT: '#ef4444', foreground: '#ffffff' },
+          ring:      '#6366f1',
+          input:     '#cbd5e1',
+          card:      '#ffffff',
+          'card-foreground': '#0f172a',
+        },
+      },
+    },
+  };
+</script>
+<link rel="stylesheet" href="styles.css">
+<!-- SheetJS CDN — same library the production app uses for xlsx upload/template -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 antialiased">
+
+<!-- ══════════════ Studio Workspace shell ══════════════ -->
+<div class="flex h-screen flex-col">
+  <!-- skip link — keyboard users jump straight to main content (button + focus,
+       not an anchor: the app uses hash routing, so #main would trigger a route) -->
+  <button type="button" class="skip-link" onclick="document.getElementById('main').focus()">ข้ามเมนู ไปยังเนื้อหาหลัก</button>
+  <!-- Top Bar -->
+  <header class="flex h-12 shrink-0 items-center gap-2 border-b bg-white px-3">
+    <button id="btn-nav-toggle" class="btn-ghost" title="พับ/ขยายเมนู">☰</button>
+    <a href="#/" class="btn-ghost" title="กลับหน้าหลัก">← กลับหน้าหลัก</a>
+    <span class="text-sm font-semibold">Kru Studio</span>
+    <div class="ml-2 flex items-center gap-2">
+      <select id="sel-school" class="rounded-md border bg-transparent px-2 py-1.5 text-sm" aria-label="โรงเรียน"></select>
+      <select id="sel-year" class="rounded-md border bg-transparent px-2 py-1.5 text-sm" aria-label="ปีการศึกษา">
+        <option value="2570">ปี 2570</option>
+        <option value="2569" selected>ปี 2569</option>
+        <option value="2568">ปี 2568</option>
+        <option value="2567">ปี 2567</option>
+      </select>
+      <select id="sel-term" class="rounded-md border bg-transparent px-2 py-1.5 text-sm" aria-label="ภาคเรียน">
+        <option value="1" selected>เทอม 1</option>
+        <option value="2">เทอม 2</option>
+      </select>
+      <button id="btn-add-term" class="btn-ghost h-7 px-1.5 text-xs" title="เพิ่มปี/ภาคเรียนใหม่">＋ เพิ่มเทอม</button>
+      <span id="term-scope-hint" class="hidden text-[10px] text-muted-foreground">(ใช้กับภาระงาน/กิจกรรมเท่านั้น)</span>
+    </div>
+    <div id="top-actions" class="ml-auto flex items-center gap-2"></div>
+  </header>
+
+  <div class="flex flex-1 overflow-hidden">
+    <!-- Local Studio Navigation -->
+    <aside id="side-nav" class="w-56 shrink-0 overflow-y-auto border-r bg-white py-3">
+      <p class="nav-group-label">📂 ฐานข้อมูลโรงเรียน</p>
+      <nav class="mt-1 space-y-0.5 px-2">
+        <a data-nav="rooms" class="nav-item" href="#/rooms">🚪 <span class="nav-label">ทะเบียนห้องเรียน</span></a>
+        <a data-nav="subjects" class="nav-item" href="#/subjects">📖 <span class="nav-label">คลังวิชาเรียน</span></a>
+        <a data-nav="activities" class="nav-item" href="#/activities">🎯 <span class="nav-label">กิจกรรมพิเศษ &amp; คาบล็อก</span></a>
+      </nav>
+      <p class="nav-group-label mt-4">👥 จัดสรรบุคลากร &amp; ภาระงาน</p>
+      <nav class="mt-1 space-y-0.5 px-2">
+        <a data-nav="roster" class="nav-item" href="#/roster">👤 <span class="nav-label">ทะเบียนครู &amp; บทบาท</span></a>
+        <a data-nav="grid" class="nav-item" href="#/grid">▦ <span class="nav-label">ตารางภาระงานสอน</span></a>
+        <a data-nav="duty" class="nav-item" href="#/duty">📌 <span class="nav-label">ตารางครูเวร</span></a>
+        <a data-nav="history" class="nav-item" href="#/history">🕘 <span class="nav-label">ประวัติเวอร์ชัน</span></a>
+      </nav>
+    </aside>
+
+    <!-- Main content -->
+    <main id="main" class="flex-1 overflow-y-auto" tabindex="-1">
+      <!-- global error banner -->
+      <div id="staff-error" class="hidden m-4 items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+        ⚠ <span id="staff-error-text"></span>
+        <button id="staff-error-retry" class="ml-auto text-xs underline">ลองใหม่</button>
+      </div>
+      <section id="view-home" class="hidden p-6"></section>
+      <section id="view-roster" class="hidden p-4 space-y-3"></section>
+      <section id="view-grid" class="hidden p-4 space-y-4"></section>
+      <section id="view-history" class="hidden p-4 space-y-3"></section>
+      <section id="view-rooms" class="hidden p-4 space-y-4"></section>
+      <section id="view-subjects" class="hidden p-4 space-y-4"></section>
+      <section id="view-activities" class="hidden p-4 space-y-4"></section>
+      <section id="view-duty" class="hidden p-4 space-y-4"></section>
+    </main>
+  </div>
+</div>
+
+<!-- ══════════════ Overlay containers (JS renders into these) ══════════════ -->
+<div id="modal-root"></div>
+<div id="drawer-root"></div>
+
+<script src="mock-data.js"></script>
+<script src="mock-api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

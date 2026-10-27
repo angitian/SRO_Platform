@@ -1,5 +1,8 @@
 # Feature: ระบบเอกสารคำสั่ง (Official Documents)
 
+> ⚠️ **superseded:** เอกสารนี้กลายเป็น **distribution sub-module** ของ [govdoc-engine.md](govdoc-engine.md) (Phase I — GovDoc Engine)
+> ตารางเอกสาร/ไฟล์/ลายเซ็น ถูกรวมเข้ากับ GovDoc (`school_documents` เป็น master) — ส่วนที่เหลือของแผนนี้คือ distribution workflow: แท็กครู/read_receipts/download_tokens/substitutes
+
 > แผนย่อยของ [PLAN.md](../PLAN.md) Phase C
 
 ## 1. วัตถุประสงค์

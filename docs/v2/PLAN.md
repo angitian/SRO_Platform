@@ -3,6 +3,8 @@
 > **โฟลเดอร์ `docs/v2/` = ศูนย์กลางแผนเวอร์ชันถัดไป** (ธีม: **v3.0 — School Suite**)
 > เหตุผลแยกเวอร์ชันใหญ่: ฟีเจอร์ใหม่ (ตารางสอน/เอกสารคำสั่ง/โครงการ) จะแยกเป็น **KRU Suite** app อิสระ (free/paid) ที่อัปเกรดต่อระบบหลักได้ — เปลี่ยนโมเดลการใช้งานจาก "platform เดียว" เป็น "1 codebase, 2 modes"
 > รายละเอียด: [README.md](README.md) (ดัชนี+สถานะ) · [CHECKLIST.md](CHECKLIST.md) (กลุ่ม 3 กติกา) · [features/](features/) (แผนฟีเจอร์ย่อย)
+>
+> ⚠️ **v2.0 MVP (Close Beta) — ทำก่อนแผนนี้:** จาก user requirements เบื้องต้น ([sro-v2-gap-analysis.md](features/sro-v2-gap-analysis.md) — DRAFT มีรอบ 2 เพิ่มทีหลัง) — RBAC v2 (roles/program_type) + substitute_logs/grade_group/co-teaching + Smart Exam Multi-Format (OCR/Excel/paste) + PWA & Push + Personal Portal — **วางตำแหน่งโค้ดตามหลัก 3 ชั้น** (shared→`app/services/`, data→`app/models/`, โดเมน→`plugins/kru/`+`plugins/govdoc/`) ให้ v3.0 ต่อยอดได้ทันที · **เริ่มสร้าง: [PLAN_V2_MVP_BUILD.md](PLAN_V2_MVP_BUILD.md)** (Milestone M0–M11 + Timeline)
 
 ---
 
@@ -44,8 +46,18 @@
 | **โครงการครู/งบ** | [features/teacher-projects.md](features/teacher-projects.md) | models (teacher_projects) + approval workflow (teacher → school_admin) |
 | **KRU Suite dual-mode** | [features/suite-dual-mode.md](features/suite-dual-mode.md) | `APP_MODE` (standalone/platform), `SuiteContext`, entitlements (free/paid/package), portability (export/import bundle) |
 | **AI Teaching Assistant** | [features/ai-teaching-assistant.md](features/ai-teaching-assistant.md) | multi-agent 3 งานไหลต่อกัน (สื่อ→โครงงาน→คศ.4) — **โมเดล "ตัดจบทีละงาน + ส่งข้อมูลตั้งต้น (handoff)"**, master plan ของเทอมเป็นตัวตั้ง, คศ.4 ผลจาก score DB — ⚠️ **agent_core ยังไม่ต่อใช้งาน (API/service เป็น stub)** → wiring + DRAFT_PROFILES + benchmark gate |
-| **UX/UI v2 (Board)** | [features/ux-ui-v2.md](features/ux-ui-v2.md) | port `board_v2.html` → Kanban board + AI debate cards (sidebar context + canvas) |
+| **UX/UI v2 (Page Architecture + Board)** | [features/ux-ui-v2.md](features/ux-ui-v2.md) | **UX Master Spec:** หลักการ 6 ข้อ + Role landing + Page Inventory ~18 หน้า + Workflows 6 เส้น + **Domain-Page Separation** (แยกหน้าโดเมน แผน/ข้อสอบ/ผลสอบ/ผลการเรียนรู้ — ข้อมูลเดียว shared DB; ห้ามต่อยอด workspace 2,679 บรรทัด) + **Migration Path 3 เฟส** (หน้าแรก role-based + ระบบเดิม demote ไม่ลบทันที — dual-path) + Board จาก board_v2.html — ~9–10 wk |
+| **GovDoc Engine (สกัด/แปลงเอกสารราชการ)** | [features/govdoc-engine.md](features/govdoc-engine.md) | models (`document_templates`/`school_documents`/`teacher_duties`) + 3 engines (extraction anchors/thai locale/template hydration) + Web Smart Doc (Tiptap) + free tier (ไม่ auth) + สารบรรณ/ออกเลข + signed PDF + cross-app duties→timetable→วPA — **superset ของ official-documents (Phase C)** |
+| **เอกสารรายงานของครู** | [features/teacher-reports.md](features/teacher-reports.md) | Report Service (scope resolver + section builder + grade mapper) ทับ analytics เดิม + models (`grade_mappings`/`report_documents` — reuse `document_templates` ของ GovDoc) + เอกสาร 3 กลุ่ม: **A** ปพ.1/ปพ.5/รายงานผู้ปกครอง (เกรด deterministic ต่อโรงเรียน), **B** pack รายงานวิเคราะห์ (export docx/pdf/xlsx), **C** เอกสารราชการ/วPA/คศ.4 (ต่อ GovDoc Phase I + วPA Phase F) |
 | **งานใหม่แฝง (infra)** | ใน features/ | backend notifications, signed download token, suite auth |
+| --- **v2.0 MVP (ทำก่อน — จาก sro 2.01 เบื้องต้น)** --- | | |
+| **RBAC v2** | [sro-v2-gap-analysis.md](features/sro-v2-gap-analysis.md) §8 | roles ใหม่ (`mep_head`/`academic_head`/`director`) + `department` + `program_type` (regular/mep/ep) — migration + rbac.py + UI |
+| **Timetable v2 (co-teaching + substitute ledger)** | [timetable.md](features/timetable.md) §2–3 | `secondary_teacher_id` (MEP/EP ครูคู่) + `grade_group` (constraint masking) + `substitute_logs` + Ledger API |
+| **AI NL-to-Constraint Engine** | [timetable.md](features/timetable.md) §9 | เปลี่ยนภาษาคนเป็นกฎจัดตาราง — AI แค่ถอดความ (LLM→Strict JSON) → HITL การ์ด → OR-Tools CP-SAT คำนวณ 100% · taxonomy 6–8 กฎ (HARD/SOFT) · Input UX 2 โหมด + validation 3 ชั้น + Entity Resolution (backend resolve ไม่ให้ AI map) · Constraint Set (append/toggle/conflict 3 ชั้น/snapshot publish) · Infeasibility Explainer (MUS+LLM) · ต่อจาก Timetable Phase B — ประมาณการ ~9–15 wk |
+| **Academic Mission Control (ปฏิทินกิจกรรม/ส่งงาน + Pacing)** | [features/academic-mission-control.md](features/academic-mission-control.md) | 3 ชั้น non-destructive: ปฏิทินกิจกรรม (Layer 2) + งาน/เส้นตายจาก GovDoc/SmartDoc (Layer 3) ครอบทับตารางสอน (Layer 1 master ไม่แก้) · Rolling Horizon 7–14 วัน (APScheduler nightly — ตารางปรับรายวันตามกิจกรรม คาบไม่เปลี่ยนมาก) · Deficit Ledger + make-up 1-click (Common Free Windows deterministic) · Pacing/80% telemetry (จาก ปพ.5 entries — เตือนไม่บังคับ) — 5 ตารางใหม่ + 3 workers + Teacher Cockpit/Director Mission Control — **~7–11 wk** (ต่อจาก Timetable + GovDoc extraction) |
+| **Smart Exam Multi-Format** | [sro-v2-gap-analysis.md](features/sro-v2-gap-analysis.md) §2 | OCR รูปถ่าย (ตอนนี้ placeholder) + นำเข้าข้อสอบ Excel/CSV/raw paste + difficulty auto-tag + domain skills + Bookmarklet (❓รอรอบ 2) |
+| **PWA & Push + Personal Portal** | [sro-v2-gap-analysis.md](features/sro-v2-gap-analysis.md) §4–5 | Service Worker/VAPID push (ไม่มีเลย) + หน้า portal (ตารางวันนี้/สอนแทน/เวร/โครงการ) + dashboards MEP/Head/Director |
+| **งานใหม่แฝง (infra v2.0)** | ใน features/ | Celery decision (ปัจจุบันใช้ APScheduler) — ❓รอรอบ 2 |
 
 ### ของค้างจากแผนเดิม (ย้ายมาอยู่ `plans/` — ต้องปิดให้จบใน v3.0)
 
@@ -79,15 +91,20 @@
 | Phase | เนื้อหา | ขึ้นกับ | หมายเหตุ |
 |---|---|---|---|
 | **A. Suite Foundation** | mode layer (`APP_MODE`), `SuiteContext`, entitlements, suite auth, skeleton API | — | รากของ dual-mode ทั้งหมด |
-| **B. Timetable** | port solver/preflight/excel_parser → models → API → frontend grid → publish + auto-assign | A | ฟีเจอร์แรก (ต่อยอดจาก POC) |
-| **C. Official Documents** | models + file + signed download + notifications + substitute matching | B (substitute ใช้ timetable) | |
+| **B. Timetable** | port solver/preflight/excel_parser → models → API → frontend grid → publish + auto-assign | A | ฟีเจอร์แรก (ต่อยอดจาก POC) · **ต่อยอด (ระยะ 2): AI NL-to-Constraint Engine** (§9 — Input UX/validation + Constraint Set + Explainer MUS) ~9–15 wk · **Mission Control** (ปฏิทิน/rolling horizon/pacing — ดู academic-mission-control.md) ~7–11 wk |
+| **C. Official Documents** | models + file + signed download + notifications + substitute matching | B (substitute ใช้ timetable) | ⚠️ **ถูก GovDoc (Phase I) supersede** — C เหลือ distribution module (tags/read_receipts/download_tokens/substitutes) ผูกกับ `school_documents` |
 | **D. Teacher Projects** | models + approval workflow | A | |
 | **E. Portability + Deploy** | export/import bundle, standalone deployment, upgrade path | B–D | เปิดขาย suite ได้ |
 | **F. AI Teaching Assistant** | wiring → master plan + obec_allocator → ร่างแผน (batch/ทีละแผน) → สื่อ/โครงงาน (handoff) → คศ.4 (score DB) | A (ใช้ agent_core + LLM + OBEC ที่มี) | งานสร้างรายได้หลัก B2C; ดู features/ai-teaching-assistant.md |
 | **G. UX/UI v2 (Board)** | port board_v2.html: board layout + drag-drop + AI debate cards | หลัง B/C (ข้อมูลจริงพร้อม) | ต้องผ่าน ux-review ก่อน |
 | **H. ปิดของค้างแผนเดิม** | PDPA/curriculum/analytics ที่เหลือ | ขนาน A–G | ดู §3 ตารางค้าง |
+| **I. GovDoc Engine** | สกัด/แปลงเอกสารราชการไทย (round-trip .docx↔JSON↔Web Smart Doc) + สารบรรณ/ออกเลข + signed PDF + teacher_duties → timetable/วPA — ดู [features/govdoc-engine.md](features/govdoc-engine.md) | A (dual-mode), E (deploy); **supersede C** (official-documents กลายเป็น distribution sub-module); ผูก B/F | ฟีเจอร์ใหม่ — ใช้โครงสร้างเดียวกัน แยก app ได้แค่ url/UI (free tier ไม่ auth + Enterprise) |
+| **J. เอกสารรายงานของครู** | Report Service (scope resolver + section builder + grade mapper) + grade_mappings/report_documents + เอกสาร 3 กลุ่ม (ปพ.1/รายงานผู้ปกครอง, pack วิเคราะห์, ราชการ/วPA/คศ.4) — ดู [features/teacher-reports.md](features/teacher-reports.md) | I (reuse document_templates/hydration), F (วPA/คศ.4), A/E (dual-mode) | ต่อยอด analytics เดิม (score DB + exporters) — ไม่สร้าง GovDoc/วPA ซ้ำ |
+| **MVP. v2.0 MVP (Close Beta)** | ชุดงานจาก user requirements เบื้องต้น — RBAC v2 + Timetable v2 (co-teaching/ledger) + Smart Exam Multi-Format + PWA/Push/Personal Portal + BYOT Layer 0 (ทำ core ก่อน) — ดู [sro-v2-gap-analysis.md](features/sro-v2-gap-analysis.md) | **ทำก่อน A–J** (เร่งด่วนใช้งานจริง); placement ตามหลัก 3 ชั้นให้ A–J ต่อยอดได้ | ⚠️ **DRAFT — มีรอบ 2 ยืนยัน requirement หลังคุยงานจริง**; Celery/Bookmarklet/OCR scope ❓รอรอบ 2 |
 
-**Milestones:** A เสร็จ = รัน standalone skeleton ได้ · B เสร็จ = auto-assign ครู→ห้องทำงาน · C เสร็จ = เอกสารแจ้งเตือน+หาครูแทน · D เสร็จ = ครบ 3 ฟีเจอร์ · E เสร็จ = suite แยก deploy + upgrade ต่อระบบหลักได้ · F เสร็จ = master plan + ร่างแผนผ่าน HITL + handoff ระหว่างงาน + คศ.4 ผลจาก DB · G เสร็จ = board ใช้กับข้อมูลจริง
+**Milestones:** A เสร็จ = รัน standalone skeleton ได้ · B เสร็จ = auto-assign ครู→ห้องทำงาน · C เสร็จ = เอกสารแจ้งเตือน+หาครูแทน (distribution module ของ GovDoc) · D เสร็จ = ครบ 3 ฟีเจอร์ · E เสร็จ = suite แยก deploy + upgrade ต่อระบบหลักได้ · F เสร็จ = master plan + ร่างแผนผ่าน HITL + handoff ระหว่างงาน + คศ.4 ผลจาก DB · G เสร็จ = board ใช้กับข้อมูลจริง · **I เสร็จ = round-trip .docx↔JSON↔.docx + สารบรรณ archive ทำงาน + duties ไหลเข้า timetable** · **J เสร็จ = ปพ.1 เกรดตรงเกณฑ์ + pack วิเคราะห์ export ครบ format + เอกสารราชการ/วPA ประกอบจากข้อมูลระบบอัตโนมัติ** · **MVP เสร็จ = RBAC v2 + BYOT core + ปพ.5 render + timetable+ledger ทำงาน (ตามรอบ 2 ยืนยัน)**
+
+**Milestones:** A เสร็จ = รัน standalone skeleton ได้ · B เสร็จ = auto-assign ครู→ห้องทำงาน · C เสร็จ = เอกสารแจ้งเตือน+หาครูแทน (distribution module ของ GovDoc) · D เสร็จ = ครบ 3 ฟีเจอร์ · E เสร็จ = suite แยก deploy + upgrade ต่อระบบหลักได้ · F เสร็จ = master plan + ร่างแผนผ่าน HITL + handoff ระหว่างงาน + คศ.4 ผลจาก DB · G เสร็จ = board ใช้กับข้อมูลจริง · **I เสร็จ = round-trip .docx↔JSON↔.docx + สารบรรณ archive ทำงาน + duties ไหลเข้า timetable** · **J เสร็จ = ปพ.1 เกรดตรงเกณฑ์ + pack วิเคราะห์ export ครบ format + เอกสารราชการ/วPA ประกอบจากข้อมูลระบบอัตโนมัติ**
 
 ---
 
@@ -98,6 +115,7 @@
 3. **Docs เก่า/สถานะคลาดเคลื่อน** — อัปเดตสถานะใน [README.md](README.md) ทุกสิ้นเฟส (retro → update)
 4. **ขอบเขตบาน** — ทุกฟีเจอร์ต้องมี acceptance criteria ใน `features/*.md` ก่อนเริ่ม implement
 5. **AI debate ยังไม่พร้อม (stub)** — `agent_core` ไม่ถูกต่อ/ไม่เรียก LLM, `/debate/*` ไม่มี auth — งาน Phase F ต้องเริ่มที่ wiring + benchmark gate (ดู features/ai-teaching-assistant.md §2, §3.0, §3.5) ไม่งั้นประเมิน token cost ผิดทั้งเฟส
+6. **v2.0 MVP requirement ยังไม่ final** — sro 2.01 เป็นความต้องการเบื้องต้น (DRAFT) → ต้องรอบ 2 ยืนยันเป็นชุดก่อน implement; กัน scope บานด้วยการล็อกชุดงานต่อรอบ (ดู sro-v2-gap-analysis.md §11)
 
 ---
 

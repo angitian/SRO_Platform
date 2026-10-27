@@ -5,6 +5,8 @@
 ## 1. วัตถุประสงค์
 ให้ครูเสนอโครงการ (กิจกรรม/สื่อ/อบรม) พร้อมงบประมาณ → school_admin อนุมัติ → ตามเบิกจ่าย/สรุป ใช้ RBAC workflow 2 ชั้นที่มีอยู่แล้ว ไม่ต้องสร้างระบบสิทธิ์ใหม่
 
+> **v2.0 MVP (sro 2.01 มิติ 4 — Personal Portal):** ข้อมูลโครงการ/งบนี้เป็น 1 ใน 4 การ์ดของหน้า **Personal Portal** (ตารางวันนี้ · สอนแทน · เวร/กรรมการ · โครงการ/งบ) — ฟีเจอร์นี้ทำส่วน "โครงการ/งบ" ส่วน portal รวมข้อมูลมาจาก timetable + substitute_logs + teacher_projects (ดู [sro-v2-gap-analysis.md](sro-v2-gap-analysis.md) §5)
+
 ## 2. Data Model (ใหม่ใน `plugins/kru/models.py`)
 
 | ตาราง | คอลัมน์หลัก | FK |
