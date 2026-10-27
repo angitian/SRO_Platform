@@ -1,7 +1,9 @@
 """
 RBAC-specific dependencies for access control
 """
-from fastapi import Depends, HTTPException, status
+import uuid
+
+from fastapi import Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text
 from typing import Optional
@@ -241,3 +243,83 @@ async def require_director_readonly(
             403, "This dashboard requires director (read-only) access"
         )
     return current_user
+
+
+def require_feature(feature_key: str):
+    """Gate an endpoint on the Feature Permission Registry (ADR-0021).
+
+    Resolution: school override → global row → built-in default matrix.
+    School scope uses the SHARED resolver (app/services/school_context.py) so
+    manager accounts without a Teacher record get the same school_id the
+    endpoint uses (fallback → unique school-mode school) — otherwise
+    per-school feature overrides would silently miss them.
+    ``admin`` (superuser) always passes (mirrors the FE resolveAppAccess
+    bypass). Write endpoints must additionally depend on
+    ``require_write_access``.
+    """
+    from app.services import permission_service
+    from app.services.school_context import resolve_school_scope
+
+    async def feature_checker(
+        current_user: User = Depends(get_current_active_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        await _inject_user_context(db, current_user.id)
+        role = getattr(current_user, "role", "teacher")
+        school_id, _error = await resolve_school_scope(db, current_user.id, role)
+        allowed = await permission_service.resolve_feature(db, feature_key, role, school_id)
+        if not allowed:
+            raise HTTPException(
+                403,
+                f"ไม่มีสิทธิ์ใช้งานฟีเจอร์นี้สำหรับบทบาท '{role}' (feature: {feature_key})",
+            )
+        return current_user
+
+    return feature_checker
+
+
+async def require_school_scope(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+    school_id: Optional[str] = Query(None),
+) -> uuid.UUID:
+    """Shared school-scope dependency (ADR-0020/0021).
+
+    Resolution is delegated to ``resolve_school_scope``. Only ``admin``
+    (superuser) may pass an explicit ``?school_id=`` — it is validated
+    against the School table and ignored for every other role, so a
+    school-scoped account can never point itself at a different school.
+
+    A superuser does not need a Teacher profile: with no selection the
+    resolver falls back to its bound school / the unique enabled school;
+    with several enabled schools it must select one — surfaced here as a
+    400 "please select a school" rather than a profile-binding demand.
+    """
+    from app.services.school_context import (
+        get_request_school_id,
+        resolve_school_scope,
+    )
+
+    await _inject_user_context(db, current_user.id)
+    role = getattr(current_user, "role", "teacher")
+    # `school_id` arrives as a str/None when FastAPI resolves this as a
+    # dependency; when called directly (body-call resolvers) it may be the
+    # Query default object — fall back to the request-scoped value captured
+    # by get_current_user either way.
+    raw = school_id if isinstance(school_id, str) else get_request_school_id()
+    explicit = None
+    if role == "admin" and raw:
+        try:
+            explicit = uuid.UUID(raw)
+        except ValueError:
+            raise HTTPException(400, "school_id ไม่ถูกต้อง (ต้องเป็น UUID)")
+    resolved, error = await resolve_school_scope(
+        db, current_user.id, role, explicit_school_id=explicit
+    )
+    if resolved is None:
+        if role == "admin":
+            raise HTTPException(
+                400, error or "กรุณาเลือกโรงเรียน (school_id)"
+            )
+        raise HTTPException(403, error or "School context required.")
+    return resolved

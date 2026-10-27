@@ -228,6 +228,31 @@ async def create_academic_context(
         curriculum_standards=payload.curriculum_standards,
         language_of_instruction=payload.language_of_instruction or "Thai",
     )
+    # Subject catalog link (advisory): the card's วิชา name resolves against
+    # ทะเบียนวิชาเรียน — exact match links, an unknown name auto-creates a
+    # catalog row (badged auto_created for review).
+    try:
+        from plugins.kru._lesson_plan_metadata import (
+            normalize_subject_area_to_canonical,
+        )
+        from plugins.kru.subjects.service import (
+            get_or_create_subject,
+            normalize_catalog_grade,
+        )
+        subject, _ = await get_or_create_subject(
+            db, school.id, payload.name,
+            subject_area=normalize_subject_area_to_canonical(
+                str(payload.subject_area or "")
+            ),
+            grade_level=normalize_catalog_grade(
+                payload.grade_level,
+                getattr(payload.academic_level, "value", payload.academic_level),
+            ),
+        )
+        if subject is not None:
+            ctx.subject_id = subject.id
+    except Exception:
+        logging.exception("subject catalog link failed for context %s", payload.name)
     db.add(ctx)
     await db.commit()
     await db.refresh(ctx)
@@ -259,6 +284,7 @@ async def create_academic_context(
         "grade_level": ctx.grade_level,
         "semester": ctx.semester,
         "academic_year": ctx.academic_year,
+        "subject_id": str(ctx.subject_id) if ctx.subject_id else None,
         "project_id": str(ctx.project_id) if ctx.project_id else None,
         "created_at": ctx.created_at.isoformat() if ctx.created_at else None,
     }
@@ -409,6 +435,7 @@ async def get_academic_contexts(
             "academic_year": c.academic_year,
             "class_size": c.class_size,
             "language_of_instruction": c.language_of_instruction,
+            "subject_id": str(c.subject_id) if c.subject_id else None,
             "project_id": str(c.project_id) if c.project_id else None,
             "created_at": c.created_at.isoformat() if c.created_at else None,
             "lesson_plans_count": lp_count,

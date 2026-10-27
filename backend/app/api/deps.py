@@ -82,6 +82,13 @@ async def get_current_user(
     if user is None:
         raise credentials_exception
 
+    # Stash the raw `?school_id=` query value for this request — every
+    # authenticated endpoint goes through here, so school-scoped modules can
+    # honor an explicit admin school selection without each endpoint
+    # declaring the query param (see school_context.set_request_school_id).
+    from app.services.school_context import set_request_school_id
+    set_request_school_id(request.query_params.get("school_id"))
+
     return user
 
 

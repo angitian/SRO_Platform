@@ -24,8 +24,8 @@ from app.core.security import hash_password  # noqa: E402
 from app.models.user import User  # noqa: E402
 from plugins.kru.models import Classroom, School, Teacher  # noqa: E402
 
-ADMIN_PASSWORD = "Admin@2569!"
-SCHOOL_ADMIN_PASSWORD = "Admin@2569!"
+ADMIN_PASSWORD = os.environ.get("POSTGRES_ADMIN_PASSWORD") or "Admin@2569!"
+SCHOOL_ADMIN_PASSWORD = ADMIN_PASSWORD
 
 
 async def get_or_create_user(db, email, username, password, full_name, role, is_superuser=False):

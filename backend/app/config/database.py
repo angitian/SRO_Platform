@@ -187,9 +187,49 @@ async def create_tables():
 
         await asyncio.to_thread(_run_alembic_upgrade)
         logger.info("Database schema verified via Alembic (head)")
+        await _seed_admin_user()
     except Exception as e:
         logger.error(f"Failed to apply database schema: {e}")
         raise
+
+
+async def _seed_admin_user():
+    """Idempotent admin seed on PostgreSQL — mirrors scripts/seed-admin.sh.
+
+    The postgresql-init script defers when the ``users`` table does not exist
+    yet (fresh volume), and the manual seed-admin.sh is easy to forget, so a
+    fresh deployment can end up with no admin account at all. Seeding here —
+    after migrations have created the table — closes that gap. No-op when the
+    account (or any 'admin' username) already exists.
+    """
+    pw = settings.postgres_admin_password
+    if not pw:
+        logger.warning(
+            "POSTGRES_ADMIN_PASSWORD not set — admin seed skipped "
+            "(fresh deployments will have no admin account)"
+        )
+        return
+    if len(pw) < 12:
+        logger.warning("POSTGRES_ADMIN_PASSWORD < 12 chars — admin seed skipped")
+        return
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, email, username, password_hash, full_name, "
+                    "is_active, is_superuser, role, is_deleted, onboarding_completed, created_at) "
+                    "SELECT gen_random_uuid(), 'admin@sro.app', 'admin', "
+                    "crypt(:pw, gen_salt('bf', 12)), 'System Administrator', "
+                    "true, true, 'admin', false, true, NOW() "
+                    "WHERE NOT EXISTS (SELECT 1 FROM users "
+                    "WHERE email = 'admin@sro.app' OR username = 'admin')"
+                ),
+                {"pw": pw},
+            )
+        logger.info("Admin user seed checked (admin@sro.app)")
+    except Exception as exc:
+        logger.warning("Admin seed skipped: %s", exc)
 
 
 async def close_database():

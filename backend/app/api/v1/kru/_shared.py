@@ -5,7 +5,7 @@ import logging
 import uuid
 from typing import Tuple, Dict, Any, Optional
 from fastapi import HTTPException
-from sqlalchemy import select, and_, or_, cast, String
+from sqlalchemy import select, and_, or_, cast, func, String
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -282,6 +282,29 @@ def _unified_grade_to_academic(unified: int) -> Tuple[AcademicLevel, int]:
     return AcademicLevel.UPPER_SECONDARY, unified - 6
 
 
+async def _unambiguous_subject_id(db: AsyncSession, school_id, name) -> Optional[uuid.UUID]:
+    """Catalog subject id when ``name`` matches exactly ONE active row.
+
+    Classroom cards are room-centric — we never create catalog rows from a
+    room name and never guess between same-named subjects (ไม่เดา). Advisory:
+    any failure returns None.
+    """
+    try:
+        from plugins.kru.subjects.models import SchoolSubject
+        rows = (
+            await db.execute(
+                select(SchoolSubject.id).where(
+                    SchoolSubject.school_id == school_id,
+                    SchoolSubject.is_active == True,  # noqa: E712
+                    func.lower(SchoolSubject.name) == (name or "").strip().lower(),
+                )
+            )
+        ).scalars().all()
+        return rows[0] if len(rows) == 1 else None
+    except Exception:
+        return None
+
+
 async def _find_or_create_academic_context_for_classroom(
     db: AsyncSession,
     user: User,
@@ -318,6 +341,10 @@ async def _find_or_create_academic_context_for_classroom(
         # same context (they did on 2026-09-20 for classroom "2/1"). Prefer the
         # fully-initialized row (project_id set); otherwise the first match.
         existing = next((r for r in existing_rows if r.project_id), existing_rows[0])
+        if existing.subject_id is None:
+            existing.subject_id = await _unambiguous_subject_id(
+                db, school.id, classroom.name
+            )
         if len(existing_rows) > 1:
             logger.warning(
                 "[CLASSROOM→CTX] %d duplicate active contexts for classroom=%s — using ctx=%s (duplicates: %s)",
@@ -342,6 +369,9 @@ async def _find_or_create_academic_context_for_classroom(
         class_size=classroom.class_size,
         curriculum_standards=[],
         language_of_instruction="Thai",
+        # Classroom cards are room-centric — link only when the name is an
+        # unambiguous catalog subject (never auto-create room-named rows).
+        subject_id=await _unambiguous_subject_id(db, school.id, classroom.name),
     )
     db.add(ctx)
     try:

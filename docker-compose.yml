@@ -103,6 +103,10 @@ services:
       DATABASE_USER: ${POSTGRES_USER:-postgres}
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       DATABASE_NAME: ${POSTGRES_DB:-sro_app}
+      # Admin seed password for the boot-time admin seed in
+      # backend/app/config/database.py::_seed_admin_user — ensures fresh
+      # volumes get the canonical admin@sro.app account after migrations.
+      POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env.production}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env.production}
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       REDIS_HOST: redis
@@ -124,6 +128,10 @@ services:
       # for curriculum indicators/strands. Path matches DEFAULT_DB_PATH
       # (parents[3] of backend/plugins/kru/obec_db.py = /app).
       - ./obec/obec_curriculum.db:/app/obec/obec_curriculum.db:ro
+      # Ministry school directory (read-only) — used by
+      # plugins/kru/school_directory.py for the เพิ่มโรงเรียน autofill.
+      # Path matches DEFAULT_DB_PATH (parents[3] of school_directory.py = /app).
+      - ./powerbi/master_edu.db:/app/powerbi/master_edu.db:ro
     depends_on:
       postgresql:
         condition: service_healthy

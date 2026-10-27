@@ -31,12 +31,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_active_user, get_database_session
 from app.api.dependencies.rbac import (
     _inject_user_context,
+    require_feature,
     require_role,
+    require_school_scope,
     require_write_access,
 )
 from app.models.user import User
 from plugins.kru.models import (
     AcademicCalendarEvent,
+    Classroom,
     DailyScheduleInstance,
     Teacher,
     TeacherActionTask,
@@ -55,7 +58,6 @@ logger = logging.getLogger(__name__)
 
 _VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "director", "admin"]
 _MANAGE_ROLES = ["school_admin", "admin"]
-_PACING_ROLES = ["school_admin", "academic_head", "admin"]
 
 
 def _u(value) -> Optional[uuid.UUID]:
@@ -65,12 +67,26 @@ def _u(value) -> Optional[uuid.UUID]:
         return None
 
 
-async def _resolve_school(db: AsyncSession, user: User):
+async def _resolve_school_id(db: AsyncSession, user: User) -> uuid.UUID:
+    """Shared-scope resolver — ``admin`` may pass an explicit ``?school_id=``
+    and never needs a Teacher profile; school-scoped roles keep their bound
+    school."""
+    return await require_school_scope(
+        current_user=user,
+        db=db,
+        school_id=None,
+    )
+
+
+async def _self_teacher(db: AsyncSession, user: User) -> Teacher:
+    """The current user's Teacher row — used only by roles that self-scope
+    their own rows (``teacher`` / ``mep_head``). They are always bound via a
+    Teacher profile, so a missing one is a data error, never an admin path."""
     teacher = (
         await db.execute(select(Teacher).where(Teacher.user_id == user.id))
     ).scalar_one_or_none()
     if not teacher:
-        raise HTTPException(403, "No teacher profile linked — school context required.")
+        raise HTTPException(403, "No teacher profile linked — self-scope required.")
     return teacher
 
 
@@ -107,11 +123,11 @@ async def create_calendar_event(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     start = datetime.combine(date_cls.fromisoformat(payload.start_date), time.min, tzinfo=timezone.utc)
     end = datetime.combine(date_cls.fromisoformat(payload.end_date), time.max, tzinfo=timezone.utc)
     event = AcademicCalendarEvent(
-        school_id=teacher.school_id,
+        school_id=school_id,
         academic_year=payload.academic_year,
         term=payload.term,
         title=payload.title,
@@ -127,7 +143,7 @@ async def create_calendar_event(
     db.add(event)
     await db.flush()
     # Overlay immediately (affects materialized instances).
-    suppressed = await apply_event_overlay(db, teacher.school_id, event)
+    suppressed = await apply_event_overlay(db, school_id, event)
     # Phase 3 hook: notify teachers whose slots were suppressed (resolve
     # assigned_teacher_id → linked USER ids — notifications ref users.id).
     if suppressed:
@@ -151,7 +167,7 @@ async def create_calendar_event(
         ).scalars().all()
         from app.services import notification_service
         await notification_service.notify_event_overlay(
-            db, teacher.school_id, list(affected_users), event.title, suppressed
+            db, school_id, list(affected_users), event.title, suppressed
         )
     await db.commit()
     return {
@@ -170,9 +186,9 @@ async def list_calendar_events(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     query = select(AcademicCalendarEvent).where(
-        AcademicCalendarEvent.school_id == teacher.school_id,
+        AcademicCalendarEvent.school_id == school_id,
         AcademicCalendarEvent.is_active == True,  # noqa: E712
     )
     if from_date:
@@ -203,11 +219,11 @@ async def delete_calendar_event(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     event = (
         await db.execute(
             select(AcademicCalendarEvent).where(
-                AcademicCalendarEvent.school_id == teacher.school_id,
+                AcademicCalendarEvent.school_id == school_id,
                 AcademicCalendarEvent.id == _u(event_id),
                 AcademicCalendarEvent.is_active == True,  # noqa: E712
             )
@@ -229,11 +245,11 @@ async def generate_horizon(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     from datetime import timedelta
     start = date_cls.today()
     end = start + timedelta(days=days - 1)
-    result = await materialize_horizon(db, teacher.school_id, start, end)
+    result = await materialize_horizon(db, school_id, start, end)
     await db.commit()
     return result
 
@@ -249,20 +265,21 @@ async def daily_schedule(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     day_start = datetime.combine(date, time.min, tzinfo=timezone.utc)
     day_end = datetime.combine(date, time.max, tzinfo=timezone.utc)
     query = select(DailyScheduleInstance).where(
-        DailyScheduleInstance.school_id == teacher.school_id,
+        DailyScheduleInstance.school_id == school_id,
         DailyScheduleInstance.calendar_date >= day_start,
         DailyScheduleInstance.calendar_date <= day_end,
     )
     # Teacher/mep_head auto-scope: only their own slots (Personal Portal).
     role = getattr(current_user, "role", "teacher")
     if role in ("teacher", "mep_head"):
+        me = await _self_teacher(db, current_user)
         query = query.where(
-            (DailyScheduleInstance.assigned_teacher_id == teacher.id)
-            | (DailyScheduleInstance.actual_teacher_id == teacher.id)
+            (DailyScheduleInstance.assigned_teacher_id == me.id)
+            | (DailyScheduleInstance.actual_teacher_id == me.id)
         )
     elif teacher_id:
         query = query.where(
@@ -272,15 +289,38 @@ async def daily_schedule(
     if class_id:
         query = query.where(DailyScheduleInstance.class_id == _u(class_id))
     rows = (await db.execute(query.order_by(DailyScheduleInstance.slot_index))).scalars().all()
+
+    # Enrich with classroom + teacher display names (mirrors timetable
+    # entries_view join — the cockpit timeline renders these directly).
+    class_ids = {r.class_id for r in rows}
+    teacher_ids = {r.assigned_teacher_id for r in rows}
+    teacher_ids |= {r.actual_teacher_id for r in rows if r.actual_teacher_id}
+    classrooms: dict = {}
+    teachers: dict = {}
+    if class_ids:
+        class_rows = (
+            await db.execute(select(Classroom).where(Classroom.id.in_(class_ids)))
+        ).scalars().all()
+        classrooms = {c.id: c.name for c in class_rows}
+    if teacher_ids:
+        teacher_rows = (
+            await db.execute(select(Teacher).where(Teacher.id.in_(teacher_ids)))
+        ).scalars().all()
+        teachers = {t.id: t.full_name for t in teacher_rows}
+
     return [
         {
             "id": str(i.id),
             "date": i.calendar_date.date().isoformat(),
             "period": i.slot_index,
             "class_id": str(i.class_id),
+            "classroom_name": classrooms.get(i.class_id, ""),
             "subject_id": i.subject_id,
+            "room_id": i.room_id,
             "assigned_teacher_id": str(i.assigned_teacher_id),
+            "assigned_teacher_name": teachers.get(i.assigned_teacher_id, ""),
             "actual_teacher_id": str(i.actual_teacher_id) if i.actual_teacher_id else None,
+            "actual_teacher_name": teachers.get(i.actual_teacher_id, "") if i.actual_teacher_id else None,
             "operational_status": i.operational_status,
             "attendance_checked": bool(i.attendance_checked),
         }
@@ -297,14 +337,15 @@ async def list_tasks(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     role = getattr(current_user, "role", "teacher")
     query = select(TeacherActionTask).where(
-        TeacherActionTask.school_id == teacher.school_id,
+        TeacherActionTask.school_id == school_id,
         TeacherActionTask.is_active == True,  # noqa: E712
     )
     if role in ("teacher", "mep_head"):
-        query = query.where(TeacherActionTask.teacher_id == teacher.id)
+        me = await _self_teacher(db, current_user)
+        query = query.where(TeacherActionTask.teacher_id == me.id)
     if not include_completed:
         query = query.where(TeacherActionTask.is_completed == False)  # noqa: E712
     rows = (await db.execute(query.order_by(TeacherActionTask.due_datetime))).scalars().all()
@@ -329,11 +370,11 @@ async def complete_task(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     task = (
         await db.execute(
             select(TeacherActionTask).where(
-                TeacherActionTask.school_id == teacher.school_id,
+                TeacherActionTask.school_id == school_id,
                 TeacherActionTask.id == _u(task_id),
                 TeacherActionTask.is_active == True,  # noqa: E712
             )
@@ -341,29 +382,31 @@ async def complete_task(
     ).scalar_one_or_none()
     if not task:
         raise HTTPException(404, "Task not found")
-    if getattr(current_user, "role", "teacher") in ("teacher", "mep_head") \
-            and str(task.teacher_id) != str(teacher.id):
-        raise HTTPException(403, "Not your task")
+    if getattr(current_user, "role", "teacher") in ("teacher", "mep_head"):
+        me = await _self_teacher(db, current_user)
+        if str(task.teacher_id) != str(me.id):
+            raise HTTPException(403, "Not your task")
     task.is_completed = True
     task.completed_at = datetime.now(timezone.utc)
     await db.commit()
     return {"id": str(task.id), "is_completed": True}
 
 
-# ── pacing telemetry (RBAC v2: academic_head + school_admin) ─────────────────
+# ── pacing telemetry (RBAC v2: academic_head + school_admin; gated by the
+#    Feature Permission Registry "pacing" — ADR-0021) ─────────────────────────
 
 @router.get("/calendar/pacing")
 async def pacing_telemetry(
     academic_year: str = Query(...),
     term: str = Query(...),
-    current_user: User = Depends(require_role(_PACING_ROLES)),
+    current_user: User = Depends(require_feature("pacing")),
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
-    await refresh_pacing(db, teacher.school_id, academic_year, term)
+    school_id = await _resolve_school_id(db, current_user)
+    await refresh_pacing(db, school_id, academic_year, term)
     await db.commit()
-    radar = await risk_radar(db, teacher.school_id, academic_year, term)
+    radar = await risk_radar(db, school_id, academic_year, term)
     return {"academic_year": academic_year, "term": term, "risk_radar": radar}
 
 
@@ -376,8 +419,8 @@ async def makeup_suggest(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
-    suggestions = await suggest_makeup(db, teacher.school_id, horizon_days=horizon_days)
+    school_id = await _resolve_school_id(db, current_user)
+    suggestions = await suggest_makeup(db, school_id, horizon_days=horizon_days)
     return MakeupSuggestResponse(suggestions=suggestions)
 
 
@@ -388,10 +431,10 @@ async def makeup_confirm(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     try:
         result = await confirm_makeup(
-            db, teacher.school_id, payload.lost_period_id,
+            db, school_id, payload.lost_period_id,
             date_cls.fromisoformat(payload.make_up_date), payload.make_up_slot_index,
         )
     except ValueError as exc:
@@ -416,9 +459,9 @@ async def smartdoc_sync(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     result = await sync_document_events_and_tasks(
-        db, teacher.school_id, payload.smartdoc_id,
+        db, school_id, payload.smartdoc_id,
         payload.doc_number, payload.doc_title, payload.extracted_data,
     )
     await db.commit()

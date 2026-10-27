@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     database_user: str = "postgres"
     database_password: Optional[str] = None
     database_name: str = "sro_app"
+
+    # Admin seed password (env: POSTGRES_ADMIN_PASSWORD) — used by the
+    # boot-time admin seed on PostgreSQL so fresh volumes always have the
+    # canonical admin@sro.app account; leave unset to skip seeding.
+    postgres_admin_password: Optional[str] = None
     
     # Database Pool Settings
     db_pool_size: int = 10

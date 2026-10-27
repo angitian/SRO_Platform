@@ -18,7 +18,13 @@ DB_PATH = os.environ.get("OBEC_DB_PATH", str(DEFAULT_DB_PATH))
 
 @contextmanager
 def _get_conn(db_path: str):
-    conn = sqlite3.connect(db_path, check_same_thread=False)
+    # Read-only immutable open: the production/test image bind-mounts this file
+    # with :ro and the DB runs WAL mode, so a default read-write connect fails
+    # at query time with "attempt to write a readonly database" (SQLite tries to
+    # create -shm/-wal). Writers use their own connections — every _get_conn
+    # caller below is SELECT-only.
+    uri = f"file:{Path(db_path).as_posix()}?mode=ro&immutable=1"
+    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
         yield conn

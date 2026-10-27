@@ -20,17 +20,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_database_session
-from app.api.dependencies.rbac import _inject_user_context, require_role
+from app.api.dependencies.rbac import (
+    _inject_user_context,
+    require_feature,
+    require_role,
+    require_school_scope,
+)
 from app.models.user import User
 from plugins.govdoc.extraction import extract_govdoc
 from plugins.govdoc.models import SchoolDocument
-from plugins.kru.models import Teacher
 from plugins.kru.mission_control.smartdoc_connector import sync_document_events_and_tasks
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_VIEW_ROLES = ["teacher", "school_admin", "academic_head", "mep_head", "admin"]
+# View ops (list/get documents) are gated by the Feature Permission Registry
+# "govdoc" (ADR-0021); extract/confirm/sign keep the stricter manage gate.
 _MANAGE_ROLES = ["school_admin", "admin"]
 
 
@@ -41,13 +46,15 @@ def _u(value) -> Optional[uuid.UUID]:
         return None
 
 
-async def _resolve_school(db: AsyncSession, user: User):
-    teacher = (
-        await db.execute(select(Teacher).where(Teacher.user_id == user.id))
-    ).scalar_one_or_none()
-    if not teacher:
-        raise HTTPException(403, "No teacher profile linked — school context required.")
-    return teacher
+async def _resolve_school_id(db: AsyncSession, user: User) -> uuid.UUID:
+    """Shared-scope resolver — ``admin`` may pass an explicit ``?school_id=``
+    and never needs a Teacher profile; school-scoped roles keep their bound
+    school."""
+    return await require_school_scope(
+        current_user=user,
+        db=db,
+        school_id=None,
+    )
 
 
 def _doc_to_dict(d: SchoolDocument) -> dict:
@@ -74,7 +81,7 @@ async def extract_document(
     if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(400, "Only .docx files are supported in this round")
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
 
     content = await file.read()
     if len(content) > 10 * 1024 * 1024:
@@ -91,7 +98,7 @@ async def extract_document(
     extraction = extract_govdoc(raw_text)
     header = extraction.get("header", {})
     doc = SchoolDocument(
-        school_id=teacher.school_id,
+        school_id=school_id,
         doc_number=header.get("doc_number"),
         title=header.get("title") or file.filename,
         status="draft",
@@ -115,13 +122,13 @@ async def extract_document(
 @router.get("/govdoc/documents")
 async def list_documents(
     status_filter: Optional[str] = None,
-    current_user: User = Depends(require_role(_VIEW_ROLES)),
+    current_user: User = Depends(require_feature("govdoc")),
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     query = select(SchoolDocument).where(
-        SchoolDocument.school_id == teacher.school_id,
+        SchoolDocument.school_id == school_id,
         SchoolDocument.is_active == True,  # noqa: E712
     )
     if status_filter:
@@ -133,15 +140,15 @@ async def list_documents(
 @router.get("/govdoc/documents/{doc_id}")
 async def get_document(
     doc_id: str,
-    current_user: User = Depends(require_role(_VIEW_ROLES)),
+    current_user: User = Depends(require_feature("govdoc")),
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     doc = (
         await db.execute(
             select(SchoolDocument).where(
-                SchoolDocument.school_id == teacher.school_id,
+                SchoolDocument.school_id == school_id,
                 SchoolDocument.id == _u(doc_id),
                 SchoolDocument.is_active == True,  # noqa: E712
             )
@@ -166,11 +173,11 @@ async def confirm_document(
     """Accept the extraction (with optional HITL edits) → SmartDoc connector
     → academic_calendar_events + teacher_action_tasks (dedupe by smartdoc_id)."""
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     doc = (
         await db.execute(
             select(SchoolDocument).where(
-                SchoolDocument.school_id == teacher.school_id,
+                SchoolDocument.school_id == school_id,
                 SchoolDocument.id == _u(doc_id),
                 SchoolDocument.is_active == True,  # noqa: E712
             )
@@ -184,7 +191,7 @@ async def confirm_document(
     data = doc.extracted_data or {}
 
     result = await sync_document_events_and_tasks(
-        db, teacher.school_id, str(doc.id),
+        db, school_id, str(doc.id),
         doc.doc_number or "", doc.title, data,
     )
     doc.status = "pending_signature"
@@ -208,11 +215,11 @@ async def sign_document(
     db: AsyncSession = Depends(get_database_session),
 ):
     await _inject_user_context(db, current_user.id)
-    teacher = await _resolve_school(db, current_user)
+    school_id = await _resolve_school_id(db, current_user)
     doc = (
         await db.execute(
             select(SchoolDocument).where(
-                SchoolDocument.school_id == teacher.school_id,
+                SchoolDocument.school_id == school_id,
                 SchoolDocument.id == _u(doc_id),
                 SchoolDocument.is_active == True,  # noqa: E712
             )

@@ -15,6 +15,7 @@ from app.config.settings import settings
 
 from app.api.v1 import auth, users, projects, documents, user_plugins, extraction_runs
 from app.api.v1.kru import router as kru_router
+from app.api.v1.public_schedules import router as public_schedules_router
 
 from app.api.v1.admin import router as admin_router
 from app.api.v1.encryption import router as encryption_router
@@ -26,6 +27,7 @@ from app.api.v1.student_performances import router as student_performances_route
 from app.api.v1.teacher_consents import router as teacher_consents_router
 from app.api.v1.ai_narrative_dataset import router as ai_narrative_router
 from app.api.v1.notifications import router as notifications_router
+from app.api.v1.permissions import router as permissions_router
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ v1_router.include_router(student_performances_router, prefix="/student-performan
 v1_router.include_router(teacher_consents_router, prefix="/teacher-consents", tags=["teacher-consents"])
 v1_router.include_router(ai_narrative_router, prefix="/ai-narrative-dataset", tags=["ai-narrative-dataset"])
 v1_router.include_router(notifications_router)
+v1_router.include_router(permissions_router, prefix="/permissions", tags=["permissions"])
+v1_router.include_router(public_schedules_router, prefix="/public", tags=["public"])
 
 # Include v1 router in main API router
 api_router.include_router(v1_router)

@@ -52,6 +52,7 @@ class AdminSchoolItemWithStats(BaseModel):
     school_mode_enabled: bool
     teacher_count: int
     linked_user_count: int
+    admin_count: int
 
 
 class AdminTeacherItem(BaseModel):
@@ -151,6 +152,25 @@ async def list_schools_with_stats(
     else:
         counts = {}
 
+    # Admin count per school (users with role school_admin bound via Teacher).
+    admin_counts: Dict[Any, int] = {}
+    if schools:
+        admin_res = await db.execute(
+            select(
+                Teacher.school_id.label("sid"),
+                func.count(User.id).label("admin_count"),
+            )
+            .join(User, Teacher.user_id == User.id)
+            .where(
+                Teacher.school_id.in_([s.id for s in schools]),
+                User.role == "school_admin",
+                User.is_deleted == False,  # noqa: E712
+            )
+            .group_by(Teacher.school_id)
+        )
+        for row in admin_res:
+            admin_counts[row.sid] = int(row.admin_count or 0)
+
     return [
         AdminSchoolItemWithStats(
             id=str(s.id),
@@ -159,6 +179,7 @@ async def list_schools_with_stats(
             school_mode_enabled=s.school_mode_enabled,
             teacher_count=counts.get(s.id, {}).get("teacher_count", 0),
             linked_user_count=counts.get(s.id, {}).get("linked_user_count", 0),
+            admin_count=admin_counts.get(s.id, 0),
         )
         for s in schools
     ]
@@ -278,6 +299,28 @@ async def list_assignments(
     return items
 
 
+async def _create_teacher_for_user(
+    db: AsyncSession, user: User, school_id: UUID
+) -> Teacher:
+    """Build + add a Teacher row binding ``user`` to ``school_id``.
+
+    Add + flush only — the caller commits so the row can be bundled into a
+    larger transaction (e.g. creating a school admin creates the User and
+    Teacher in one commit).
+    """
+    name_parts = (user.full_name or user.username or "").strip().split(" ", 1)
+    teacher = Teacher(
+        school_id=school_id,
+        user_id=user.id,
+        first_name=name_parts[0] if name_parts else "",
+        last_name=name_parts[1] if len(name_parts) > 1 else "",
+        email=str(user.email),
+    )
+    db.add(teacher)
+    await db.flush()
+    return teacher
+
+
 @router.post("/teachers")
 async def link_user_to_school(
     body: LinkTeacherRequest,
@@ -353,15 +396,7 @@ async def link_user_to_school(
         }
 
     # Create new Teacher row from user identity.
-    name_parts = (user.full_name or user.username or "").strip().split(" ", 1)
-    new_teacher = Teacher(
-        school_id=school_uuid,
-        user_id=user_uuid,
-        first_name=name_parts[0] if name_parts else "",
-        last_name=name_parts[1] if len(name_parts) > 1 else "",
-        email=str(user.email),
-    )
-    db.add(new_teacher)
+    new_teacher = await _create_teacher_for_user(db, user, school_uuid)
     await db.commit()
     await db.refresh(new_teacher)
     return {

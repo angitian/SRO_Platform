@@ -299,6 +299,25 @@ def generate_password_reset_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def generate_temp_password(length: int = 12) -> str:
+    """Generate a temporary password satisfying the platform's strength rules.
+
+    Used when a super admin provisions an account (e.g. a school admin) — the
+    raw value is returned to the caller ONCE and never stored or logged; the
+    recipient must change it after first login.
+    """
+    import string
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(length))
+        if (
+            any(c.isupper() for c in pw)
+            and any(c.islower() for c in pw)
+            and any(c.isdigit() for c in pw)
+        ):
+            return pw
+
+
 def is_token_expired(sent_at: Optional[datetime], expiry_hours: int = 24) -> bool:
     """Check if a token has expired.
 
