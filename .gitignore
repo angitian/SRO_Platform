@@ -183,3 +183,14 @@ scripts/kill-port-8000.ps1
 
 
 scripts/verify_recreated.py
+
+# Windows NUL redirect artifacts (never commit)
+nul
+
+# Local login responses / solver scratch (never commit)
+backend/login_out.json
+/gen3.json
+/gen_resp.json
+_tmp_xlsx_dump.txt
+_tmp_xlsx_dump2.txt
+powerbi/output/_*.json
