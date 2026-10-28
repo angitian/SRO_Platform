@@ -7,6 +7,15 @@ export interface ActivityImportRow {
   band?: GradeBand | null;
   day?: number | null;
   periods?: number[] | null;
+  teacher?: string | null;        // ชื่อครูเดียว (backward-compat)
+  teacher_names?: string[];       // ครูหลายคน (คั่นจุลภาค) — resolve ฝั่ง backend
+}
+
+/** split ชื่อครูหลายคน — "ลลิล, สุรีรัตน์" → ["ลลิล","สุรีรัตน์"] */
+function splitTeacherNames(v: unknown): string[] {
+  const s = String(v ?? "").trim();
+  if (!s) return [];
+  return s.split(/[,،;、/]| และ /).map((x) => x.trim()).filter(Boolean);
 }
 
 const DAY_LABELS: Record<number, string> = {
@@ -18,6 +27,7 @@ const ACTIVITY_HEADER_ALIASES: Record<string, string[]> = {
   band: ["ช่วงชั้น", "ห้อง", "band", "grade"],
   day: ["วัน", "day"],
   periods: ["คาบ", "periods", "period"],
+  teacher: ["ครูผู้สอน", "ครู", "ชื่อครู", "teacher"],
 };
 
 const norm = (s: unknown) => String(s ?? "").trim().toLowerCase();
@@ -91,6 +101,8 @@ function rowFromCells(cells: string[]): ActivityImportRow | null {
     band: bandFromBandText(f[1]),
     day: dayFromLabel(f[2]),
     periods: periodsFromText(f[3]) || null,
+    teacher: f[4] || null,
+    teacher_names: splitTeacherNames(f[4]),
   };
 }
 
@@ -103,6 +115,8 @@ function rowFromMapped(cells: string[], idx: Record<string, number | undefined>)
     band: bandFromBandText(get("band")),
     day: dayFromLabel(get("day")),
     periods: periodsFromText(get("periods")) || null,
+    teacher: String(get("teacher") ?? "").trim() || null,
+    teacher_names: splitTeacherNames(get("teacher")),
   };
 }
 
@@ -144,13 +158,13 @@ export function parseActivityAoa(aoa: unknown[][]): ActivityImportRow[] {
   return out;
 }
 
-export const ACTIVITY_GRID_HEADERS = ["ชื่อกิจกรรม", "ช่วงชั้น", "วัน", "คาบ"] as const;
+export const ACTIVITY_GRID_HEADERS = ["ชื่อกิจกรรม", "ช่วงชั้น", "วัน", "คาบ", "ครูผู้สอน"] as const;
 
 /** AOA for the Excel template (header + example rows) — SheetJS writeFile. */
 export function activityTemplateAoa(): (string | number)[][] {
   return [
     [...ACTIVITY_GRID_HEADERS],
-    ["ลูกเสือ", "ป.4-6", "พุธ", "8"],
-    ["ชมรมวิทยาศาสตร์", "ม.1-3", "พฤหัส", "9-10"],
+    ["ลูกเสือ", "ป.4-6", "พุธ", "8", "ครูสมชาย ใจดี"],
+    ["ชมรมวิทยาศาสตร์", "ม.1-3", "พฤหัส", "9-10", ""],
   ];
 }

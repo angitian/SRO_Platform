@@ -188,19 +188,33 @@ export default function BootstrapImportModal({
         parts.push(`ภาระงาน: ${d.saved_assignments ?? 0} แถว${errsArr.length ? ` (ผิดพลาด ${errsArr.length})` : ""}`);
       }
       if (actRows?.length) {
-        let ok = 0;
+        let ok = 0; let dup = 0;
         for (const a of actRows) {
           try {
-            await kruApi.saveStaffActivity({
+            const raw = (a.teacher ?? "").trim();
+            const hit = raw
+              ? roster.find((t) =>
+                  (t.full_name ?? "").trim() === raw ||
+                  (t.teacher_code ?? "").trim().toLowerCase() === raw.toLowerCase())
+              : null;
+            const res = await kruApi.saveStaffActivity({
               academic_year: targetYear, term: targetTerm,
-              activity: { name: a.name, band: a.band ?? null, day: a.day ?? null, periods: a.periods ?? null },
+              activity: {
+                name: a.name, band: a.band ?? null, day: a.day ?? null, periods: a.periods ?? null,
+                ...(raw
+                  ? hit?.teacher_code
+                    ? { teacher_code: hit.teacher_code }
+                    : { teacher_name: raw }
+                  : {}),
+                ...(a.teacher_names?.length ? { teacher_names: a.teacher_names } : {}),
+              },
             });
-            ok++;
+            if (res?.data?.duplicate) dup++; else ok++;
           } catch (e: any) {
             errs.push(`กิจกรรม "${a.name}": ${e?.response?.data?.detail ?? "ผิดพลาด"}`);
           }
         }
-        parts.push(`กิจกรรม: ${ok} แถว`);
+        parts.push(`กิจกรรม: ${ok} แถว${dup ? ` (ข้ามซ้ำ ${dup})` : ""}`);
       }
       const validDuty = (dutyRows ?? []).filter((r) => !r._errs?.length && !r._dup);
       if (validDuty.length) {

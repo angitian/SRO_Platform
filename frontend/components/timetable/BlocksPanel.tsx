@@ -43,7 +43,7 @@ const SUBJECT_PRESETS = [
 
 const GRADE_GROUPS = Object.entries(GRADE_GROUP_LABELS).map(([v, l]) => ({ value: v, label: l }));
 
-export function BlocksPanel({ onNotice, onError, scheduleId, periodsPerDay = 8, peHotPeriods = [4, 5, 6], teacherFilter }: BlocksPanelProps) {
+export function BlocksPanel({ onNotice, onError, scheduleId, periodsPerDay = 8, peHotPeriods = [4, 5, 6], teacherFilter, year, semester }: BlocksPanelProps) {
   const [blocks, setBlocks] = useState<LessonBlock[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [teachers, setTeachers] = useState<TeacherOption[]>([]);
@@ -166,6 +166,17 @@ export function BlocksPanel({ onNotice, onError, scheduleId, periodsPerDay = 8, 
     }
   };
 
+  const clearAll = async () => {
+    if (!window.confirm("ล้างบล็อกตารางสอนทั้งหมดของปี/เทอมนี้? (ลบแล้วต้องนำเข้าหรือสร้างใหม่)")) return;
+    try {
+      const res = await kruApi.clearTimetableBlocks({ academic_year: year, semester });
+      onNotice(`เคลียร์ข้อมูลแล้ว ${res.data?.removed ?? 0} รายการ`);
+      await load();
+    } catch (e: any) {
+      onError(e?.response?.data?.detail ?? e?.message ?? "เคลียร์ข้อมูลไม่สำเร็จ");
+    }
+  };
+
   const teacherLabel = (t: TeacherOption) => (t.code ? `${t.code} · ${t.name}` : t.name);
   const teacherName = (id: string) => {
     const t = teachers.find((x) => x.id === id);
@@ -209,12 +220,20 @@ export function BlocksPanel({ onNotice, onError, scheduleId, periodsPerDay = 8, 
             หนึ่งบล็อก = วิชา+ครู+ห้อง ต่อสัปดาห์ (เช่น "คณิตศาสตร์ ม.1/1 4 คาบ/สัปดาห์") — ยังมี "นำเข้า Excel" ในโหมดตารางหลัก
           </p>
         </div>
-        <button
-          onClick={() => setShowForm((s) => !s)}
-          className="flex items-center gap-1.5 rounded-md bg-violet-600 px-3 py-1.5 text-base text-white hover:bg-violet-700"
-        >
-          <Plus className="h-4 w-4" /> สร้างบล็อก
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={clearAll}
+            className="flex items-center gap-1.5 rounded-md border border-red-200 px-3 py-1.5 text-base text-red-600 hover:bg-red-50"
+          >
+            <Trash2 className="h-4 w-4" /> เคลียร์ข้อมูล
+          </button>
+          <button
+            onClick={() => setShowForm((s) => !s)}
+            className="flex items-center gap-1.5 rounded-md bg-violet-600 px-3 py-1.5 text-base text-white hover:bg-violet-700"
+          >
+            <Plus className="h-4 w-4" /> สร้างบล็อก
+          </button>
+        </div>
       </div>
 
       {showForm && (

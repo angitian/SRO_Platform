@@ -371,6 +371,10 @@ class ActivityIn(BaseModel):
     day: Optional[int] = None                   # 1-7
     periods: Optional[List[int]] = None         # locked period numbers
     tags: Optional[List[str]] = None
+    teacher_id: Optional[str] = None            # resolved UUID wins
+    teacher_code: Optional[str] = None          # fallback: resolve by code
+    teacher_name: Optional[str] = None          # fallback: resolve by exact full name
+    teacher_names: Optional[List[str]] = None   # ครูหลายคนจากไฟล์นำเข้า (คั่นจุลภาค)
     is_active: bool = True
 
 
@@ -381,6 +385,11 @@ class ActivityRead(BaseModel):
     day: Optional[int] = None
     periods: Optional[List[int]] = None
     tags: Optional[List[str]] = None
+    teacher_id: Optional[str] = None
+    teacher_name: Optional[str] = None
+    teacher_code: Optional[str] = None
+    teacher_names: Optional[List[str]] = None   # รายชื่อครูทั้งหมด (แสดงครบ)
+    teacher_codes: Optional[List[Optional[str]]] = None  # รหัสครูเรียงตาม teacher_names (resolve เจอเท่านั้น)
     academic_year: Optional[str] = None
     term: Optional[str] = None
     is_active: bool = True

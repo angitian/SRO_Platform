@@ -106,9 +106,22 @@ export default function SubjectsView({ teachers }: { teachers: TeacherRosterItem
       <div className="flex items-center gap-2">
         <BookOpen className="h-5 w-5 text-primary" />
         <h2 className="text-lg font-semibold">คลังวิชาเรียน</h2>
-        <Button variant="kru" size="sm" className="ml-auto" onClick={() => setEditSubject(null)}>
-          <Plus className="mr-1 h-4 w-4" /> เพิ่มวิชาใหม่
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          <Input className="h-8 w-56 text-xs" placeholder="ค้นหาวิชา/รหัส/กลุ่มสาระ"
+            value={q} onChange={(e) => setQ(e.target.value)} />
+          <Button variant="outline" size="sm" className="text-destructive hover:text-destructive"
+            onClick={async () => {
+              if (!confirm(`ลบวิชาทั้งหมดในคลัง ${subjects.length} รายการ (soft-delete — กู้คืนไม่ได้จากหน้าจอ)?`)) return;
+              const res = await kruApi.clearSubjects();
+              alert(`เคลียร์วิชาแล้ว ${res.data?.removed ?? 0} รายการ`);
+              load();
+            }}>
+            <Trash2 className="mr-1 h-4 w-4" /> เคลียร์ข้อมูล
+          </Button>
+          <Button variant="kru" size="sm" onClick={() => setEditSubject(null)}>
+            <Plus className="mr-1 h-4 w-4" /> เพิ่มวิชาใหม่
+          </Button>
+        </div>
       </div>
 
       {/* filter bar — area pills + tag dropdown + group-by + search */}
@@ -150,8 +163,6 @@ export default function SubjectsView({ teachers }: { teachers: TeacherRosterItem
             )}
           </div>
         )}
-        <Input className="ml-auto h-7 w-56 text-xs" placeholder="ค้นหาวิชา/รหัส/กลุ่มสาระ"
-          value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
 
       {error && <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}

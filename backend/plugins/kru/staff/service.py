@@ -313,6 +313,24 @@ async def _upsert_teacher_by_fields(
                 )
             )
         ).scalar_one_or_none()
+    if not existing:
+        # normalized-name fallback — title/whitespace differences on re-upload
+        # must not spawn a second roster row. Only merge when unambiguous.
+        cands = (
+            await db.execute(
+                select(Teacher).where(
+                    Teacher.school_id == school_id,
+                    Teacher.is_active == True,  # noqa: E712
+                )
+            )
+        ).scalars().all()
+        matches = [
+            t for t in cands
+            if names_agree(file_person, t.first_name, t.last_name)
+            or names_agree(f"{t.first_name} {t.last_name or ''}", first_name, last_name)
+        ]
+        if len(matches) == 1:
+            existing = matches[0]
 
     # Disputed identifiers are never re-attached: a placeholder code stays off
     # every other teacher, a claimed email isn't stored on the new person.
@@ -2172,19 +2190,54 @@ async def list_activities(
     db: AsyncSession, school_id, academic_year: Optional[str] = None,
     term: Optional[str] = None,
 ) -> dict:
-    q = select(SchoolActivity).where(
-        SchoolActivity.school_id == school_id,
-        SchoolActivity.is_active.is_(True),
+    q = (
+        select(SchoolActivity)
+        .options(selectinload(SchoolActivity.teacher))
+        .where(
+            SchoolActivity.school_id == school_id,
+            SchoolActivity.is_active.is_(True),
+        )
     )
     if academic_year:
         q = q.where(SchoolActivity.academic_year == academic_year)
     if term:
         q = q.where(SchoolActivity.term == term)
-    rows = (await db.execute(q.order_by(SchoolActivity.day, SchoolActivity.name))).scalars().all()
+    rows = (await db.execute(
+        q.order_by(SchoolActivity.band.is_(None), SchoolActivity.band, SchoolActivity.day, SchoolActivity.name, SchoolActivity.created_at)
+    )).scalars().all()
+
+    # ครูทั้งโรงเรียนครั้งเดียว — resolve teacher_names ทุกคนเป็น teacher_codes
+    # (เฉพาะที่หาเจอแบบไม่กำกวม; หาไม่เจอ/ซ้ำ = null — ไม่ raise ตอนอ่าน)
+    school_teachers = (
+        await db.execute(
+            select(Teacher).where(
+                Teacher.school_id == school_id,
+                Teacher.is_active == True,  # noqa: E712
+            )
+        )
+    ).scalars().all()
+
+    def _resolve_code(name: str) -> Optional[str]:
+        n = re.sub(r"\s+", " ", name.strip())
+        if not n:
+            return None
+        exact = [t for t in school_teachers if f"{t.first_name} {t.last_name}".lower() == n.lower()]
+        if len(exact) == 1:
+            return exact[0].teacher_code
+        if len(exact) > 1:
+            return None  # ambiguous — ไม่เดา
+        matches = [t for t in school_teachers if names_agree(n, t.first_name, t.last_name)]
+        return matches[0].teacher_code if len(matches) == 1 else None
+
     items = [
         {
             "id": str(a.id), "name": a.name, "band": a.band, "day": a.day,
             "periods": a.periods, "tags": a.tags,
+            "teacher_id": str(a.teacher_id) if a.teacher_id else None,
+            "teacher_name": a.teacher.full_name if a.teacher else None,
+            "teacher_code": a.teacher.teacher_code if a.teacher else None,
+            "teacher_names": a.teacher_names,
+            "teacher_codes": [_resolve_code(n) for n in (a.teacher_names or [])] if a.teacher_names else None,
             "academic_year": a.academic_year, "term": a.term,
             "is_active": a.is_active,
         }
@@ -2193,9 +2246,108 @@ async def list_activities(
     return {"items": items, "total": len(items)}
 
 
+async def _resolve_activity_teacher_by_name(
+    db: AsyncSession, school_id, name: str
+) -> Optional[uuid.UUID]:
+    """Resolve ครูจากชื่อเดียว — exact → names_agree fallback."""
+    name = re.sub(r"\s+", " ", name.strip())
+    if not name:
+        return None
+    exact = (
+        await db.execute(
+            select(Teacher).where(
+                Teacher.school_id == school_id,
+                Teacher.is_active == True,  # noqa: E712
+                func.lower(Teacher.first_name + " " + Teacher.last_name) == name.lower(),
+            )
+        )
+    ).scalars().all()
+    if len(exact) == 1:
+        return exact[0].id
+    if len(exact) > 1:
+        raise ValueError(f"พบครูชื่อ '{name}' หลายคนในทะเบียน — ตรวจสอบ/รวมรายการซ้ำก่อน")
+    cands = (
+        await db.execute(
+            select(Teacher).where(
+                Teacher.school_id == school_id,
+                Teacher.is_active == True,  # noqa: E712
+            )
+        )
+    ).scalars().all()
+    matches = [c for c in cands if names_agree(name, c.first_name, c.last_name)]
+    if len(matches) == 1:
+        return matches[0].id
+    if len(matches) > 1:
+        raise ValueError(f"พบครูชื่อ '{name}' หลายคนในทะเบียน — ตรวจสอบ/รวมรายการซ้ำก่อน")
+    raise ValueError(f"ไม่พบครูชื่อ '{name}' ในโรงเรียนนี้")
+
+
+def _activity_teacher_candidates(act) -> list[str]:
+    """รายชื่อครูทั้งหมด — teacher_names list + split teacher_name ด้วย , ; 、 / และ"""
+    raw = list(getattr(act, "teacher_names", None) or [])
+    single = (getattr(act, "teacher_name", None) or "").strip()
+    if single:
+        raw.extend(re.split(r"[,،;、/]| และ ", single))
+    seen: dict[str, None] = {}
+    for n in raw:
+        n = n.strip()
+        if n:
+            seen[n] = None
+    return list(seen)
+
+
+async def _resolve_activity_teacher(
+    db: AsyncSession, school_id, act
+) -> tuple[Optional[uuid.UUID], list[str], list[str]]:
+    """ครูผู้สอน resolve: teacher_id → teacher_code → resolve ทีละชื่อ (หลายคนได้).
+    Returns (teacher_id, all_names, unresolved_names)."""
+    tid = getattr(act, "teacher_id", None)
+    if tid and str(tid).strip():
+        t = (
+            await db.execute(
+                select(Teacher).where(
+                    Teacher.id == uuid.UUID(str(tid)),
+                    Teacher.school_id == school_id,
+                    Teacher.is_active == True,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if t:
+            return t.id, [], []
+        raise ValueError("ไม่พบครูที่เลือกในโรงเรียนนี้")
+    code = (getattr(act, "teacher_code", None) or "").strip()
+    if code:
+        t = await find_teacher_by_code(db, school_id, code)
+        if t:
+            return t.id, [], []
+        raise ValueError(f"ไม่พบครูรหัส '{code}' ในโรงเรียนนี้")
+    names = _activity_teacher_candidates(act)
+    teacher_id: Optional[uuid.UUID] = None
+    unresolved: list[str] = []
+    for name in names:
+        try:
+            rid = await _resolve_activity_teacher_by_name(db, school_id, name)
+        except ValueError as exc:
+            if "หลายคน" in str(exc):
+                raise  # ambiguous — ไม่เดา ตาม PDPA
+            unresolved.append(name)
+            continue
+        if teacher_id is None:
+            teacher_id = rid
+    return teacher_id, names, unresolved
+
+
 async def save_activity(
     db: AsyncSession, school_id, academic_year: str, term: str, act,
 ) -> dict:
+    teacher_unresolved: list[str] = []
+    try:
+        teacher_id, all_names, teacher_unresolved = await _resolve_activity_teacher(
+            db, school_id, act
+        )
+    except ValueError:
+        raise  # ambiguous/เลือกผิด — ไม่เดา ตาม PDPA
+    teacher_names = all_names or None
     if act.id:
         a = (
             await db.execute(
@@ -2209,7 +2361,50 @@ async def save_activity(
             raise ValueError("ไม่พบกิจกรรม")
         for f in ("name", "band", "day", "periods", "tags", "is_active"):
             setattr(a, f, getattr(act, f, None))
+        a.teacher_id = teacher_id
+        if teacher_names is not None:
+            a.teacher_names = teacher_names
     else:
+        # dedup — re-uploading the same file must not create identical rows.
+        # Match on identity WITHOUT teacher first so a re-import can fill the
+        # teacher onto an existing empty row instead of inserting a new one.
+        # NOTE: `periods` is a JSON column — Postgres has no `json = json`
+        # operator, so it is filtered in Python below, not in the WHERE clause.
+        existing = (
+            await db.execute(
+                select(SchoolActivity).where(
+                    SchoolActivity.school_id == school_id,
+                    SchoolActivity.name == act.name,
+                    SchoolActivity.band == act.band,
+                    SchoolActivity.day == act.day,
+                    SchoolActivity.academic_year == academic_year,
+                    SchoolActivity.term == term,
+                    SchoolActivity.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+        existing = [e for e in existing if e.periods == act.periods]
+        if existing:
+            # exact same teacher (or both none) → pure duplicate
+            for e in existing:
+                if e.teacher_id == teacher_id:
+                    return {"ok": True, "id": str(e.id), "duplicate": True, "teacher_unresolved": teacher_unresolved}
+            # existing row has no teacher and the import carries one → fill it
+            for e in existing:
+                if e.teacher_id is None and teacher_id is not None:
+                    e.teacher_id = teacher_id
+                    if teacher_names is not None:
+                        e.teacher_names = teacher_names
+                    await db.commit()
+                    return {"ok": True, "id": str(e.id), "duplicate": True, "filled_teacher": True, "teacher_unresolved": teacher_unresolved}
+            # same slot but import carries teacher_names info → อัปเดตชื่อครูบนแถวแรก
+            if teacher_names is not None:
+                first = existing[0]
+                if not getattr(first, "teacher_names", None):
+                    first.teacher_names = teacher_names
+                    await db.commit()
+                    return {"ok": True, "id": str(first.id), "duplicate": True, "filled_teacher": True, "teacher_unresolved": teacher_unresolved}
+            # otherwise a genuinely distinct teacher on the same slot → new row
         a = SchoolActivity(
             school_id=school_id,
             name=act.name,
@@ -2217,12 +2412,14 @@ async def save_activity(
             day=act.day,
             periods=act.periods,
             tags=act.tags,
+            teacher_id=teacher_id,
+            teacher_names=teacher_names,
             academic_year=academic_year,
             term=term,
         )
         db.add(a)
     await db.commit()
-    return {"ok": True, "id": str(a.id)}
+    return {"ok": True, "id": str(a.id), "teacher_unresolved": teacher_unresolved}
 
 
 async def delete_activity(db: AsyncSession, school_id, activity_id: str) -> dict:
@@ -2240,3 +2437,132 @@ async def delete_activity(db: AsyncSession, school_id, activity_id: str) -> dict
     a.is_active = False
     await db.commit()
     return {"ok": True}
+
+
+async def dedupe_activities(db: AsyncSession, school_id, academic_year: str, term: str) -> dict:
+    """ล้างแถวซ้ำที่เกิดจากการอัปโหลดไฟล์ซ้ำก่อนมี dedup — soft-delete เท่านั้น.
+
+    Group key: (name, band, day, periods) — 1 สล็อตต่อช่วงชั้น/วัน/คาบ.
+    เก็บ 1 แถวต่อกลุ่ม (優先แถวที่มี teacher_id แล้วค่อย earliest created_at).
+    """
+    rows = (
+        await db.execute(
+            select(SchoolActivity).where(
+                SchoolActivity.school_id == school_id,
+                SchoolActivity.academic_year == academic_year,
+                SchoolActivity.term == term,
+                SchoolActivity.is_active.is_(True),
+            ).order_by(SchoolActivity.created_at)
+        )
+    ).scalars().all()
+    groups: dict[tuple, list[SchoolActivity]] = {}
+    for a in rows:
+        key = (a.name, a.band, a.day, tuple(a.periods or []))
+        groups.setdefault(key, []).append(a)
+    removed = 0
+    for key, members in groups.items():
+        if len(members) <= 1:
+            continue
+        keep = next((m for m in members if m.teacher_id is not None), members[0])
+        for m in members:
+            if m is not keep:
+                m.is_active = False
+                removed += 1
+    if removed:
+        await db.commit()
+    return {"removed": removed, "groups": sum(1 for m in groups.values() if len(m) > 1)}
+
+
+# ── เคลียร์ข้อมูลทั้งเทอม (soft-delete, ใช้อัปโหลดใหม่) ────────────────────────
+async def clear_activities(db: AsyncSession, school_id, academic_year: str, term: str) -> dict:
+    """Soft-delete กิจกรรมพิเศษ/คาบล็อกทั้งหมดของ (school, year, term)."""
+    rows = (
+        await db.execute(
+            select(SchoolActivity).where(
+                SchoolActivity.school_id == school_id,
+                SchoolActivity.academic_year == academic_year,
+                SchoolActivity.term == term,
+                SchoolActivity.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_active = False
+    if rows:
+        await db.commit()
+    return {"removed": len(rows)}
+
+
+async def clear_duties(db: AsyncSession, school_id, academic_year: str, term: str) -> dict:
+    """Soft-delete เวร/หน้าที่ทั้งหมดของ (school, year, term)."""
+    rows = (
+        await db.execute(
+            select(TeacherDuty).where(
+                TeacherDuty.school_id == school_id,
+                TeacherDuty.academic_year == academic_year,
+                TeacherDuty.term == term,
+                TeacherDuty.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_active = False
+    if rows:
+        await db.commit()
+    return {"removed": len(rows)}
+
+
+async def clear_rooms(db: AsyncSession, school_id, academic_year: str, semester: str) -> dict:
+    """Soft-delete ทะเบียนห้องเรียน (Classroom) ของ (school, year, semester)."""
+    rows = (
+        await db.execute(
+            select(Classroom).where(
+                Classroom.school_id == school_id,
+                Classroom.academic_year == academic_year,
+                Classroom.semester == semester,
+                Classroom.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_active = False
+    if rows:
+        await db.commit()
+    return {"removed": len(rows)}
+
+
+async def clear_assignments(db: AsyncSession, school_id, academic_year: str, term: str) -> dict:
+    """Soft-delete ภาระงาน/บทบาททั้งหมดของ (school, year, term) — ไม่สร้าง snapshot ใหม่."""
+    tas = (
+        await db.execute(
+            select(TeacherTermAssignment).where(
+                TeacherTermAssignment.school_id == school_id,
+                TeacherTermAssignment.academic_year == academic_year,
+                TeacherTermAssignment.term == term,
+                TeacherTermAssignment.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for ta in tas:
+        ta.is_active = False
+    if tas:
+        await db.commit()
+    return {"removed": len(tas)}
+
+
+async def clear_teachers(db: AsyncSession, school_id) -> dict:
+    """Soft-delete ครูทุกคนของโรงเรียน (master data — ไม่ผูกเทอม, อันตราย: เทอม/ตารางอ้างถึงจะไม่เจอครู)."""
+    from plugins.kru.models import Teacher as _T
+    rows = (
+        await db.execute(
+            select(_T).where(
+                _T.school_id == school_id,
+                _T.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_active = False
+    if rows:
+        await db.commit()
+    return {"removed": len(rows)}

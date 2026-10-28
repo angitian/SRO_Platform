@@ -5,7 +5,7 @@
 //   [ประวัติเทอม] term snapshots + clone entry points.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, BookOpen, ClipboardList, Copy, GitMerge, History, Loader2, Pencil, Plus, Search, ShieldCheck, Table2, UserRound } from "lucide-react";
+import { AlertTriangle, BookOpen, ClipboardList, Copy, GitMerge, History, Loader2, Pencil, Plus, Search, ShieldCheck, Table2, Trash2, UserRound } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { useAdminSchool } from "@/lib/context/admin-school-context";
 import { AdminSchoolGate, AdminSchoolSelector } from "@/components/admin/AdminSchoolSelector";
@@ -57,6 +57,7 @@ export default function StaffDirectoryContainer({
   const [roster, setRoster] = useState<TeacherRosterItem[]>([]);
   const [rosterLoading, setRosterLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [dupOnly, setDupOnly] = useState(false);
   const [terms, setTerms] = useState<TermSnapshot[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +155,45 @@ export default function StaffDirectoryContainer({
     loadWorkload();
   };
 
+  // ตัวกรองซ้ำ — จับกลุ่มครูที่ชื่อเหมือนกัน (ตัดคำนำหน้า/เว้นวรรค) หรือรหัสเหมือนกัน
+  const NAME_TITLES = [
+    "ว่าที่ ร.ต.อ.", "ว่าที่ ร.ต.ท.", "ว่าที่ ร.ต.ต.", "ว่าที่ ร.ต.",
+    "ร.ต.อ.", "ร.ต.ท.", "ร.ต.ต.", "ร.ต.", "ร.ท.", "ร.อ.",
+    "พ.ต.อ.", "พ.ต.ท.", "พ.ต.ต.", "พ.ท.", "พ.อ.",
+    "อาจารย์", "ดร.", "ผศ.", "รศ.", "ศ.",
+    "นางสาว", "นาย", "นาง", "เด็กชาย", "เด็กหญิง",
+    "ด.ช.", "ด.ญ.", "ด.ต.", "ส.ต.", "ด.อ.", "ครู", "อ.",
+    "mr.", "mrs.", "ms.", "miss", "prof.", "dr.", "mr", "mrs",
+  ];
+  const normName = (s: string | null | undefined) => {
+    let v = (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+    for (const t of NAME_TITLES) {
+      if (v.startsWith(t.toLowerCase())) {
+        const rest = v.slice(t.length).replace(/^[ .​]+/, "");
+        if (rest) { v = rest; break; }
+      }
+    }
+    return v.replace(/\s+/g, "");
+  };
+  const dupIds = useMemo(() => {
+    const byName = new Map<string, number>();
+    const byCode = new Map<string, number>();
+    for (const t of roster) {
+      const nk = normName(t.full_name || `${t.first_name ?? ""} ${t.last_name ?? ""}`);
+      if (nk) byName.set(nk, (byName.get(nk) ?? 0) + 1);
+      const ck = (t.teacher_code ?? "").trim().toLowerCase();
+      if (ck) byCode.set(ck, (byCode.get(ck) ?? 0) + 1);
+    }
+    const ids = new Set<string>();
+    for (const t of roster) {
+      const nk = normName(t.full_name || `${t.first_name ?? ""} ${t.last_name ?? ""}`);
+      const ck = (t.teacher_code ?? "").trim().toLowerCase();
+      if ((nk && (byName.get(nk) ?? 0) > 1) || (ck && (byCode.get(ck) ?? 0) > 1)) ids.add(t.id);
+    }
+    return ids;
+  }, [roster]);
+  const visibleRoster = dupOnly ? roster.filter((t) => dupIds.has(t.id)) : roster;
+
   /** classroom names known in this term → TagInput quick-add suggestions */
   const classroomSuggestions = useMemo(() => {
     const names = new Set<string>();
@@ -245,6 +285,20 @@ export default function StaffDirectoryContainer({
           <Button variant="outline" size="sm" onClick={() => setCloneModalOpen(true)}>
             <Copy className="mr-1.5 h-4 w-4" /> โคลนเทอม
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-destructive hover:text-destructive"
+            title="ปิดใช้งานครูทุกคน (soft-delete) — ภาระงาน/เวร/ตารางที่อ้างถึงจะไม่เจอครู"
+            onClick={async () => {
+              if (!confirm("ลบครูทุกคนในทะเบียน (soft-delete)?\n\n⚠️ ภาระงานสอน/เวร/ตารางที่อ้างถึงครูจะไม่แสดงครูอีก — ควรอัปโหลดทะเบียนใหม่หลังเคลียร์")) return;
+              const res = await kruApi.clearStaffTeachers();
+              alert(`เคลียร์ครูแล้ว ${res.data?.removed ?? 0} คน`);
+              refreshAll();
+            }}
+          >
+            <Trash2 className="mr-1.5 h-4 w-4" /> เคลียร์ข้อมูล
+          </Button>
           <Button variant="kru" size="sm" onClick={openAddTeacher}>
             <Plus className="mr-1.5 h-4 w-4" /> เพิ่มครู
           </Button>
@@ -322,7 +376,15 @@ export default function StaffDirectoryContainer({
                 onChange={(e) => onSearch(e.target.value)}
               />
             </div>
-            <Badge variant="secondary">{roster.length} คน</Badge>
+            <Badge variant="secondary">{visibleRoster.length} คน</Badge>
+            <Button
+              variant={dupOnly ? "default" : "outline"}
+              size="sm"
+              onClick={() => setDupOnly((v) => !v)}
+              title="แสดงเฉพาะครูที่ชื่อหรือรหัสซ้ำกัน"
+            >
+              กรองรายการซ้ำ{dupOnly ? ` (${dupIds.size})` : ""}
+            </Button>
             <div className="ml-auto flex items-center gap-2">
               {selectedIds.length >= 2 && (
                 <Button variant="destructive" size="sm" onClick={() => setMergeModalOpen(true)}>
@@ -344,8 +406,8 @@ export default function StaffDirectoryContainer({
                     <input
                       type="checkbox"
                       className="accent-indigo-600"
-                      checked={selectedIds.length > 0 && selectedIds.length === roster.length}
-                      onChange={(e) => setSelectedIds(e.target.checked ? roster.map((t) => t.id) : [])}
+                      checked={selectedIds.length > 0 && selectedIds.length === visibleRoster.length}
+                      onChange={(e) => setSelectedIds(e.target.checked ? visibleRoster.map((t) => t.id) : [])}
                     />
                   </th>
                   <th className="px-3 py-2 font-medium">รหัสครู</th>
@@ -367,15 +429,17 @@ export default function StaffDirectoryContainer({
                     </td>
                   </tr>
                 )}
-                {!rosterLoading && roster.length === 0 && (
+                {!rosterLoading && visibleRoster.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-3 py-8 text-center text-muted-foreground">
-                      ยังไม่มีครูในทะเบียน — ไปที่ [ตารางภาระงาน] เพื่อวางข้อมูล หรือกด [เพิ่มครู]
+                      {dupOnly
+                        ? "ไม่พบรายการซ้ำ — ชื่อ/รหัสครูทั้งหมดเป็นคนเดียวต่อรายการ"
+                        : "ยังไม่มีครูในทะเบียน — ไปที่ [ตารางภาระงาน] เพื่อวางข้อมูล หรือกด [เพิ่มครู]"}
                     </td>
                   </tr>
                 )}
                 {!rosterLoading &&
-                  roster.map((t) => (
+                  visibleRoster.map((t) => (
                     <tr key={t.id} className="border-b last:border-0">
                       <td className="px-2 py-2 text-center">
                         <input

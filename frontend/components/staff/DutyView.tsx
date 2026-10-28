@@ -48,6 +48,17 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
 
   useEffect(() => { load(); }, [load]);
 
+  const clearAll = async () => {
+    if (!confirm("ล้างข้อมูลเวร/หน้าที่ทั้งหมดของปี/เทอมนี้? (ลบแล้วต้องอัปโหลดใหม่)")) return;
+    setError(null);
+    try {
+      await kruApi.clearStaffDuties({ academic_year: academicYear, term });
+      load();
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? "เคลียร์ข้อมูลไม่สำเร็จ");
+    }
+  };
+
   const add = async () => {
     if (!form.teacher_name.trim() || !form.location.trim()) return;
     try {
@@ -86,9 +97,17 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
           <h2 className="text-lg font-semibold">ตารางครูเวร</h2>
           <p className="text-xs text-muted-foreground">ปี {academicYear} · เทอม {term} — เวรยาม/เวรประจำวันของครูทั้งโรงเรียน</p>
         </div>
-        <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-          <RefreshCw className={loading ? "mr-1.5 h-4 w-4 animate-spin" : "mr-1.5 h-4 w-4"} /> รีเฟรช
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={loading ? "mr-1.5 h-4 w-4 animate-spin" : "mr-1.5 h-4 w-4"} /> รีเฟรช
+          </Button>
+          <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={clearAll}>
+            <Trash2 className="mr-1.5 h-4 w-4" /> เคลียร์ข้อมูล
+          </Button>
+          <Button variant="kru" size="sm" onClick={add}>
+            <Plus className="mr-1.5 h-4 w-4" /> เพิ่มเวร
+          </Button>
+        </div>
       </div>
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>}
@@ -127,9 +146,6 @@ export default function DutyView({ academicYear, term, teachers = [] }: { academ
           value={form.time_slot}
           onChange={(e) => setForm({ ...form, time_slot: e.target.value })}
         />
-        <Button variant="kru" size="sm" onClick={add}>
-          <Plus className="mr-1.5 h-4 w-4" /> เพิ่มเวร
-        </Button>
       </div>
 
       {loading ? (

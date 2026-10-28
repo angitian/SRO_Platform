@@ -412,6 +412,33 @@ async def save_staff_activity(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/staff/activities/dedupe")
+async def dedupe_staff_activities(
+    academic_year: str = Query(..., description='ปีการศึกษา'),
+    term: str = Query(..., description='เทอม "1"/"2"'),
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ล้างแถวซ้ำที่เกิดจากการอัปโหลดซ้ำ — soft-delete เท่านั้น."""
+    return await staff_service.dedupe_activities(db, school_id, academic_year, term)
+
+
+# ── เคลียร์ข้อมูลทั้งเทอม (soft-delete, ใช้อัปโหลดใหม่) ────────────────────────
+@router.post("/staff/activities/clear")
+async def clear_staff_activities(
+    academic_year: str = Query(..., description='ปีการศึกษา'),
+    term: str = Query(..., description='เทอม "1"/"2"'),
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบกิจกรรมพิเศษ/คาบล็อกทั้งหมดของปี/เทอมนี้ (soft-delete) — เพื่ออัปโหลดใหม่."""
+    return await staff_service.clear_activities(db, school_id, academic_year, term)
+
+
 @router.delete("/staff/activities/{activity_id}")
 async def delete_staff_activity(
     activity_id: str,
@@ -425,3 +452,53 @@ async def delete_staff_activity(
         return await staff_service.delete_activity(db, school_id, activity_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/staff/duties/clear")
+async def clear_staff_duties(
+    academic_year: str = Query(..., description='ปีการศึกษา'),
+    term: str = Query(..., description='เทอม "1"/"2"'),
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบเวร/หน้าที่ทั้งหมดของปี/เทอมนี้ (soft-delete) — เพื่ออัปโหลดใหม่."""
+    return await staff_service.clear_duties(db, school_id, academic_year, term)
+
+
+@router.post("/staff/rooms/clear")
+async def clear_staff_rooms(
+    academic_year: str = Query(..., description='ปีการศึกษา'),
+    semester: str = Query(..., description='เทอม "1"/"2"'),
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบทะเบียนห้องเรียนทั้งหมดของปี/เทอมนี้ (soft-delete) — เพื่ออัปโหลดใหม่."""
+    return await staff_service.clear_rooms(db, school_id, academic_year, semester)
+
+
+@router.post("/staff/assignments/clear")
+async def clear_staff_assignments(
+    academic_year: str = Query(..., description='ปีการศึกษา'),
+    term: str = Query(..., description='เทอม "1"/"2"'),
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบภาระงาน/บทบาททั้งหมดของปี/เทอมนี้ (soft-delete) — ไม่สร้าง snapshot ใหม่."""
+    return await staff_service.clear_assignments(db, school_id, academic_year, term)
+
+
+@router.post("/staff/teachers/clear")
+async def clear_staff_teachers(
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบครูทุกคนของโรงเรียน (soft-delete master data) — ภาระงาน/เวร/ตารางจะไม่เจอครู."""
+    return await staff_service.clear_teachers(db, school_id)

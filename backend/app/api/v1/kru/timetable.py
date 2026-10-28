@@ -204,6 +204,7 @@ async def list_lesson_blocks(
     return [_block_to_dict(b) for b in rows]
 
 
+
 @router.delete("/timetable/blocks/{block_id}", status_code=status.HTTP_200_OK)
 async def delete_lesson_block(
     block_id: str,
@@ -877,3 +878,15 @@ async def delete_share_link(
     link.is_active = False
     await db.commit()
     return {"deleted": str(link.id)}
+
+@router.post("/timetable/blocks/clear")
+async def clear_timetable_blocks(
+    academic_year: str = Query(...),
+    semester: str = Query(...),
+    current_user: User = Depends(require_feature("timetable-admin")),
+    db: AsyncSession = Depends(get_database_session),
+):
+    await _inject_user_context(db, current_user.id)
+    school_id = await _resolve_school_id(db, current_user)
+    from plugins.kru.timetable.schedule_service import clear_schedule_blocks
+    return await clear_schedule_blocks(db, school_id, academic_year, semester)

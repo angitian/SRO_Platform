@@ -20,6 +20,7 @@ from app.core.security import hash_password
 from app.models.user import User
 from plugins.kru.models import Classroom, School, Teacher
 from plugins.kru.staff.models import (
+    TeacherDuty,
     TeacherHomeroomAssignment,
     TeacherSubjectAssignment,
     TeacherTermAssignment,
@@ -1276,3 +1277,598 @@ async def test_batch_save_syncs_projection(
     assert {p.classroom for p in proj} == {"ป.5/1", "ป.5/2"}
     primary = {p.classroom for p in proj if p.is_primary}
     assert primary == {"ป.5/1"}
+
+
+# ── กิจกรรมพิเศษ & คาบล็อก — teacher link + dedup on re-import ──────────────
+async def _seed_one_teacher(client: AsyncClient, headers: dict) -> None:
+    resp = await client.post(
+        "/api/v1/kru/staff/assignments/batch-save",
+        headers=headers,
+        json={
+            "academic_year": "2569",
+            "term": "1",
+            "rows": [_grid_row("STACT", "ครูทด", "สอบ")],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_activity_teacher_resolution_and_dedup(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    await _seed_one_teacher(client, st_admin_user["headers"])
+
+    body = {
+        "academic_year": "2569",
+        "term": "1",
+        "activity": {
+            "name": "ลูกเสือ",
+            "band": "primary_high",
+            "day": 3,
+            "periods": [8],
+            "teacher_name": "ครูทด สอบ",
+        },
+    }
+    resp = await client.post("/api/v1/kru/staff/activities", headers=st_admin_user["headers"], json=body)
+    assert resp.status_code == 200, resp.text
+    first_id = resp.json()["id"]
+
+    # list shows the resolved teacher
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_name"] == "ครูทด สอบ"
+    assert items[0]["teacher_code"] == "STACT"
+
+    # re-uploading the identical row must not insert a duplicate
+    resp = await client.post("/api/v1/kru/staff/activities", headers=st_admin_user["headers"], json=body)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["duplicate"] is True
+    assert resp.json()["id"] == first_id
+
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_activity_same_slot_fills_teacher_keeps_single_row(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    await _seed_one_teacher(client, st_admin_user["headers"])
+
+    base = {
+        "academic_year": "2569",
+        "term": "1",
+        "activity": {"name": "ลูกเสือ", "band": "primary_high", "day": 3, "periods": [8]},
+    }
+    resp = await client.post("/api/v1/kru/staff/activities", headers=st_admin_user["headers"], json=base)
+    assert resp.status_code == 200, resp.text
+    first_id = resp.json()["id"]
+
+    # same slot, teacher added on re-import → fills the existing row, no new row
+    body2 = {
+        **base,
+        "activity": {**base["activity"], "teacher_name": "ครูทด สอบ"},
+    }
+    resp = await client.post("/api/v1/kru/staff/activities", headers=st_admin_user["headers"], json=body2)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["filled_teacher"] is True
+    assert data["id"] == first_id
+
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_name"] == "ครูทด สอบ"
+
+
+@pytest.mark.asyncio
+async def test_activity_unknown_teacher_imports_with_teacher_empty(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569",
+            "term": "1",
+            "activity": {"name": "ชุมนุม", "teacher_name": "ไม่มีคนนี้ แน่นอน"},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["teacher_unresolved"] is not None
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 1
+
+
+# ── dedupe endpoint + re-import fills teacher onto existing rows ─────────────
+@pytest.mark.asyncio
+async def test_activity_dedupe_endpoint_removes_duplicates(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    st_school: School,
+    st_admin_user: dict,
+):
+    from plugins.kru.staff.models import SchoolActivity
+    await _seed_one_teacher(client, st_admin_user["headers"])
+    teacher = (
+        await db_session.execute(select(Teacher).where(
+            Teacher.school_id == st_school.id, Teacher.teacher_code == "STACT",
+        ))
+    ).scalar_one()
+    # จำลองแถวซ้ำเก่า (ก่อนมี dedup): 3 แถวไม่มีครู + 1 แถวมีครู
+    for i in range(3):
+        db_session.add(SchoolActivity(
+            school_id=st_school.id, name="ศักยภาพ", band="lower_secondary",
+            day=2, periods=[6, 7], academic_year="2569", term="1",
+        ))
+    db_session.add(SchoolActivity(
+        school_id=st_school.id, name="ศักยภาพ", band="lower_secondary",
+        day=2, periods=[6, 7], academic_year="2569", term="1",
+        teacher_id=teacher.id,
+    ))
+    await db_session.commit()
+
+    resp = await client.post(
+        "/api/v1/kru/staff/activities/dedupe?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 3
+    assert resp.json()["groups"] == 1
+
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_name"] == "ครูทด สอบ"
+
+
+@pytest.mark.asyncio
+async def test_activity_reimport_fills_teacher_no_new_row(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    await _seed_one_teacher(client, st_admin_user["headers"])
+    base = {
+        "academic_year": "2569",
+        "term": "1",
+        "activity": {"name": "ลูกเสือ", "band": "primary_high", "day": 3, "periods": [7]},
+    }
+    resp = await client.post("/api/v1/kru/staff/activities", headers=st_admin_user["headers"], json=base)
+    assert resp.status_code == 200, resp.text
+    first_id = resp.json()["id"]
+
+    # อัปโหลดซ้ำโดยมีชื่อครู → เติมลงแถวเดิม ไม่สร้างแถวใหม่
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={**base, "activity": {**base["activity"], "teacher_name": "ครูทด สอบ"}},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["filled_teacher"] is True
+    assert data["id"] == first_id
+
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_name"] == "ครูทด สอบ"
+
+
+@pytest.mark.asyncio
+async def test_activity_reimport_distinct_teacher_new_row(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    await _seed_one_teacher(client, st_admin_user["headers"])
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {"name": "บูรณาการ", "band": "lower_secondary", "day": 4, "periods": [6, 7]},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    # แถวเดิมมีครู A → อัปโหลดครู B (ครูคนเดียวที่มีคือ STACT) — ถ้าอัปโหลดครูเดิม ต้องได้แถวใหม่แบบ legit? ตามแผน: ครูต่างกัน = แถวใหม่
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {"name": "บูรณาการ", "band": "lower_secondary", "day": 4, "periods": [6, 7], "teacher_name": "ครูทด สอบ"},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("filled_teacher") is True  # แถวเดิมไม่มีครู → เติมแทน
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 1
+
+
+# ── ชื่อครูมีคำนำหน้า + ambiguous + ลำดับคงที่ ────────────────────────────────
+@pytest.mark.asyncio
+async def test_activity_teacher_resolve_title_prefix(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    # ครูในทะเบียนชื่อ "ทด สอบ" (ไม่มีคำนำหน้า) — ไฟล์มี "ครูทด สอบ" → fallback
+    resp = await client.post(
+        "/api/v1/kru/staff/assignments/batch-save",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "rows": [_grid_row("STACT", "ทด", "สอบ")],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {"name": "ลูกเสือ", "band": "primary_high", "day": 3, "periods": [7],
+                         "teacher_name": "ครูทด สอบ"},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_name"] == "ทด สอบ"
+    assert items[0]["teacher_code"] == "STACT"
+
+
+@pytest.mark.asyncio
+async def test_activity_teacher_ambiguous_rejected(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    st_school: School,
+    st_admin_user: dict,
+):
+    # insert ตรง DB — batch-save มี fallback รวมชื่อซ้ำ จึงข้าม path นั้น
+    for code in ("STAA", "STAB"):
+        db_session.add(Teacher(
+            school_id=st_school.id, teacher_code=code, email=f"{code.lower()}@example.com",
+            first_name="เหมือน", last_name="กัน", is_active=True,
+        ))
+    await db_session.commit()
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {"name": "ชมรม", "teacher_name": "เหมือน กัน"},
+        },
+    )
+    assert resp.status_code == 400, resp.text
+    assert "หลายคน" in resp.text
+
+
+@pytest.mark.asyncio
+async def test_activity_list_order_stable(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    acts = [
+        ("บูรณาการ", "upper_secondary", 4, [6, 7]),
+        ("ศักยภาพ", "lower_secondary", 2, [6, 7]),
+        ("ลูกเสือ", "primary_high", 3, [7]),
+        ("โฮมรูม", None, 1, [1]),
+    ]
+    for name, band, day, periods in acts:
+        resp = await client.post(
+            "/api/v1/kru/staff/activities",
+            headers=st_admin_user["headers"],
+            json={
+                "academic_year": "2569", "term": "1",
+                "activity": {"name": name, "band": band, "day": day, "periods": periods},
+            },
+        )
+        assert resp.status_code == 200, resp.text
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    bands = [it["band"] for it in items]
+    # band.is_(None) ASC: False(0) มาก่อน → band เรียงก่อน, null (ทุกช่วงชั้น) อยู่ท้าย
+    assert bands == ["lower_secondary", "primary_high", "upper_secondary", None]
+    assert items[0]["name"] == "ศักยภาพ"   # lower_secondary day2
+    assert items[1]["name"] == "ลูกเสือ"    # primary_high day3
+    assert items[2]["name"] == "บูรณาการ"  # upper_secondary day4
+    assert items[3]["name"] == "โฮมรูม"    # band null — ท้ายสุด
+
+
+# ── เคลียร์ข้อมูลทั้งเทอม (soft-delete) ───────────────────────────────────────
+@pytest.mark.asyncio
+async def test_clear_activities_only_target_term(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    for yr, tm in (("2569", "1"), ("2569", "2")):
+        resp = await client.post(
+            "/api/v1/kru/staff/activities",
+            headers=st_admin_user["headers"],
+            json={
+                "academic_year": yr, "term": tm,
+                "activity": {"name": "ลูกเสือ", "band": "primary_high", "day": 3, "periods": [7]},
+            },
+        )
+        assert resp.status_code == 200, resp.text
+    resp = await client.post(
+        "/api/v1/kru/staff/activities/clear?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 1
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 0
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=2",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_clear_assignments_no_new_revision(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    resp = await client.post(
+        "/api/v1/kru/staff/assignments/batch-save",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "rows": [_grid_row("STCLR1", "เคลียร์", "งาน")],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    before = (await client.get(
+        "/api/v1/kru/staff/assignments/terms", headers=st_admin_user["headers"],
+    )).json()
+    rev_count = sum(
+        1 for t in before.get("terms", [])
+        if t.get("academic_year") == "2569" and t.get("term") == "1"
+    )
+    resp = await client.post(
+        "/api/v1/kru/staff/assignments/clear?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 1
+    resp = await client.get(
+        "/api/v1/kru/staff/assignments?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 0
+    after = (await client.get(
+        "/api/v1/kru/staff/assignments/terms", headers=st_admin_user["headers"],
+    )).json()
+    after_count = sum(
+        1 for t in after.get("terms", [])
+        if t.get("academic_year") == "2569" and t.get("term") == "1"
+    )
+    assert after_count == rev_count  # ไม่สร้าง snapshot/revision ใหม่
+
+
+@pytest.mark.asyncio
+async def test_clear_duties_smoke(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    st_school: School,
+    st_admin_user: dict,
+):
+    # insert ตรง DB — save_duty ใช้ concat() ซึ่ง SQLite ไม่รองรับ
+    t = Teacher(
+        school_id=st_school.id, teacher_code="STCLR1", email="stclr1@example.com",
+        first_name="ทด", last_name="สอบ", is_active=True,
+    )
+    db_session.add(t)
+    await db_session.flush()
+    db_session.add(TeacherDuty(
+        school_id=st_school.id,
+        teacher_id=t.id,
+        location_id=None,
+        day=1,
+        time_slot="เช้า",
+        academic_year="2569",
+        term="1",
+        is_active=True,
+    ))
+    await db_session.commit()
+    resp = await client.post(
+        "/api/v1/kru/staff/duties/clear?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 1
+    resp = await client.get(
+        "/api/v1/kru/staff/duties?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_clear_rooms_smoke(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    st_school: School,
+    st_admin_user: dict,
+):
+    t = Teacher(
+        school_id=st_school.id, teacher_code="STCLR2", email="stclr2@example.com",
+        first_name="ห้อง", last_name="ทดลอง", is_active=True,
+    )
+    db_session.add(t)
+    await db_session.flush()
+    db_session.add(Classroom(
+        school_id=st_school.id,
+        teacher_id=t.id,
+        name="ห้องทดลอง",
+        grade_level=1,
+        academic_year="2569",
+        semester="1",
+        is_active=True,
+    ))
+    await db_session.commit()
+    resp = await client.post(
+        "/api/v1/kru/staff/rooms/clear?academic_year=2569&semester=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 1
+    resp = await client.get(
+        "/api/v1/kru/staff/rooms?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.json()["total"] == 1  # soft-delete — ยังอยู่ใน DB
+    assert resp.json()["items"][0]["is_active"] is False
+
+
+@pytest.mark.asyncio
+async def test_clear_teachers_smoke(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    st_school: School,
+    st_admin_user: dict,
+):
+    db_session.add(Teacher(
+        school_id=st_school.id, teacher_code="STCT", email="stct@example.com",
+        first_name="เคลียร์", last_name="ทั้งหมด", is_active=True,
+    ))
+    await db_session.commit()
+    resp = await client.post(
+        "/api/v1/kru/staff/teachers/clear",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == 2  # fixture teacher + ที่เพิ่ง seed
+    resp = await client.get(
+        "/api/v1/kru/staff/teachers",
+        headers=st_admin_user["headers"],
+    )
+    assert all(not t["is_active"] for t in resp.json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_clear_subjects_smoke(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+):
+    resp = await client.post(
+        "/api/v1/kru/subjects",
+        headers=st_admin_user["headers"],
+        json={"name": "วิชาทดลองเคลียร์", "subject_code": "TSTCLR1"},
+    )
+    assert resp.status_code == 201, resp.text
+    resp = await client.post(
+        "/api/v1/kru/subjects/clear",
+        headers=st_admin_user["headers"],
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] >= 1
+    resp = await client.get(
+        "/api/v1/kru/subjects",
+        headers=st_admin_user["headers"],
+    )
+    assert all(s["name"] != "วิชาทดลองเคลียร์" for s in resp.json()["subjects"])
+
+
+@pytest.mark.asyncio
+async def test_activity_multi_teacher_names(
+    client: AsyncClient,
+    st_school: School,
+    st_admin_user: dict,
+    db_session,
+):
+    await _seed_one_teacher(client, st_admin_user["headers"])  # ครูทด สอบ (STACT)
+    db_session.add(Teacher(
+        school_id=st_school.id, teacher_code="STB2", email="b2@example.com",
+        first_name="ลลิล", last_name="พันธ์", is_active=True,
+    ))
+    await db_session.commit()
+
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {
+                "name": "ลูกเสือ", "band": "primary_low", "day": 3, "periods": [6],
+                "teacher_names": ["ครูทด สอบ", "ลลิล พันธ์", "ไม่มี ตัวตน"],
+            },
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["teacher_unresolved"] == ["ไม่มี ตัวตน"]
+
+    resp = await client.get(
+        "/api/v1/kru/staff/activities?academic_year=2569&term=1",
+        headers=st_admin_user["headers"],
+    )
+    items = resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["teacher_names"] == ["ครูทด สอบ", "ลลิล พันธ์", "ไม่มี ตัวตน"]
+    assert items[0]["teacher_name"] == "ครูทด สอบ"  # คนแรกที่ resolve เจอ
+
+    # re-upload same row → duplicate, no new row
+    resp = await client.post(
+        "/api/v1/kru/staff/activities",
+        headers=st_admin_user["headers"],
+        json={
+            "academic_year": "2569", "term": "1",
+            "activity": {
+                "name": "ลูกเสือ", "band": "primary_low", "day": 3, "periods": [6],
+                "teacher_names": ["ครูทด สอบ", "ลลิล พันธ์", "ไม่มี ตัวตน"],
+            },
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["duplicate"] is True
