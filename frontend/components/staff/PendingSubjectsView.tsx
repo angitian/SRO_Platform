@@ -165,12 +165,14 @@ export default function PendingSubjectsView({ teachers }: { teachers: TeacherRos
             วิชาที่ระบบสร้างให้ตอนอัปโหลด/วางภาระงาน — กด ✎ เพื่อกรอกรหัส/กลุ่มสาระ/ช่วงชั้นให้ครบ แล้วยืนยัน
           </p>
         </div>
-        <Button variant="kru" size="sm" onClick={confirmAll} disabled={checkingAll || pending.length === 0}>
-          {checkingAll ? "กำลังตรวจ…" : `ตรวจทั้งหมด (${pending.length})`}
-        </Button>
-        <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()}>
-          <Upload className="mr-1.5 h-4 w-4" /> อัปโหลด Excel วิชา
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()}>
+            <Upload className="mr-1.5 h-4 w-4" /> อัปโหลด Excel วิชา
+          </Button>
+          <Button variant="kru" size="sm" onClick={confirmAll} disabled={checkingAll || pending.length === 0}>
+            {checkingAll ? "กำลังตรวจ…" : `ตรวจทั้งหมด (${pending.length})`}
+          </Button>
+        </div>
         <input ref={fileInput} type="file" accept=".xlsx,.xls,.csv,.tsv" className="hidden"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
       </div>

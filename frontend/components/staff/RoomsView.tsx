@@ -83,6 +83,17 @@ export default function RoomsView({ academicYear, term, teachers = [] }: { acade
 
   useEffect(() => { load(); }, [load]);
 
+  const clearAll = async () => {
+    if (!confirm("ล้างทะเบียนห้องเรียนทั้งหมดของปี/เทอมนี้? (ลบแล้วต้องอัปโหลดใหม่)")) return;
+    setError(null);
+    try {
+      await kruApi.clearStaffRooms({ academic_year: academicYear, semester: term });
+      load();
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? "เคลียร์ข้อมูลไม่สำเร็จ");
+    }
+  };
+
   const buildings = useMemo(
     () => [...new Set(items.map((r) => r.building).filter((b): b is string => Boolean(b)))].sort((a, b) => a.localeCompare(b, "th")),
     [items],
@@ -268,6 +279,9 @@ export default function RoomsView({ academicYear, term, teachers = [] }: { acade
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
             <RefreshCw className={loading ? "mr-1.5 h-4 w-4 animate-spin" : "mr-1.5 h-4 w-4"} /> รีเฟรช
+          </Button>
+          <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={clearAll}>
+            <Trash2 className="mr-1.5 h-4 w-4" /> เคลียร์ข้อมูล
           </Button>
           <Button variant="kru" size="sm" onClick={openAdd}>
             <Plus className="mr-1.5 h-4 w-4" /> เพิ่มห้อง

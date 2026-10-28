@@ -406,3 +406,36 @@ async def populate_rooms_central(
             )
         )
     ).scalars().all())
+
+
+async def clear_schedule_blocks(
+    db: AsyncSession, school_id, academic_year: str, semester: str
+) -> dict:
+    """Soft-delete lesson blocks ของทุก schedule active ของ (school, year, semester)
+    — ไม่สร้าง schedule/version ใหม่ (ใช้เคลียร์แล้วอัปโหลดใหม่)."""
+    schedules = (
+        await db.execute(
+            select(TimetableSchedule.id).where(
+                TimetableSchedule.school_id == school_id,
+                TimetableSchedule.academic_year == academic_year,
+                TimetableSchedule.semester == semester,
+                TimetableSchedule.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    removed = 0
+    for sid in schedules:
+        blocks = (
+            await db.execute(
+                select(TimetableLessonBlock).where(
+                    TimetableLessonBlock.schedule_id == sid,
+                    TimetableLessonBlock.is_active.is_(True),
+                )
+            )
+        ).scalars().all()
+        for b in blocks:
+            b.is_active = False
+            removed += 1
+    if removed:
+        await db.commit()
+    return {"removed": removed}

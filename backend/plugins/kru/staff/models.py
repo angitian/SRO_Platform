@@ -238,6 +238,8 @@ class SchoolActivity(Base):
     day = Column(Integer, nullable=True)              # 1-7
     periods = Column(JSON, nullable=True)             # [1,2,3] — locked period numbers
     tags = Column(JSON, nullable=True)                # ["ลูกเสือ", "พิเศษ"]
+    teacher_id = Column(UUID(as_uuid=True), ForeignKey("teachers.id"), nullable=True)
+    teacher_names = Column(JSON, nullable=True)        # รายชื่อครูทั้งหมดจากไฟล์นำเข้า
     academic_year = Column(String(10), nullable=True)
     term = Column(String(10), nullable=True)
     is_active = Column(Boolean, default=True)
@@ -245,6 +247,7 @@ class SchoolActivity(Base):
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     school = relationship("School")
+    teacher = relationship("Teacher")
 
     __table_args__ = (
         Index("ix_school_activities_school", "school_id", "is_active"),

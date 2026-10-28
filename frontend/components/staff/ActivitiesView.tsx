@@ -8,7 +8,8 @@ import { Loader2, Pencil, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { kruApi } from "@/lib/kru-api";
 import { GRADE_BAND_LABELS, GradeBand } from "@/lib/staff-tsv";
 import { parseActivityAoa, parseActivityCsv, ActivityImportRow } from "@/lib/staff-activities-parse";
-import { SchoolActivity } from "@/types/staff-assignment";
+import { SchoolActivity, TeacherRosterItem } from "@/types/staff-assignment";
+import TeacherNameCombobox from "@/components/staff/TeacherNameCombobox";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -20,14 +21,15 @@ const DAY_LABELS: Record<number, string> = {
 
 const BANDS: GradeBand[] = ["primary_low", "primary_high", "lower_secondary", "upper_secondary"];
 
-type ActForm = { name: string; band: string; day: number; periods: string };
-const EMPTY_FORM: ActForm = { name: "", band: "", day: 1, periods: "" };
+type ActForm = { name: string; band: string; day: number; periods: string; teacherId: string; teacherName: string };
+const EMPTY_FORM: ActForm = { name: "", band: "", day: 1, periods: "", teacherId: "", teacherName: "" };
 
 const parsePeriods = (s: string) =>
   s.split(",").map((p) => parseInt(p.trim(), 10)).filter((n) => !isNaN(n) && n > 0);
 
 export default function ActivitiesView({ academicYear, term }: { academicYear: string; term: string }) {
   const [items, setItems] = useState<SchoolActivity[]>([]);
+  const [teachers, setTeachers] = useState<TeacherRosterItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +39,7 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
   const [form, setForm] = useState<ActForm>(EMPTY_FORM);
   const [importRows, setImportRows] = useState<ActivityImportRow[] | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [deduping, setDeduping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -45,6 +48,8 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
     try {
       const res = await kruApi.getStaffActivities({ academic_year: academicYear, term });
       setItems(res.data.items ?? []);
+      const tRes = await kruApi.getStaffTeachers();
+      setTeachers(tRes.data?.items ?? tRes.data ?? []);
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? "โหลดกิจกรรมไม่สำเร็จ");
     } finally {
@@ -63,9 +68,15 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
     return m;
   }, [items]);
 
+  const BAND_ORDER = ["_all", "primary_low", "primary_high", "lower_secondary", "upper_secondary"];
+  const orderedBands = useMemo(
+    () => [...BAND_ORDER.filter((b) => byBand.has(b)), ...[...byBand.keys()].filter((b) => !BAND_ORDER.includes(b))],
+    [byBand]
+  );
+
   const openAdd = () => { setForm(EMPTY_FORM); setFormError(null); setEditing(null); };
   const openEdit = (a: SchoolActivity) => {
-    setForm({ name: a.name ?? "", band: a.band ?? "", day: a.day ?? 1, periods: (a.periods ?? []).join(",") });
+    setForm({ name: a.name ?? "", band: a.band ?? "", day: a.day ?? 1, periods: (a.periods ?? []).join(","), teacherId: a.teacher_id ?? "", teacherName: a.teacher_name ?? "" });
     setFormError(null);
     setEditing(a);
   };
@@ -84,6 +95,8 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
           band: form.band || null,
           day: form.day,
           periods: periods.length ? periods : null,
+          teacher_id: form.teacherId || null,
+          teacher_name: form.teacherName.trim() || null,
         },
       });
       setEditing(undefined);
@@ -124,22 +137,80 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
     if (fileRef.current) fileRef.current.value = "";
   };
 
+  const TITLE_PAT = /^(?:ว่าที่ ร\.ต\.|ร\.ต\.|พ\.ต\.|นาย|นางสาว|นาง|อาจารย์|ดร\.|ผศ\.|รศ\.|ศ\.|เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.|ครู|อ\.|mr\.?|mrs\.?|ms\.?|miss|prof\.?|dr\.?)\s*/i;
+  const stripTitle = (s: string) => s.replace(TITLE_PAT, "").replace(/\s+/g, " ").trim();
+  const resolveImportTeacher = (raw?: string | null) => {
+    const s = (raw ?? "").trim();
+    if (!s) return {};
+    const norm = stripTitle(s).toLowerCase();
+    const hit = teachers.find(
+      (t) =>
+        stripTitle(t.full_name ?? "").toLowerCase() === norm ||
+        t.teacher_code?.trim().toLowerCase() === s.toLowerCase()
+    );
+    return hit ? { teacher_id: hit.id } : { teacher_name: s };
+  };
+
   const runImport = async () => {
     if (!importRows?.length) return;
     setSaving(true); setImportMsg(null);
-    let ok = 0; const fails: string[] = [];
+    let ok = 0; let dup = 0; let filled = 0; let unresolved = 0; const fails: string[] = [];
     for (const r of importRows) {
       try {
-        await kruApi.saveStaffActivity({
+        const res = await kruApi.saveStaffActivity({
           academic_year: academicYear, term,
-          activity: { name: r.name, band: r.band || null, day: r.day, periods: r.periods?.length ? r.periods : null },
+          activity: {
+            name: r.name, band: r.band || null, day: r.day,
+            periods: r.periods?.length ? r.periods : null,
+            ...resolveImportTeacher(r.teacher),
+            ...(r.teacher_names?.length ? { teacher_names: r.teacher_names } : {}),
+          },
         });
-        ok++;
-      } catch { fails.push(r.name); }
+        if (res?.data?.filled_teacher) filled++;
+        else if (res?.data?.duplicate) dup++;
+        else ok++;
+        if (res?.data?.teacher_unresolved) unresolved++;
+      } catch (e: unknown) {
+        fails.push(`${r.name}${(e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ? ` (${(e as { response?: { data?: { detail?: string } } }).response!.data!.detail})` : ""}`);
+      }
     }
     setSaving(false); setImportRows(null);
-    setImportMsg(`นำเข้าสำเร็จ ${ok} รายการ${fails.length ? ` · ล้มเหลว ${fails.length}: ${fails.join(", ")}` : ""}`);
+    setImportMsg(
+      `นำเข้าสำเร็จ ${ok} รายการ` +
+      `${filled ? ` · เติมครูผู้สอน ${filled}` : ""}` +
+      `${unresolved ? ` · ไม่พบครู ${unresolved} (ครูว่าง — เลือกทีหลังได้)` : ""}` +
+      `${dup ? ` · ข้ามรายการซ้ำ ${dup}` : ""}` +
+      `${fails.length ? ` · ล้มเหลว ${fails.length}: ${fails.join(", ")}` : ""}`
+    );
     load();
+  };
+
+  const runDedupe = async () => {
+    if (!confirm("ลบรายการที่ซ้ำกัน (ชื่อ/ช่วงชั้น/วัน/คาบ ซ้ำ) เหลือกลุ่มละ 1 รายการ?")) return;
+    setDeduping(true); setError(null);
+    try {
+      const res = await kruApi.dedupeStaffActivities({ academic_year: academicYear, term });
+      setImportMsg(`ลบรายการซ้ำแล้ว ${res.data?.removed ?? 0} รายการ (${res.data?.groups ?? 0} กลุ่ม)`);
+      load();
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? "ลบรายการซ้ำไม่สำเร็จ");
+    } finally {
+      setDeduping(false);
+    }
+  };
+
+  const runClear = async () => {
+    if (!confirm("ล้างข้อมูลกิจกรรมพิเศษ/คาบล็อกทั้งหมดของปี/เทอมนี้? (ลบแล้วต้องอัปโหลดใหม่)")) return;
+    setDeduping(true); setError(null);
+    try {
+      const res = await kruApi.clearStaffActivities({ academic_year: academicYear, term });
+      setImportMsg(`เคลียร์ข้อมูลแล้ว ${res.data?.removed ?? 0} รายการ`);
+      load();
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? "เคลียร์ข้อมูลไม่สำเร็จ");
+    } finally {
+      setDeduping(false);
+    }
   };
 
   return (
@@ -159,6 +230,12 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
           <Button variant="outline" size="sm" onClick={load} disabled={loading}>
             <RefreshCw className={loading ? "mr-1.5 h-4 w-4 animate-spin" : "mr-1.5 h-4 w-4"} /> รีเฟรช
           </Button>
+          <Button variant="outline" size="sm" onClick={runDedupe} disabled={deduping}>
+            <Trash2 className="mr-1.5 h-4 w-4" /> {deduping ? "กำลังลบ..." : "ลบรายการซ้ำ"}
+          </Button>
+          <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={runClear} disabled={deduping}>
+            <Trash2 className="mr-1.5 h-4 w-4" /> เคลียร์ข้อมูล
+          </Button>
           <Button variant="kru" size="sm" onClick={openAdd}>
             <Plus className="mr-1.5 h-4 w-4" /> เพิ่มกิจกรรม
           </Button>
@@ -174,7 +251,7 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
           <div className="font-medium">พร้อมนำเข้า {importRows.length} รายการ</div>
           <div className="mt-1 max-h-40 overflow-y-auto text-xs text-muted-foreground">
             {importRows.slice(0, 20).map((r, i) => (
-              <div key={i}>{r.name} · {r.band || "ทุกช่วงชั้น"} · {DAY_LABELS[r.day ?? 0] ?? "—"} {r.periods?.length ? `คาบ ${r.periods.join(",")}` : ""}</div>
+              <div key={i}>{r.name} · {r.band || "ทุกช่วงชั้น"} · {DAY_LABELS[r.day ?? 0] ?? "—"} {r.periods?.length ? `คาบ ${r.periods.join(",")}` : ""}{r.teacher ? ` · ครู ${r.teacher}` : ""}</div>
             ))}
             {importRows.length > 20 && <div>… และอีก {importRows.length - 20} รายการ</div>}
           </div>
@@ -195,7 +272,9 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
         </div>
       ) : (
         <div className="space-y-3">
-          {[...byBand.entries()].map(([band, list]) => (
+          {orderedBands.map((band) => {
+            const list = byBand.get(band) ?? [];
+            return (
             <div key={band} className="overflow-hidden rounded-md border bg-card">
               <div className="flex items-center border-b bg-muted/40 px-4 py-2 text-sm font-medium">
                 {band === "_all" ? "ทุกช่วงชั้น" : GRADE_BAND_LABELS[band as GradeBand] ?? band}
@@ -222,7 +301,7 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
                         </td>
                         <td className="px-4 py-1.5 tabular-nums">{a.periods?.length ?? 0} คาบ</td>
                         <td className="px-4 py-1.5 text-xs text-muted-foreground">
-                          <span className="text-[10px] text-muted-foreground">ยังไม่มีครูผู้สอน</span>
+                          {a.teacher_names?.length ? a.teacher_names.join(", ") : (a.teacher_name ?? "—")}
                         </td>
                         <td className="px-2 py-1.5">
                           <div className="flex justify-end gap-1">
@@ -240,7 +319,8 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
                 </table>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -276,6 +356,16 @@ export default function ActivitiesView({ academicYear, term }: { academicYear: s
               <div>
                 <label className="mb-1 block text-xs font-medium">คาบที่ล็อก</label>
                 <Input placeholder="เช่น 7,8 (เว้นว่าง = ไม่ล็อกคาบ)" value={form.periods} onChange={(e) => setForm({ ...form, periods: e.target.value })} />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">ครูผู้สอน</label>
+                <TeacherNameCombobox
+                  teachers={teachers}
+                  value={form.teacherName}
+                  onChange={(name) => setForm({ ...form, teacherName: name })}
+                  onSelect={(t) => setForm((f) => ({ ...f, teacherId: t.id, teacherName: t.full_name }))}
+                  placeholder="เลือกหรือพิมพ์ชื่อครู (เว้นว่างได้)"
+                />
               </div>
               {formError && (
                 <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{formError}</div>

@@ -463,3 +463,20 @@ async def update_subject(
         for tid in teacher_ids:
             await auto_link_teacher(db, subject.id, tid)
     return subject
+
+
+async def clear_subjects(db: AsyncSession, school_id) -> dict:
+    """Soft-delete วิชาทั้งหมดของโรงเรียน (คลังวิชาไม่ผูกเทอม) — เพื่ออัปโหลดใหม่."""
+    rows = (
+        await db.execute(
+            select(SchoolSubject).where(
+                SchoolSubject.school_id == _u(school_id),
+                SchoolSubject.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    for r in rows:
+        r.is_active = False
+    if rows:
+        await db.commit()
+    return {"removed": len(rows)}

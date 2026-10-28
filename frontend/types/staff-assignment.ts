@@ -353,9 +353,14 @@ export interface SchoolActivity {
   id: string;
   name: string;
   band?: string | null;
+  teacher_names?: string[] | null;
+  teacher_codes?: (string | null)[] | null;
   day?: number | null;
   periods?: number[] | null;
   tags?: string[] | null;
+  teacher_id?: string | null;
+  teacher_name?: string | null;
+  teacher_code?: string | null;
   academic_year?: string | null;
   term?: string | null;
   is_active?: boolean;
@@ -368,5 +373,8 @@ export interface SchoolActivityIn {
   day?: number | null;
   periods?: number[] | null;
   tags?: string[] | null;
+  teacher_id?: string | null;
+  teacher_code?: string | null;
+  teacher_name?: string | null;
   is_active?: boolean;
 }

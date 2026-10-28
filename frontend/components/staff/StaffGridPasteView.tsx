@@ -41,6 +41,7 @@ import {
 import {
   STAFF_GRID_HEADERS,
   StaffGridRow,
+  SchoolActivity,
   TeacherRosterItem,
   TermAssignment,
   WORKLOAD_LABELS,
@@ -114,6 +115,7 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
   const [rowErrors, setRowErrors] = useState<Record<number, string[]>>({});
   const [warnings, setWarnings] = useState<Array<{ row: number; message: string }>>([]);
   const [catalog, setCatalog] = useState<SchoolSubject[]>([]);
+  const [activities, setActivities] = useState<SchoolActivity[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -132,6 +134,12 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
     try {
       const res = await kruApi.getStaffAssignments({ academic_year: academicYear, term, revision_no: revision ?? null });
       setRows(assignmentsToRows(res.data?.items ?? []));
+      try {
+        const actRes = await kruApi.getStaffActivities({ academic_year: academicYear, term });
+        setActivities(actRes.data?.items ?? []);
+      } catch {
+        setActivities([]);
+      }
     } catch (e: any) {
       setNotice({ kind: "err", text: e?.response?.data?.detail ?? "โหลดภาระงานไม่สำเร็จ" });
     } finally {
@@ -142,6 +150,19 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
   useEffect(() => {
     load();
   }, [load]);
+
+  const clearAll = async () => {
+    if (!confirm("ล้างข้อมูลภาระงาน/บทบาททั้งหมดของปี/เทอมนี้? (ลบแล้วต้องอัปโหลดใหม่)")) return;
+    setNotice(null);
+    try {
+      const res = await kruApi.clearStaffAssignments({ academic_year: academicYear, term });
+      setRows([]);
+      setNotice({ kind: "ok", text: `เคลียร์ข้อมูลแล้ว ${res.data?.removed ?? 0} รายการ` });
+      load();
+    } catch (e: any) {
+      setNotice({ kind: "err", text: e?.response?.data?.detail ?? "เคลียร์ข้อมูลไม่สำเร็จ" });
+    }
+  };
 
   // Subject catalog for ชื่อวิชา suggestions (advisory — silent on failure).
   useEffect(() => {
@@ -201,6 +222,19 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
   const workload = useMemo(() => computeWorkloadTotals(rows), [rows]);
   const overSet = useMemo(() => new Set(workload.filter((w) => w.over).map((w) => w.teacher_key)), [workload]);
   const workloadErrorCount = workload.filter((w) => w.over).length;
+
+  // แผนที่ teacher_code → กิจกรรม — ผูกทุกคนที่ backend resolve เจอ (teacher_codes)
+  const actByTeacherCode = useMemo(() => {
+    const codeById = new Map(teachers.map((t) => [t.id, t.teacher_code ?? ""]));
+    const m = new Map<string, SchoolActivity[]>();
+    for (const a of activities) {
+      const codes = new Set<string>();
+      for (const c of a.teacher_codes ?? []) if (c) codes.add(c);
+      if (a.teacher_id) { const c = codeById.get(a.teacher_id) ?? ""; if (c) codes.add(c); }
+      for (const c of codes) m.set(c, [...(m.get(c) ?? []), a]);
+    }
+    return m;
+  }, [activities, teachers]);
 
   // ── filter bar (Part 2: กรองตามกลุ่มสาระ/ช่วงชั้น/ห้อง/ครู/วิชา) ────────────
   const [filters, setFilters] = useState<{
@@ -388,7 +422,7 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
   return (
     <div className="space-y-4">
       {/* toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button variant="outline" size="sm" onClick={downloadTemplate}>
           <Download className="mr-1.5 h-4 w-4" /> ดาวน์โหลดเทมเพลต Excel
         </Button>
@@ -415,6 +449,9 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
         </Button>
         <Button variant="outline" size="sm" onClick={load} disabled={loading}>
           <RefreshCw className="mr-1.5 h-4 w-4" /> รีเฟรชจากเซิร์ฟเวอร์
+        </Button>
+        <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={clearAll}>
+          <Trash2 className="mr-1.5 h-4 w-4" /> เคลียร์ข้อมูล
         </Button>
         <Button variant="ghost" size="sm" onClick={addRow}>
           <Plus className="mr-1.5 h-4 w-4" /> เพิ่มแถว
@@ -598,6 +635,7 @@ export default function StaffGridPasteView({ academicYear, term, revision, revis
           nameByCode={nameByCode}
           overSet={overSet}
           expanded={expandedTeachers}
+          actByTeacherCode={actByTeacherCode}
           onToggle={(key) =>
             setExpandedTeachers((prev) => {
               const next = new Set(prev);
@@ -1091,12 +1129,14 @@ function CompactWorkloadView({
   overSet,
   expanded,
   onToggle,
+  actByTeacherCode,
 }: {
   rows: StaffGridRow[];
   nameByCode: Record<string, string>;
   overSet: Set<string>;
   expanded: Set<string>;
   onToggle: (key: string) => void;
+  actByTeacherCode?: Map<string, SchoolActivity[]>;
 }) {
   const byTeacher = useMemo(() => {
     const m = new Map<string, StaffGridRow[]>();
@@ -1168,6 +1208,21 @@ function CompactWorkloadView({
                         {r.is_double_period && <Badge variant="outline" className="ml-2 text-[10px]">คาบคู่</Badge>}
                       </td>
                       <td className="px-3 py-1.5 text-right tabular-nums">{r.periods_per_week} คาบ</td>
+                    </tr>
+                  ))}
+                {open &&
+                  (actByTeacherCode?.get(code) ?? []).map((a) => (
+                    <tr key={`act-${a.id}`} className="border-b bg-amber-50/50 text-sm">
+                      <td className="px-3 py-1.5 pl-10">
+                        <Badge variant="outline" className="mr-2 text-[10px]">กิจกรรม</Badge>
+                        <span className="font-medium">{a.name}</span>
+                        {a.band && <span className="ml-1.5 text-xs text-muted-foreground">{a.band}</span>}
+                      </td>
+                      <td className="px-3 py-1.5 text-muted-foreground" colSpan={2}>
+                        {a.day != null ? `วัน${["จันทร์","อังคาร","พุธ","พฤหัสบดี","ศุกร์","เสาร์","อาทิตย์"][a.day] ?? a.day}` : "—"}
+                        {a.periods?.length ? ` คาบ ${a.periods.join(",")}` : ""}
+                      </td>
+                      <td className="px-3 py-1.5 text-right tabular-nums">{a.periods?.length ?? 0} คาบ</td>
                     </tr>
                   ))}
               </Fragment>

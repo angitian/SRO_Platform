@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_database_session
-from app.api.dependencies.rbac import require_feature, require_school_scope
+from app.api.dependencies.rbac import require_feature, require_school_scope, require_write_access
 from app.models.user import User
 
 from plugins.kru.subjects import service as subject_service
@@ -133,3 +133,14 @@ async def delete_subject(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "ไม่พบวิชานี้ในโรงเรียน")
     await db.commit()
     return {"deleted": str(subject.id)}
+
+
+@router.post("/subjects/clear")
+async def clear_subjects(
+    school_id: uuid.UUID = Depends(_require_school_context),
+    db: AsyncSession = Depends(get_database_session),
+    current_user: User = Depends(require_feature(_FEATURE_KEY)),
+    _write_ok: User = Depends(require_write_access),
+):
+    """ลบวิชาทั้งหมดในคลังของโรงเรียน (soft-delete) — เพื่ออัปโหลดใหม่."""
+    return await subject_service.clear_subjects(db, school_id)

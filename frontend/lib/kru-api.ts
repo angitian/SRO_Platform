@@ -972,6 +972,9 @@ export const kruApi = {
   deleteTimetableBlock: (blockId: string) =>
     postgresApi.delete(`kru/timetable/blocks/${blockId}`),
 
+  clearTimetableBlocks: (params: { academic_year: string; semester: string }) =>
+    postgresApi.post('kru/timetable/blocks/clear', null, { params }),
+
   importTimetableBlocks: (file: File, academicYear: string, semester: string) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -1256,6 +1259,24 @@ export const kruApi = {
     activity: Record<string, unknown>;
   }) => postgresApi.post("kru/staff/activities", payload),
 
+  dedupeStaffActivities: (params: { academic_year: string; term: string }) =>
+    postgresApi.post("kru/staff/activities/dedupe", null, { params }),
+
+  clearStaffActivities: (params: { academic_year: string; term: string }) =>
+    postgresApi.post("kru/staff/activities/clear", null, { params }),
+
+  clearStaffDuties: (params: { academic_year: string; term: string }) =>
+    postgresApi.post("kru/staff/duties/clear", null, { params }),
+
+  clearStaffRooms: (params: { academic_year: string; semester: string }) =>
+    postgresApi.post("kru/staff/rooms/clear", null, { params }),
+
+  clearStaffAssignments: (params: { academic_year: string; term: string }) =>
+    postgresApi.post("kru/staff/assignments/clear", null, { params }),
+
+  clearStaffTeachers: () =>
+    postgresApi.post("kru/staff/teachers/clear", null),
+
   deleteStaffActivity: (activityId: string) =>
     postgresApi.delete(`kru/staff/activities/${activityId}`),
 
@@ -1289,4 +1310,7 @@ export const kruApi = {
 
   deleteSubject: (subjectId: string) =>
     postgresApi.delete(`kru/subjects/${subjectId}`),
+
+  clearSubjects: () =>
+    postgresApi.post("kru/subjects/clear", null),
 };
